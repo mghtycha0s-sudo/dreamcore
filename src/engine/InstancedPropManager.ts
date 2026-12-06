@@ -2,17 +2,21 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   GRID_SIZE,
+  HALF_GRID,
+  getNileCourse,
+  getNileHalfWidth,
   WorldData,
   cellIndex,
   gridToWorldCenter,
   isInsideGrid
 } from '../state/worldState';
 import { getBuildingDefinition, getEffectiveFootprint } from './buildingRegistry';
-import { DRY_LAND_HEIGHT } from './builders/terrainBuilder';
+import { buildDateCrown } from './builders/natureBuilder';
+import { buildSandstoneLedge, createCliffMaterial, DRY_LAND_HEIGHT } from './builders/terrainBuilder';
 import { applyWorldProportionalUVs, getPixelTexture } from './textures/pixelTextureFactory';
 import { createRng, hashCoords } from '../utils/prng';
 
-// Each occupied tile contributes at most one palm/crate or two reeds/fences/jars.
+const BANK_DIRECTIONS = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
 const TILE_COUNT = GRID_SIZE * GRID_SIZE;
 
 function cleanGeoAttributes(geo: THREE.BufferGeometry): THREE.BufferGeometry {
@@ -35,7 +39,7 @@ function buildPalmPrototypes(): {
   crownGeo: THREE.BufferGeometry;
 } {
   const trunkParts: THREE.BufferGeometry[] = [];
-  const crownParts: THREE.BufferGeometry[] = [];
+
 
   const segments = 6;
   const totalHeight = 1.62;
@@ -67,68 +71,9 @@ function buildPalmPrototypes(): {
     prevPos = nextPos;
   }
 
-  // Date clusters + 8 arched fronds centered at prevPos
-  const crownOrigin = prevPos.clone();
-  for (let c = 0; c < 3; c++) {
-    const ca = (c / 3) * Math.PI * 2 + 0.4;
-    const cl = new THREE.DodecahedronGeometry(0.068, 0);
-    cl.translate(
-      crownOrigin.x + Math.cos(ca) * 0.085,
-      crownOrigin.y - 0.05,
-      crownOrigin.z + Math.sin(ca) * 0.085
-    );
-    crownParts.push(cleanGeoAttributes(cl));
-  }
-
-  const frondCount = 8;
-  for (let f = 0; f < frondCount; f++) {
-    const angle = (f / frondCount) * Math.PI * 2 + (f % 2) * 0.14;
-    const frondLen = f % 2 === 0 ? 0.72 : 0.62;
-    const parts = 3;
-    let fx = 0;
-    let fy = 0.02;
-    let pitch = 0.36 - (f % 2) * 0.08;
-
-    for (let p = 0; p < parts; p++) {
-      const segL = frondLen / parts;
-      const wStart = (1 - p / parts) * 0.17 + 0.03;
-      const wEnd = (1 - (p + 1) / parts) * 0.15 + 0.01;
-
-      const blade = new THREE.BufferGeometry();
-      const verts = new Float32Array([
-        0, 0, -wStart * 0.5,
-        0, 0, wStart * 0.5,
-        segL, 0, wEnd * 0.5,
-        0, 0, -wStart * 0.5,
-        segL, 0, wEnd * 0.5,
-        segL, 0, -wEnd * 0.5
-      ]);
-      blade.setAttribute('position', new THREE.BufferAttribute(verts, 3));
-
-      const rotZ = new THREE.Matrix4().makeRotationZ(pitch);
-      const transLocal = new THREE.Matrix4().makeTranslation(fx, fy, 0);
-      const rotY = new THREE.Matrix4().makeRotationY(angle);
-      const transTop = new THREE.Matrix4().makeTranslation(
-        crownOrigin.x,
-        crownOrigin.y,
-        crownOrigin.z
-      );
-
-      blade.applyMatrix4(rotZ);
-      blade.applyMatrix4(transLocal);
-      blade.applyMatrix4(rotY);
-      blade.applyMatrix4(transTop);
-      crownParts.push(cleanGeoAttributes(blade));
-
-      fx += Math.cos(pitch) * segL * 0.96;
-      fy += Math.sin(pitch) * segL * 0.96;
-      pitch -= 0.42;
-    }
-  }
-
   return {
     trunkGeo: mergeGeometries(trunkParts, false)!,
-    crownGeo: mergeGeometries(crownParts, false)!
+    crownGeo: buildDateCrown(1, 0).translate(prevPos.x, prevPos.y, prevPos.z)
   };
 }
 
@@ -158,8 +103,10 @@ function buildReedTuftPrototype(): THREE.BufferGeometry {
     parts.push(cleanGeoAttributes(stalk));
 
     if (i % 2 === 0) {
-      const head = new THREE.CylinderGeometry(0.022, 0.022, 0.085, 5);
-      pos.set(ox * 1.06, h * 0.86, oz * 1.06);
+      const head = i % 4 === 0
+        ? new THREE.ConeGeometry(0.087, 0.072, 6).rotateX(Math.PI)
+        : new THREE.CylinderGeometry(0.024, 0.025, 0.095, 5);
+      pos.set(ox, h * 0.5, oz).add(new THREE.Vector3(0, h * 0.48, 0).applyQuaternion(quat));
       mat4.compose(pos, quat, scale);
       head.applyMatrix4(mat4);
       parts.push(cleanGeoAttributes(head));
@@ -203,6 +150,35 @@ function buildAmphoraPrototype(): THREE.BufferGeometry {
   parts.push(cleanGeoAttributes(neck));
 
   return mergeGeometries(parts, false)!;
+}
+
+function buildThornBush(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < 7; i++) {
+    const a = i * 2.4;
+    for (const [radius, height, tilt] of [[0.08, 0.16, 0.66], [0.14, 0.25, 0.34]]) {
+      const twig = new THREE.ConeGeometry(0.024, height, 4)
+        .rotateZ(-tilt).translate(radius, height * 0.56, 0).rotateY(a);
+      parts.push(cleanGeoAttributes(twig));
+    }
+  }
+  return mergeGeometries(parts, false)!;
+}
+
+function buildHarvestGear(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  for (const x of [-0.074, 0.074]) {
+    parts.push(new THREE.BoxGeometry(0.024, 0.72, 0.024).translate(x, 0.36, 0));
+  }
+  for (let i = 1; i < 7; i++) {
+    parts.push(new THREE.BoxGeometry(0.16, 0.018, 0.018).translate(0, i * 0.10, 0));
+  }
+  const ladder = mergeGeometries(parts, false)!.rotateX(-0.22).translate(0, 0, 0.14);
+  const basket = new THREE.CylinderGeometry(0.092, 0.064, 0.12, 9, 1, true)
+    .translate(0.16, 0.061, 0.06);
+  const rim = new THREE.TorusGeometry(0.092, 0.012, 4, 9)
+    .rotateX(Math.PI / 2).translate(0.16, 0.12, 0.06);
+  return mergeGeometries([ladder, basket, rim].map(g => applyWorldProportionalUVs(g, 1.4)), false)!;
 }
 
 // Keep active instances packed. Removing one only relocates the last instance.
@@ -266,6 +242,12 @@ export class InstancedPropManager {
   private crateMesh: THREE.InstancedMesh;
   private amphoraMesh: THREE.InstancedMesh;
 
+  private rocks: THREE.InstancedMesh;
+  private ruins: THREE.InstancedMesh;
+  private shrubs: THREE.InstancedMesh;
+  private ledges: THREE.InstancedMesh;
+  private harvestGear: THREE.InstancedMesh;
+
   private windUniforms = {
     uTime: { value: 0 },
     uWindStrength: { value: 0.45 }
@@ -289,6 +271,7 @@ export class InstancedPropManager {
 
     const crownMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
+      vertexColors: true,
       roughness: 0.82,
       side: THREE.DoubleSide,
       flatShading: true
@@ -325,12 +308,19 @@ export class InstancedPropManager {
 
     this.palmTrunkMesh = this.makeInstanced(trunkGeo, trunkMat, TILE_COUNT);
     this.palmCrownMesh = this.makeInstanced(crownGeo, crownMat, TILE_COUNT);
-    this.reedMesh = this.makeInstanced(reedGeo, reedMat, 2 * TILE_COUNT);
+    this.reedMesh = this.makeInstanced(reedGeo, reedMat, 4 * TILE_COUNT);
     this.fenceMesh = this.makeInstanced(fenceGeo, fenceMat, 2 * TILE_COUNT);
     this.crateMesh = this.makeInstanced(crateGeo, crateMat, TILE_COUNT);
     this.amphoraMesh = this.makeInstanced(amphoraGeo, amphoraMat, 2 * TILE_COUNT);
 
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0xc49b70, roughness: 0.98, flatShading: true });
+    this.ledges = this.makeInstanced(buildSandstoneLedge(), createCliffMaterial(), 64);
+    this.rocks = this.makeInstanced(new THREE.DodecahedronGeometry(0.17), stoneMat, TILE_COUNT * 4);
+    this.ruins = this.makeInstanced(new THREE.BoxGeometry(0.46, 0.23, 0.26), stoneMat, TILE_COUNT);
+    this.shrubs = this.makeInstanced(buildThornBush(), fenceMat, TILE_COUNT);
+    this.harvestGear = this.makeInstanced(buildHarvestGear(), crateMat, TILE_COUNT);
     this.root.add(
+      this.ledges, this.rocks, this.ruins, this.shrubs, this.harvestGear,
       this.palmTrunkMesh,
       this.palmCrownMesh,
       this.reedMesh,
@@ -359,6 +349,7 @@ export class InstancedPropManager {
     amp: number,
     heightStart: number
   ): void {
+    mat.customProgramCacheKey = () => `prop-wind-${amp}-${heightStart}`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.windUniforms.uTime;
       shader.uniforms.uWindStrength = this.windUniforms.uWindStrength;
@@ -395,7 +386,8 @@ export class InstancedPropManager {
 
   public rebuild(
     world: WorldData,
-    occupancyMap: Map<number, unknown>
+    occupancyMap: Map<number, unknown>,
+    ground: (x: number, z: number) => number = () => DRY_LAND_HEIGHT
   ): void {
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
@@ -407,25 +399,87 @@ export class InstancedPropManager {
       for (const pool of this.pools.values()) pool.remove(id);
       return true;
     };
-    // Release deleted owners before allocating their replacements.
-    const active = new Set([...world.autoPalms, ...world.buildings].map(item => item.id));
+    const put = (mesh: THREE.InstancedMesh, owner: string, x: number, z: number,
+      yaw: number, sx: number, sy: number, sz: number, sink = 0) => {
+      dummy.position.set(x, ground(x, z) - sink, z);
+      dummy.rotation.set(0, yaw, 0);
+      dummy.scale.set(sx, sy, sz);
+      dummy.updateMatrix();
+      this.pools.get(mesh)!.add(owner, dummy.matrix);
+    };
+
+    const river = getNileCourse(world.waterMask);
+    for (let i = 0; i < 50; i++) {
+      const rng = createRng(hashCoords(i, 0, 765));
+      const x = -31 + i * 1.24 + rng() * 0.52;
+      const z = -HALF_GRID - 1.85 - 0.92 * Math.sin(x * 0.23) - rng() * 0.95;
+      if (Math.abs(x - river(z)) < getNileHalfWidth(z) + 2.8) continue;
+      const id = 'ledge_' + i;
+      if (!changed(id, ground(x, z).toFixed(3))) continue;
+      put(this.ledges, id, x, z, (rng() - 0.5) * 0.95,
+        1.0 + rng() * 0.84, 0.68 + rng() * 0.6, 0.91 + rng() * 0.56, 0.18);
+    }
+
+    // The mask controls each free bank tile, including new canals and loaded v1 maps.
+    const wet = (x: number, z: number) => isInsideGrid(x, z) && world.waterMask[cellIndex(x, z)] > 0;
+    for (let gz = 0; gz < GRID_SIZE; gz++) {
+      for (let gx = 0; gx < GRID_SIZE; gx++) {
+        const index = cellIndex(gx, gz);
+        if (world.waterMask[index] || occupancyMap.has(index)) continue;
+        const { x, z } = gridToWorldCenter(gx, gz);
+        const id = 'ground_' + index;
+        const banks = BANK_DIRECTIONS.filter(([dx, dz]) => wet(gx + dx, gz + dz));
+        const rng = createRng(hashCoords(gx, gz, 3819));
+        if (banks.length) {
+          if (!changed(id, banks.join('/') + ground(x, z).toFixed(2))) continue;
+          for (const [dx, dz] of banks) {
+            const offset = (rng() - 0.5) * 0.48;
+            const bx = x + dx * 0.32 + dz * offset;
+            const bz = z + dz * 0.32 + dx * offset;
+            dummy.position.set(bx, ground(bx, bz) - 0.025, bz);
+            dummy.rotation.set(0, rng() * 6.28, 0);
+            dummy.scale.set(1.3, 0.92 + rng() * 0.57, 1.3);
+            dummy.updateMatrix();
+            color.setHex(rng() < 0.5 ? 0x79824a : 0x596a37);
+            this.pools.get(this.reedMesh)!.add(id, dummy.matrix, color);
+          }
+        } else if (rng() < 0.105 && ground(x, z) > DRY_LAND_HEIGHT + 0.006) {
+          if (!changed(id, 'dry/' + ground(x, z).toFixed(3))) continue;
+          const kind = rng();
+          if (kind < 0.28) put(this.shrubs, id, x, z, rng() * 6.28, 1.2, 1, 1.2);
+          else if (kind < 0.40) put(this.ruins, id, x, z, rng() * 3, 1, 1, 1, 0.025);
+          else {
+            for (let k = 0; k < 3; k++) {
+              const size = (0.46 + rng() * 0.8) / (1 + k * 0.44);
+              put(this.rocks, id, x + rng() * 0.4 - 0.2, z + rng() * 0.4 - 0.2,
+                rng() * 6.28, size * 1.4, size * 0.75, size);
+            }
+          }
+        }
+      }
+    }
+
+    // Release removed objects before allocating the replacements of a loaded world.
+    const activeObjects = new Set([...world.autoPalms, ...world.buildings].map(item => item.id));
     for (const id of this.signatures.keys()) {
-      if (!active.has(id)) for (const pool of this.pools.values()) pool.remove(id);
+      if (!next.has(id) && !activeObjects.has(id)) {
+        for (const pool of this.pools.values()) pool.remove(id);
+      }
     }
 
     // 1. Automatic Shore Date Palms & Dense Shoreline Reed Belts
-    const crownPalette = [0x517733, 0x5f853b, 0x45692b, 0x6b8f42];
+    const crownPalette = [0xf4eccb, 0xffffe3, 0xe9e9c4, 0xf3ffd2];
     const reedPalette = [0x567835, 0x67883f, 0x4b6b2f, 0x7a9248];
 
     for (const p of world.autoPalms) {
-      if (!changed(p.id, JSON.stringify(p))) continue;
       const center = gridToWorldCenter(p.gridX, p.gridZ, 1, 1);
       const wx = center.x + p.offsetX;
       const wz = center.z + p.offsetZ;
 
+      if (!changed(p.id, JSON.stringify(p) + ground(wx, wz).toFixed(3))) continue;
       if (p.kind === 'palm') {
         const yaw = ((p.seed & 0xff) / 255) * Math.PI * 2;
-        dummy.position.set(wx, DRY_LAND_HEIGHT - 0.02, wz);
+        dummy.position.set(wx, ground(wx, wz) - 0.02, wz);
         dummy.rotation.set(0, yaw, 0);
         dummy.scale.setScalar(p.scale);
         dummy.updateMatrix();
@@ -433,6 +487,7 @@ export class InstancedPropManager {
         this.pools.get(this.palmTrunkMesh)!.add(p.id, dummy.matrix);
         color.setHex(crownPalette[p.seed & 3]);
         this.pools.get(this.palmCrownMesh)!.add(p.id, dummy.matrix, color);
+        if ((p.seed & 3) === 0) put(this.harvestGear, p.id, wx, wz, yaw, p.scale, p.scale, p.scale);
       } else if (p.kind === 'reed') {
         // Place 2 clustered reed sub-tufts right near the bank edge for a rich coastal reed belt
         const subCount = 2;
@@ -440,7 +495,7 @@ export class InstancedPropManager {
           const sh = hashCoords(p.gridX * 7 + s, p.gridZ * 13 + s, p.seed);
           const sox = s === 0 ? 0 : (((sh & 0xff) / 255) - 0.5) * 0.34;
           const soz = s === 0 ? 0 : ((((sh >>> 8) & 0xff) / 255) - 0.5) * 0.34;
-          dummy.position.set(wx + sox, DRY_LAND_HEIGHT - 0.1, wz + soz);
+          dummy.position.set(wx + sox, ground(wx + sox, wz + soz) - 0.035, wz + soz);
           dummy.rotation.set(0, ((sh & 0xffff) / 0xffff) * Math.PI * 2, 0);
           dummy.scale.setScalar(p.scale * (0.85 + (s * 0.2)));
           dummy.updateMatrix();
@@ -471,6 +526,14 @@ export class InstancedPropManager {
       const center = gridToWorldCenter(b.gridX, b.gridZ, fp.w, fp.d);
       const rng = createRng(b.seed ^ 0x9e3779b9);
 
+      if (def.placementRule !== 'water' && b.type !== 'sandstone_path') {
+        for (let k = 0; k < 3; k++) {
+          const x = center.x + fp.w * (0.30 + k * 0.05);
+          const z = center.z + fp.d * (0.44 - rng() * 0.12);
+          const scale = 0.18 + rng() * 0.29;
+          put(this.rocks, b.id, x, z, rng() * 6.28, scale * 1.35, scale * 0.64, scale);
+        }
+      }
       // Rustic yard fences + crates + amphorae beside Mud Houses & Oasis Farms
       if (b.type === 'mud_house' || b.type === 'oasis_farm') {
         const halfW = fp.w * 0.5;
@@ -548,17 +611,12 @@ export class InstancedPropManager {
   }
 
   public dispose(): void {
-    const list = [
-      this.palmTrunkMesh,
-      this.palmCrownMesh,
-      this.reedMesh,
-      this.fenceMesh,
-      this.crateMesh,
-      this.amphoraMesh
-    ];
-    for (const im of list) {
-      im.geometry.dispose();
-      (im.material as THREE.Material).dispose();
+    const materials = new Set<THREE.Material>();
+    for (const mesh of this.pools.keys()) {
+      mesh.dispose();
+      mesh.geometry.dispose();
+      materials.add(mesh.material as THREE.Material);
     }
+    for (const material of materials) material.dispose();
   }
 }

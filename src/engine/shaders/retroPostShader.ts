@@ -59,7 +59,7 @@ const RETRO_DITHER_FRAG = /* glsl */ `
     // Warm sunlit ochre tint in mid/highlights, subtle sepia-indigo richness in shadows
     vec3 shadowTint = vec3(0.95, 0.91, 0.94);
     vec3 highlightTint = vec3(1.03, 0.99, 0.91);
-    vec3 graded = muted * mix(shadowTint, highlightTint, smoothstep(0.15, 0.82, luma));
+    vec3 graded = vec3(0.036, 0.024, 0.017) * (1.0 - smoothstep(0.02, 0.32, luma)) + muted * mix(shadowTint, highlightTint, smoothstep(0.15, 0.82, luma));
 
     return clamp(mix(col, graded, strength), 0.0, 1.0);
   }
@@ -86,8 +86,8 @@ export function createRetroDitherPass(): {
   const uniforms: RetroDitherUniforms = {
     tDiffuse: { value: null },
     uPixelSize: { value: 2.0 },
-    uDitherStrength: { value: 0.045 },
-    uColorLevels: { value: 28.0 },
+    uDitherStrength: { value: 0.016 },
+    uColorLevels: { value: 40.0 },
     uPaletteWarmth: { value: 0.45 }
   };
 
@@ -98,5 +98,5 @@ export function createRetroDitherPass(): {
   };
 
   const pass = new ShaderPass(shader);
-  return { pass, uniforms };
+  return { pass, uniforms: pass.uniforms as RetroDitherUniforms };
 }

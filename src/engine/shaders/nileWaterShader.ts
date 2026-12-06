@@ -20,7 +20,7 @@ const WATER_VERT = /* glsl */ `
   uniform float uTime;
   uniform float uWindStrength;
   varying vec3 vWorldPos;
-  varying float vFogDepth;
+  #include <fog_pars_vertex>
 
   void main() {
     vec3 pos = position;
@@ -31,7 +31,7 @@ const WATER_VERT = /* glsl */ `
 
     vWorldPos = worldPos.xyz;
     vec4 mvPosition = viewMatrix * worldPos;
-    vFogDepth = -mvPosition.z;
+    #include <fog_vertex>
     gl_Position = projectionMatrix * mvPosition;
   }
 `;
@@ -45,14 +45,11 @@ const WATER_FRAG = /* glsl */ `
   uniform vec3 uSunColor;
   uniform vec3 uSkyHorizonColor;
   uniform vec3 uSkyZenithColor;
-  uniform vec3 uFogColor;
-  uniform float uFogNear;
-  uniform float uFogFar;
   uniform float uWindStrength;
   uniform float uNightFactor;
 
   varying vec3 vWorldPos;
-  varying float vFogDepth;
+  #include <fog_pars_fragment>
 
   float hash21(vec2 p) {
     p = fract(p * vec2(234.12, 567.89));
@@ -76,7 +73,7 @@ const WATER_FRAG = /* glsl */ `
     vec4 mData = texture2D(uMoistureMap, mUv);
     float waterDepth = mData.g;
 
-    if (waterDepth < 0.08) {
+    if (waterDepth < 0.27) {
       discard;
     }
 
@@ -86,16 +83,17 @@ const WATER_FRAG = /* glsl */ `
 
     float n1 = wnoise(pixPos * 2.1 + vec2(0.12 * uTime, -flow * 1.4));
     float n2 = wnoise(pixPos * 4.5 + vec2(-0.22 * uTime, -flow * 2.1));
-    float waveVal = n1 * 0.6 + n2 * 0.4;
 
     // Calm, rich dusty turquoise-teal depth bands matching reference art
     float dayLight = mix(1.0, 0.24, uNightFactor);
-    vec3 colShallow = vec3(0.28, 0.54, 0.58) * dayLight; // Coastal jade-teal
-    vec3 colMid     = vec3(0.18, 0.42, 0.50) * dayLight; // Rich dusty Nile teal
-    vec3 colDeep    = vec3(0.12, 0.31, 0.40) * dayLight; // Deep river slate-teal
+    vec3 colShallow = vec3(0.22, 0.46, 0.36) * dayLight; // Coastal jade-teal
+    vec3 colMid     = vec3(0.070, 0.235, 0.22) * dayLight; // Rich dusty Nile teal
+    vec3 colDeep    = vec3(0.035, 0.125, 0.15) * dayLight; // Deep river slate-teal
 
     // Quantized depth steps + gentle wave modulation
-    float steppedDepth = floor(clamp((waterDepth - 0.18) / 0.72 + (waveVal - 0.5) * 0.14, 0.0, 1.0) * 5.0) / 5.0;
+    float depth = max(smoothstep(0.09, 0.80, mData.b),
+      0.55 * smoothstep(0.51, 0.70, waterDepth));
+    float steppedDepth = mix(depth, floor(depth * 6.0 + 0.5) / 6.0, 0.35);
     vec3 waterCol = mix(colShallow, colMid, smoothstep(0.0, 0.55, steppedDepth));
     waterCol = mix(waterCol, colDeep, smoothstep(0.45, 1.0, steppedDepth));
 
@@ -103,28 +101,25 @@ const WATER_FRAG = /* glsl */ `
     waterCol = mix(waterCol, uSkyHorizonColor * dayLight, 0.04);
 
     // Crisp pixelated wave current streaks & sun glints in mid/deep water
-    float streakField = wnoise(vec2(pixPos.x * 5.2, pixPos.y * 1.9 - flow * 2.4));
-    float streakMask = step(0.79, streakField + (n2 - 0.5) * 0.18) * smoothstep(0.38, 0.58, waterDepth);
+    float streakField = wnoise(vec2(pixPos.x * 1.65, pixPos.y * 7.5 - flow * 2.4));
+    float streakMask = step(0.87, streakField + (n2 - 0.5) * 0.18) * smoothstep(0.38, 0.58, waterDepth);
     vec3 glintCol = mix(vec3(0.76, 0.89, 0.88), uSunColor, 0.35) * mix(1.0, 0.42, uNightFactor);
-    waterCol = mix(waterCol, glintCol, streakMask * 0.45);
+    waterCol = mix(waterCol, glintCol, streakMask * 0.21);
 
     // Crisp stepped white shoreline foam line + secondary subtle inner ripple line
     float foamJitter = (wnoise(pixPos * 5.8 + vec2(uTime * 0.22, -flow * 0.8)) - 0.5) * 0.10;
     float dFoam = waterDepth + foamJitter;
 
-    float outerFoam = step(0.20, dFoam) * (1.0 - step(0.36, dFoam));
-    float innerRipple = step(0.43, dFoam) * (1.0 - step(0.47, dFoam)) * step(0.48, n1);
+    float outerFoam = step(0.50, dFoam) * (1.0 - step(0.538, dFoam));
+    float innerRipple = step(0.64, dFoam) * (1.0 - step(0.657, dFoam)) * step(0.48, n1);
 
     vec3 foamWhite = vec3(0.94, 0.93, 0.87) * mix(1.0, 0.34, uNightFactor);
-    waterCol = mix(waterCol, foamWhite, clamp(outerFoam * 0.86 + innerRipple * 0.42, 0.0, 0.88));
+    waterCol = mix(waterCol, foamWhite, clamp(outerFoam * 0.84 + innerRipple * 0.24, 0.0, 0.88));
 
-    float alpha = smoothstep(0.10, 0.28, waterDepth) * 0.94 + 0.05;
+    float alpha = mix(0.85, 1.0, smoothstep(0.52, 0.83, waterDepth));
 
-    // Scene fog integration
-    float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
-    waterCol = mix(waterCol, uFogColor, fogFactor);
-
-    gl_FragColor = vec4(waterCol, alpha);
+    gl_FragColor = vec4(waterCol * mData.a, alpha);
+    #include <fog_fragment>
   }
 `;
 
@@ -133,6 +128,7 @@ export function createNileWaterMaterial(
   terrainSpan: number
 ): { material: THREE.ShaderMaterial; uniforms: NileWaterUniforms } {
   const uniforms: NileWaterUniforms = {
+    ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
     uTime: { value: 0 },
     uMoistureMap: { value: moistureTexture },
     uTerrainSpan: { value: terrainSpan },
@@ -151,6 +147,7 @@ export function createNileWaterMaterial(
     uniforms,
     vertexShader: WATER_VERT,
     fragmentShader: WATER_FRAG,
+    fog: true,
     transparent: true,
     depthWrite: false
   });

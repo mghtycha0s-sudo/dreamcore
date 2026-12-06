@@ -5,7 +5,7 @@ import {
   PlacementRule,
   getAllBuildingDefinitions
 } from '../engine/buildingRegistry';
-import type { HoverInfo } from '../engine/SceneManager';
+import type { GridMode, HoverInfo } from '../engine/SceneManager';
 import type { ToolId } from '../state/worldState';
 
 export interface BuildingUiMeta {
@@ -32,6 +32,7 @@ const props = defineProps<{
   timeOfDay: number;
   windStrength: number;
   retroEnabled: boolean;
+  gridMode: GridMode;
   pixelSize: number;
   nightBloomEnabled: boolean;
   canUndo: boolean;
@@ -54,10 +55,13 @@ const emit = defineEmits<{
   (e: 'toggle-mute'): void;
   (e: 'update-time', val: number): void;
   (e: 'update-wind', val: number): void;
+  (e: 'update-grid-mode', mode: GridMode): void;
   (e: 'update-retro', val: boolean): void;
   (e: 'update-pixel-size', val: number): void;
   (e: 'update-night-bloom', val: boolean): void;
 }>();
+
+const gridModes = { auto: 'Auto', on: 'An', off: 'Aus' } as const;
 
 const ruleLabels: Record<PlacementRule, string> = {
   land: 'Land',
@@ -273,6 +277,15 @@ function selectOrToggle(id: ToolId) {
       </label>
 
       <div class="panel-divider"></div>
+
+      <div class="toggle-row">
+        <span id="grid-label">Bauraster</span>
+        <div class="grid-options" role="group" aria-labelledby="grid-label">
+          <button v-for="(label, mode) in gridModes" :key="mode" type="button"
+            class="pill-toggle" :class="{ on: gridMode === mode }" :aria-pressed="gridMode === mode"
+            @click="emit('update-grid-mode', mode)">{{ label }}</button>
+        </div>
+      </div>
 
       <div class="toggle-row">
         <span>Retro-Pixel-Stil</span>

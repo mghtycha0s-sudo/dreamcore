@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createRng } from '../../utils/prng';
 
 export type PixelTextureKey =
+  | 'desertCliffRock'
   | 'sandstonePaving'
   | 'sandstoneBlock'
   | 'turaLimestone'
@@ -342,12 +343,37 @@ function generateSandstonePaving(): THREE.CanvasTexture {
   return configureRetroTexture(canvas);
 }
 
+function generateDesertCliffRock(): THREE.CanvasTexture {
+  const size = 32;
+  const { canvas, ctx } = makeCanvas(size);
+  const rng = createRng(65837);
+  for (let x = 0; x < size; x++) {
+    const bend = Math.round(1.3 * Math.sin(x * Math.PI / 16) + 0.6 * Math.sin(x * Math.PI / 8));
+    for (let y = 0; y < size; y++) {
+      const row = (y + bend + size) % size;
+      const seam = row === 5 || row === 17 || row === 27;
+      const grain = (rng() - 0.5) * 13 + 8 * Math.sin((row + 2) * Math.PI / 8);
+      const shade = grain + (seam ? -24 : 0);
+      ctx.fillStyle = rgbCss(192 + shade, 149 + shade, 102 + shade);
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+  ctx.fillStyle = 'rgba(77, 51, 35, 0.48)';
+  for (const [x, y, length] of [[5, 6, 6], [21, 17, 4], [28, 27, 3]]) {
+    for (let i = 0; i < length; i++) ctx.fillRect(x + Math.floor(i / 2), y + i, 1, 1);
+  }
+  return configureRetroTexture(canvas);
+}
+
 export function getPixelTexture(key: PixelTextureKey): THREE.CanvasTexture {
   const cached = textureCache.get(key);
   if (cached) return cached;
 
   let created: THREE.CanvasTexture;
   switch (key) {
+    case 'desertCliffRock':
+      created = generateDesertCliffRock();
+      break;
     case 'sandstonePaving':
       created = generateSandstonePaving();
       break;

@@ -109,7 +109,7 @@ export function buildFeluccaMesh(seed: number): THREE.Group {
     uvScale: 1.5
   });
 
-  batch.add(sharedWindowMaterial, new THREE.OctahedronGeometry(0.048, 0), {
+  batch.addRepeated(sharedWindowMaterial, new THREE.OctahedronGeometry(0.048, 0), {
     pos: [0, 0.28, 0.58]
   });
 
@@ -173,7 +173,7 @@ export function buildFeluccaMesh(seed: number): THREE.Group {
   return boat;
 }
 
-export function createNileBoatSpline(laneOffset = 0, reverse = false): THREE.CatmullRomCurve3 {
+export function createNileBoatSpline(laneOffset = 0, reverse = false, centerAtZ = getNileCenterWorldX): THREE.CatmullRomCurve3 {
   const points: THREE.Vector3[] = [];
   const startZ = -46;
   const endZ = 46;
@@ -182,7 +182,7 @@ export function createNileBoatSpline(laneOffset = 0, reverse = false): THREE.Cat
   for (let i = 0; i <= steps; i++) {
     const t = reverse ? 1 - i / steps : i / steps;
     const z = startZ + t * (endZ - startZ);
-    const x = getNileCenterWorldX(z) + laneOffset;
+    const x = centerAtZ(z) + laneOffset;
     points.push(new THREE.Vector3(x, 0.02, z));
   }
 

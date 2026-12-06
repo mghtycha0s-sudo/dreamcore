@@ -12,6 +12,12 @@ export const STORAGE_KEY = 'nile_haven_save_v1';
 export type WaterCellType = 0 | 1 | 2; // 0 = dry, 1 = natural Nile, 2 = dug canal
 export type ToolId = 'dig_canal' | 'demolish' | string;
 
+export const BRUSH_TOOLS = ['sandstone_path', 'dig_canal', 'oasis_farm', 'demolish'] as const;
+export type BrushTool = typeof BRUSH_TOOLS[number];
+export function isBrushTool(tool: ToolId | null): tool is BrushTool {
+  return BRUSH_TOOLS.some(id => id === tool);
+}
+
 export interface PlacedBuilding {
   id: string;
   type: string;
@@ -56,11 +62,36 @@ export interface PlacementCheckResult {
 }
 
 export function getNileCenterWorldX(worldZ: number): number {
+  return -3.2 + 0.64 * worldZ + 1.35 * Math.sin(worldZ * 0.19 + 0.3)
+    + 0.7 * Math.cos(worldZ * 0.10);
+}
+
+function legacyNileCenter(worldZ: number): number {
   return (
     -5.2 +
     Math.sin(worldZ * 0.105 + 0.3) * 3.6 +
     Math.cos(worldZ * 0.052 - 0.6) * 1.65
   );
+}
+
+// The v1 format already records the full natural river. Match its course for
+// off-map banks and boats; dug canals never affect this choice.
+export function getNileCourse(mask: WaterCellType[]): (z: number) => number {
+  let modernError = 0, legacyError = 0;
+  for (let gz = 0; gz < GRID_SIZE; gz++) {
+    let count = 0, sum = 0;
+    for (let gx = 0; gx < GRID_SIZE; gx++) {
+      if (mask[cellIndex(gx, gz)] === 1) {
+        sum += gx - HALF_GRID + 0.5;
+        count++;
+      }
+    }
+    if (!count) continue;
+    const z = gz - HALF_GRID + 0.5;
+    modernError += Math.abs(sum / count - getNileCenterWorldX(z));
+    legacyError += Math.abs(sum / count - legacyNileCenter(z));
+  }
+  return legacyError < modernError ? legacyNileCenter : getNileCenterWorldX;
 }
 
 export function getNileHalfWidth(worldZ: number): number {
@@ -180,10 +211,11 @@ export class WorldStateManager {
   public createStarterDiorama(): WorldData {
     const world = this.createEmptyWorld();
 
-    // Dig a welcoming irrigation canal branching east from the Nile around gridZ = 18..20
+    // Place the starter settlement along the northern sandstone escarpment.
+    const canalZ = 9;
     let riverEdgeX = 18;
-    for (let gx = 8; gx < 28; gx++) {
-      if (world.waterMask[cellIndex(gx, 19)] === 1) {
+    for (let gx = 0; gx < GRID_SIZE; gx++) {
+      if (world.waterMask[cellIndex(gx, canalZ)] === 1) {
         riverEdgeX = gx;
       }
     }
@@ -191,20 +223,20 @@ export class WorldStateManager {
     // Horizontal main canal + gentle bend south-east into an oasis basin
     for (let dx = 1; dx <= 8; dx++) {
       const cx = riverEdgeX + dx;
-      if (isInsideGrid(cx, 19)) {
-        world.waterMask[cellIndex(cx, 19)] = 2;
+      if (isInsideGrid(cx, canalZ)) {
+        world.waterMask[cellIndex(cx, canalZ)] = 2;
       }
     }
     for (let dz = 1; dz <= 4; dz++) {
       const cx = riverEdgeX + 8;
-      const cz = 19 + dz;
+      const cz = canalZ + dz;
       if (isInsideGrid(cx, cz)) {
         world.waterMask[cellIndex(cx, cz)] = 2;
       }
     }
     // Small oasis pool at end of canal
-    if (isInsideGrid(riverEdgeX + 9, 23)) {
-      world.waterMask[cellIndex(riverEdgeX + 9, 23)] = 2;
+    if (isInsideGrid(riverEdgeX + 9, canalZ + 4)) {
+      world.waterMask[cellIndex(riverEdgeX + 9, canalZ + 4)] = 2;
     }
 
     // Starter placements (only placed if building type is currently registered and valid)
@@ -241,8 +273,8 @@ export class WorldStateManager {
 
     // Nile dock on the east bank north of canal
     let dockPlaced = false;
-    for (let gz = 13; gz <= 17 && !dockPlaced; gz++) {
-      for (let gx = 12; gx < 28; gx++) {
+    for (let gz = canalZ - 6; gz <= canalZ - 2 && !dockPlaced; gz++) {
+      for (let gx = 0; gx < GRID_SIZE; gx++) {
         const check = this.validatePlacementInternal(
           world.waterMask,
           world.buildings,
@@ -260,23 +292,28 @@ export class WorldStateManager {
     }
 
     // Canal bridge across the dug canal
-    tryStarterPlace('canal_bridge', riverEdgeX + 4, 19, 0, 1, 4202);
+    tryStarterPlace('canal_bridge', riverEdgeX + 4, canalZ, 0, 1, 4202);
 
     // Cozy mud houses around the canal
-    tryStarterPlace('mud_house', riverEdgeX + 3, 17, 0, 1, 4301);
-    tryStarterPlace('mud_house', riverEdgeX + 5, 17, 1, 1, 4302);
-    tryStarterPlace('mud_house', riverEdgeX + 3, 21, 2, 1, 4303);
-    tryStarterPlace('mud_house', riverEdgeX + 6, 21, 3, 1, 4304);
+    tryStarterPlace('mud_house', riverEdgeX + 3, canalZ - 2, 0, 1, 4301);
+    tryStarterPlace('mud_house', riverEdgeX + 5, canalZ - 2, 1, 1, 4302);
+    tryStarterPlace('mud_house', riverEdgeX + 3, canalZ + 2, 2, 1, 4303);
+    tryStarterPlace('mud_house', riverEdgeX + 6, canalZ + 2, 3, 1, 4304);
 
     // Marketplace, Obelisk, Sphinx, Temple & Oasis Farms in the starter oasis
-    tryStarterPlace('marketplace', riverEdgeX + 5, 15, 0, 1, 4401);
-    tryStarterPlace('obelisk', riverEdgeX + 7, 17, 0, 1, 4501);
-    tryStarterPlace('sphinx', riverEdgeX + 8, 16, 2, 1, 4555);
-    tryStarterPlace('column_temple', riverEdgeX + 10, 17, 0, 1, 4588);
-    tryStarterPlace('oasis_farm', riverEdgeX + 6, 20, 0, 1, 4611);
-    tryStarterPlace('oasis_farm', riverEdgeX + 7, 20, 1, 1, 4612);
-    tryStarterPlace('oasis_farm', riverEdgeX + 7, 21, 0, 1, 4613);
-    tryStarterPlace('palm_grove', riverEdgeX + 10, 22, 0, 1, 4601);
+    tryStarterPlace('marketplace', riverEdgeX + 5, canalZ - 4, 0, 1, 4401);
+    tryStarterPlace('obelisk', riverEdgeX + 7, canalZ - 2, 0, 1, 4501);
+    tryStarterPlace('sphinx', riverEdgeX + 8, canalZ - 3, 2, 1, 4555);
+    tryStarterPlace('column_temple', riverEdgeX + 10, canalZ - 2, 0, 1, 4588);
+    tryStarterPlace('oasis_farm', riverEdgeX + 6, canalZ + 1, 0, 1, 4611);
+    tryStarterPlace('oasis_farm', riverEdgeX + 7, canalZ + 1, 1, 1, 4612);
+    tryStarterPlace('oasis_farm', riverEdgeX + 7, canalZ + 2, 0, 1, 4613);
+    tryStarterPlace('palm_grove', riverEdgeX + 10, canalZ + 3, 0, 1, 4601);
+
+    tryStarterPlace('pyramid', riverEdgeX + 9, canalZ - 8, 0, 3, 4801);
+    tryStarterPlace('sandstone_path', riverEdgeX + 4, canalZ - 2, 0, 1, 4811);
+    tryStarterPlace('sandstone_path', riverEdgeX + 4, canalZ - 1, 0, 1, 4812);
+    tryStarterPlace('sandstone_path', riverEdgeX + 4, canalZ + 1, 0, 1, 4813);
 
     world.autoPalms = this.computeAutoPalms(world.waterMask, world.buildings);
     return world;
@@ -638,24 +675,49 @@ export class WorldStateManager {
     return false;
   }
 
+  // Multiple crossed tiles in one pointer sample share flora, storage and scene updates.
+  private pendingPaint: { terrain: boolean; added: string[] } | null = null;
+
+  public paintTiles(tool: BrushTool, cells: { gx: number; gz: number }[], rotation: number,
+    recordHistory: boolean): { gx: number; gz: number }[] {
+    const painted: typeof cells = [];
+    const changes = { terrain: false, added: [] as string[] };
+    this.pendingPaint = changes;
+    try {
+      for (const cell of cells) {
+        const { gx, gz } = cell;
+        const record = recordHistory && painted.length === 0;
+        const result = tool === 'dig_canal' ? this.digCanal(gx, gz, record)
+          : tool === 'demolish' ? this.demolishAt(gx, gz, record)
+          : this.placeOrUpgradeBuilding(tool, gx, gz, rotation, record);
+        if (result) painted.push(cell);
+      }
+    } finally {
+      this.pendingPaint = null;
+      if (painted.length) this.finishTileEdit(changes.terrain, changes.added);
+    }
+    return painted;
+  }
+
+  private finishTileEdit(terrainChanged: boolean, addedBuildingIds: string[] = []): void {
+    if (this.pendingPaint) {
+      this.pendingPaint.terrain ||= terrainChanged;
+      this.pendingPaint.added.push(...addedBuildingIds);
+      return;
+    }
+    const previous = new Set(this.state.autoPalms.map(p => p.id));
+    this.state.autoPalms = this.computeAutoPalms(this.state.waterMask, this.state.buildings);
+    const addedPalmIds = this.state.autoPalms.filter(p => !previous.has(p.id)).map(p => p.id);
+    this.saveToStorage();
+    this.emit({ terrainChanged, buildingsChanged: true, atmosphereChanged: false, addedBuildingIds, addedPalmIds });
+  }
+
   public digCanal(gridX: number, gridZ: number, recordHistory = true): boolean {
     if (!this.canDigCanal(gridX, gridZ)) return false;
     if (recordHistory) this.pushHistory();
 
     this.state.waterMask[cellIndex(gridX, gridZ)] = 2;
-    const prevIds = new Set(this.state.autoPalms.map((p) => p.id));
-    this.state.autoPalms = this.computeAutoPalms(this.state.waterMask, this.state.buildings);
-    const addedPalmIds = this.state.autoPalms
-      .filter((p) => !prevIds.has(p.id))
-      .map((p) => p.id);
-
-    this.saveToStorage();
-    this.emit({
-      terrainChanged: true,
-      buildingsChanged: true,
-      atmosphereChanged: false,
-      addedPalmIds
-    });
+    this.finishTileEdit(true);
     return true;
   }
 
@@ -665,19 +727,7 @@ export class WorldStateManager {
     if (existing) {
       if (recordHistory) this.pushHistory();
       this.state.buildings = this.state.buildings.filter((b) => b.id !== existing.id);
-      const prevIds = new Set(this.state.autoPalms.map((p) => p.id));
-      this.state.autoPalms = this.computeAutoPalms(this.state.waterMask, this.state.buildings);
-      const addedPalmIds = this.state.autoPalms
-        .filter((p) => !prevIds.has(p.id))
-        .map((p) => p.id);
-
-      this.saveToStorage();
-      this.emit({
-        terrainChanged: true,
-        buildingsChanged: true,
-        atmosphereChanged: false,
-        addedPalmIds
-      });
+      this.finishTileEdit(true);
       return 'building';
     }
 
@@ -701,13 +751,7 @@ export class WorldStateManager {
         return true;
       });
 
-      this.state.autoPalms = this.computeAutoPalms(this.state.waterMask, this.state.buildings);
-      this.saveToStorage();
-      this.emit({
-        terrainChanged: true,
-        buildingsChanged: true,
-        atmosphereChanged: false
-      });
+      this.finishTileEdit(true);
       return 'canal';
     }
 
@@ -718,7 +762,8 @@ export class WorldStateManager {
     type: string,
     gridX: number,
     gridZ: number,
-    rotation: number
+    rotation: number,
+    recordHistory = true
   ): { action: 'placed' | 'upgraded'; building: PlacedBuilding } | null {
     const check = this.validatePlacement(type, gridX, gridZ, rotation);
     if (!check.valid) return null;
@@ -726,7 +771,7 @@ export class WorldStateManager {
     const def = getBuildingDefinition(type);
     if (!def) return null;
 
-    this.pushHistory();
+    if (recordHistory) this.pushHistory();
 
     if (check.upgradeBuildingId) {
       const target = this.state.buildings.find((b) => b.id === check.upgradeBuildingId);
@@ -755,21 +800,7 @@ export class WorldStateManager {
     };
 
     this.state.buildings.push(newBuilding);
-    const prevIds = new Set(this.state.autoPalms.map((p) => p.id));
-    this.state.autoPalms = this.computeAutoPalms(this.state.waterMask, this.state.buildings);
-    const addedPalmIds = this.state.autoPalms
-      .filter((p) => !prevIds.has(p.id))
-      .map((p) => p.id);
-
-    this.saveToStorage();
-    this.emit({
-      terrainChanged: Boolean(def.providesMoisture),
-      buildingsChanged: true,
-      atmosphereChanged: false,
-      addedBuildingIds: [newBuilding.id],
-      addedPalmIds
-    });
-
+    this.finishTileEdit(Boolean(def.providesMoisture), [newBuilding.id]);
     return { action: 'placed', building: { ...newBuilding } };
   }
 

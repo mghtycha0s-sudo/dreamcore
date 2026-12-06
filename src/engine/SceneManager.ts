@@ -9,14 +9,22 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 import {
   HALF_GRID,
+  cellIndex,
+  type BrushTool,
+  isBrushTool,
   PlacedBuilding,
   ToolId,
   WorldStateManager,
+  getNileCourse,
+  getNileCenterWorldX,
   gridToWorldCenter,
   isInsideGrid
 } from '../state/worldState';
 import {
   DRY_LAND_HEIGHT,
+  gradeBuildingPads,
+  terrainHeightAt,
+  updateContactShade,
   TERRAIN_SPAN,
   buildTerrainMeshes,
   createMoistureDataTexture,
@@ -30,6 +38,8 @@ import { getBuildingDefinition, getEffectiveFootprint } from './buildingRegistry
 import { AdjacencyResolver, type AdjacencyContext } from './AdjacencyResolver';
 import { sharedWindowMaterial } from './builders/buildingBuilders';
 import { buildFeluccaMesh, createNileBoatSpline } from './builders/boatBuilder';
+import { crossedTiles, type BrushPoint } from './gridBrush';
+import { BuildingBatches } from './BuildingBatches';
 import { InstancedPropManager } from './InstancedPropManager';
 
 interface SpringAnim {
@@ -72,6 +82,8 @@ export interface HoverInfo {
   isUpgrade?: boolean;
 }
 
+export type GridMode = 'auto' | 'on' | 'off';
+
 export interface FloatingTooltipData {
   visible: boolean;
   x: number;
@@ -105,7 +117,7 @@ const ISO_CAMERA_DISTANCE = 68;
 const ISO_FRUSTUM_HALF_H = 18.0;
 const KEYBOARD_PAN_SPEED = 12;
 const KEYBOARD_PAN_KEYS = new Set(['w', 'a', 's', 'd']);
-const SHADOW_FRUSTUM_HALF = 25.0;
+const SHADOW_FRUSTUM_HALF = 29.0;
 const SHADOW_MAP_RES = 2048;
 
 export class SceneManager {
@@ -125,7 +137,7 @@ export class SceneManager {
   private retroDitherPass: ShaderPass;
   private retroDitherUniforms: RetroDitherUniforms;
 
-  private retroEnabled = true;
+  private retroEnabled = false;
   private pixelSize = 2;
   private nightBloomEnabled = true;
   private lastRenderStats: RenderStats = { fps: null, calls: 0, triangles: 0, bloomActive: false };
@@ -142,7 +154,7 @@ export class SceneManager {
 
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
-  private fog: THREE.Fog;
+  private fog: THREE.FogExp2;
   private nightPointLights: THREE.PointLight[] = [];
   private activeLightAnchors: NightLightAnchor[] = [];
   private currentNightFactor = 0;
@@ -158,6 +170,7 @@ export class SceneManager {
   private skyUniforms: SkyUniforms;
   private skyMesh: THREE.Mesh;
 
+  private buildingBatches = new BuildingBatches();
   private buildingsGroup = new THREE.Group();
   private boatsGroup = new THREE.Group();
   private propManager: InstancedPropManager;
@@ -165,6 +178,7 @@ export class SceneManager {
   private renderKeys = new Map<string, string>();
   private buildingMeshes = new Map<string, THREE.Group>();
   private buildingHeights = new Map<string, number>();
+  private boatCourse?: (z: number) => number;
   private feluccas: FeluccaAgent[] = [];
   private windCrowns: THREE.Object3D[] = [];
   private fireEmbers: THREE.Mesh[] = [];
@@ -179,6 +193,7 @@ export class SceneManager {
   private dustPoints: THREE.Points;
 
   // Tool, Selection, Drag-to-Move & Dashed 3D Bounding Box
+  private gridMode: GridMode = 'auto';
   private activeTool: ToolId | null = null;
   private previewRotation = 0;
   private raycaster = new THREE.Raycaster();
@@ -220,8 +235,10 @@ export class SceneManager {
   private cachedGhostKey = '';
 
   private pointerDownPos = { x: 0, y: 0, button: -1 };
-  private isShiftPaintingCanal = false;
-  private shiftStrokeRecordedHistory = false;
+  private stroke: {
+    pointerId: number; tool: BrushTool; recorded: boolean; visited: Set<number>;
+    last: BrushPoint | null;
+  } | null = null;
 
   private burstParticles: SandBurstParticle[] = [];
   private burstPoints: THREE.Points;
@@ -262,10 +279,10 @@ export class SceneManager {
 
     // 2. Scene & Fog
     this.scene = new THREE.Scene();
-    this.fog = new THREE.Fog(0xe6c493, 72, 165);
+    this.fog = new THREE.FogExp2(0xe8c999, 0.0038);
     this.scene.fog = this.fog;
 
-    // 3. True Isometric OrthographicCamera (~35.264° elevation, 45° azimuth)
+    // 3. True Isometric OrthographicCamera (~35.264° elevation, looking upstream)
     const aspect = width / height;
     this.camera = new THREE.OrthographicCamera(
       -ISO_FRUSTUM_HALF_H * aspect,
@@ -275,15 +292,17 @@ export class SceneManager {
       6,
       142
     );
-    this.camera.zoom = 1.32;
+    this.camera.zoom = 2.45;
     this.camera.updateProjectionMatrix();
 
-    const targetStart = new THREE.Vector3(2.2, 0.2, -1.2);
+    const modernCourse = getNileCourse(world.getData().waterMask) === getNileCenterWorldX;
+    const targetStart = modernCourse ? new THREE.Vector3(-3.7, 0.2, -12.0) : new THREE.Vector3(2.2, 0.2, -1.2);
     const isoOffset = ISO_CAMERA_DISTANCE / Math.sqrt(3);
+    const horizontal = isoOffset * Math.SQRT2;
     this.camera.position.set(
-      targetStart.x + isoOffset,
+      targetStart.x - horizontal * Math.sin(Math.PI / 8),
       targetStart.y + isoOffset,
-      targetStart.z + isoOffset
+      targetStart.z + horizontal * Math.cos(Math.PI / 8)
     );
     this.camera.lookAt(targetStart);
 
@@ -311,20 +330,20 @@ export class SceneManager {
     this.scene.add(this.skyMesh);
 
     // 6. Lighting (Hemisphere + Tight 2048x2048 Directional Sun + Max 6 PointLights)
-    this.hemiLight = new THREE.HemisphereLight(0xb8d4e8, 0xcba06d, 0.66);
+    this.hemiLight = new THREE.HemisphereLight(0xffe6c6, 0xc69353, 1.65);
     this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0xffdfa6, 2.3);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(SHADOW_MAP_RES, SHADOW_MAP_RES);
-    this.sunLight.shadow.camera.near = 6;
-    this.sunLight.shadow.camera.far = 115;
+    this.sunLight.shadow.camera.near = 12;
+    this.sunLight.shadow.camera.far = 100;
     this.sunLight.shadow.camera.left = -SHADOW_FRUSTUM_HALF;
     this.sunLight.shadow.camera.right = SHADOW_FRUSTUM_HALF;
     this.sunLight.shadow.camera.top = SHADOW_FRUSTUM_HALF;
     this.sunLight.shadow.camera.bottom = -SHADOW_FRUSTUM_HALF;
-    this.sunLight.shadow.bias = -0.00035;
-    this.sunLight.shadow.normalBias = 0.022;
+    this.sunLight.shadow.bias = -0.00018;
+    this.sunLight.shadow.normalBias = 0.016;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
@@ -353,9 +372,9 @@ export class SceneManager {
     this.scene.add(this.terrainMesh);
     this.scene.add(this.waterMesh);
 
-    // 8. Buildings, Boats & Instanced Micro-Prop/Flora Manager (6 InstancedMeshes for entire map!)
+    // 8. Buildings, boats and shared prop batches
     this.propManager = new InstancedPropManager();
-    this.scene.add(this.buildingsGroup);
+    this.scene.add(this.buildingsGroup, this.buildingBatches.root);
     this.scene.add(this.propManager.root);
     this.scene.add(this.boatsGroup);
 
@@ -447,8 +466,8 @@ export class SceneManager {
     this.composer.setSize(width, height);
 
     this.pixelatedPass = new RenderPixelatedPass(this.pixelSize, this.scene, this.camera, {
-      depthEdgeStrength: 0.44,
-      normalEdgeStrength: 0.28
+      depthEdgeStrength: 0.24,
+      normalEdgeStrength: 0.13
     });
 
     // Exclude non-solid overlays/lines/particles from normal override pass
@@ -460,7 +479,7 @@ export class SceneManager {
       const prevGhost = this.ghostRoot.visible;
       const prevSelBox = this.selectionBoxGroup.visible;
 
-      const origRender = renderer.render.bind(renderer);
+      const origRender = renderer.render;
       renderer.render = (s: THREE.Object3D, c: THREE.Camera) => {
         if ((s as THREE.Scene).overrideMaterial) {
           const prevShadowAuto = renderer.shadowMap.autoUpdate;
@@ -472,7 +491,7 @@ export class SceneManager {
           this.selectionBoxGroup.visible = false;
           const prevWater = this.waterMesh.visible;
           this.waterMesh.visible = false;
-          origRender(s, c);
+          origRender.call(renderer, s, c);
           renderer.shadowMap.autoUpdate = prevShadowAuto;
           this.waterMesh.visible = prevWater;
           this.skyMesh.visible = prevSky;
@@ -481,7 +500,7 @@ export class SceneManager {
           this.ghostRoot.visible = prevGhost;
           this.selectionBoxGroup.visible = prevSelBox;
         } else {
-          origRender(s, c);
+          origRender.call(renderer, s, c);
         }
       };
 
@@ -524,6 +543,8 @@ export class SceneManager {
     this.unsubscribeWorld = this.world.subscribe((ev) => {
       if (ev.terrainChanged) {
         this.rebuildTerrain();
+      } else if (ev.buildingsChanged) {
+        gradeBuildingPads(this.terrainMesh.geometry, this.world.getData().buildings);
       }
       if (ev.buildingsChanged) {
         this.syncObjects(ev);
@@ -539,8 +560,10 @@ export class SceneManager {
 
     const dom = this.renderer.domElement;
     dom.addEventListener('pointermove', this.onPointerMove);
-    dom.addEventListener('pointerdown', this.onPointerDown);
+    dom.addEventListener('pointerdown', this.onPointerDown, true);
     dom.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('pointercancel', this.finishStroke);
+    dom.addEventListener('lostpointercapture', this.finishStroke);
     dom.addEventListener('pointerleave', this.onPointerLeave);
     dom.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('keydown', this.onKeyDown);
@@ -549,6 +572,7 @@ export class SceneManager {
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     window.addEventListener('resize', this.handleResize);
 
+    this.setRetroEnabled(this.retroEnabled);
     this.animate();
   }
 
@@ -607,8 +631,16 @@ export class SceneManager {
     }
   }
 
+  public setGridMode(mode: GridMode): void {
+    this.gridMode = mode;
+    this.terrainUniforms.uGridOpacity.value =
+      mode === 'on' || (mode === 'auto' && this.activeTool !== null) ? 0.22 : 0;
+  }
+
   public setActiveTool(tool: ToolId | null): void {
+    this.finishStroke();
     this.activeTool = tool;
+    this.setGridMode(this.gridMode);
     this.cachedGhostKey = '';
     if (tool !== null) {
       this.selectedBuildingId = null;
@@ -644,19 +676,28 @@ export class SceneManager {
     this.updateHoverAndPreview();
   }
 
+  private updateBuildingDrawMatrices(): void {
+    this.buildingsGroup.updateMatrixWorld();
+    this.boatsGroup.updateMatrixWorld();
+    this.buildingBatches.update();
+  }
+
   public captureScreenshot(): string {
     const prevGhost = this.ghostRoot.visible;
     const prevSel = this.selectionBoxGroup.visible;
-    const prevGrid = this.terrainUniforms.uGridSubtlety.value;
+    const prevGrid = this.terrainUniforms.uGridOpacity.value;
     this.ghostRoot.visible = false;
     this.selectionBoxGroup.visible = false;
-    this.terrainUniforms.uGridSubtlety.value = 0.08;
-    this.composer.render();
-    const url = this.renderer.domElement.toDataURL('image/png');
-    this.ghostRoot.visible = prevGhost;
-    this.selectionBoxGroup.visible = prevSel;
-    this.terrainUniforms.uGridSubtlety.value = prevGrid;
-    return url;
+    if (this.gridMode === 'auto') this.terrainUniforms.uGridOpacity.value = 0;
+    try {
+      this.updateBuildingDrawMatrices();
+      this.composer.render();
+      return this.renderer.domElement.toDataURL('image/png');
+    } finally {
+      this.ghostRoot.visible = prevGhost;
+      this.selectionBoxGroup.visible = prevSel;
+      this.terrainUniforms.uGridOpacity.value = prevGrid;
+    }
   }
 
   private setDashedSelectionBox(
@@ -942,11 +983,18 @@ export class SceneManager {
       { lane: -0.22, reverse: true, startT: 0.18, speed: 0.021, seed: 8404 }
     ];
 
+    const course = getNileCourse(this.world.getData().waterMask);
+    if (course !== this.boatCourse) {
+      this.feluccas.forEach((boat, i) => {
+        boat.spline = createNileBoatSpline(configs[i].lane, configs[i].reverse, course);
+      });
+      this.boatCourse = course;
+    }
     while (this.feluccas.length < targetCount) {
       const idx = this.feluccas.length;
       const cfg = configs[idx % configs.length];
       const mesh = buildFeluccaMesh(cfg.seed);
-      const spline = createNileBoatSpline(cfg.lane, cfg.reverse);
+      const spline = createNileBoatSpline(cfg.lane, cfg.reverse, course);
       this.boatsGroup.add(mesh);
       this.feluccas.push({
         mesh,
@@ -1078,6 +1126,7 @@ export class SceneManager {
   };
 
   private clearPanKeys = (): void => {
+    this.finishStroke();
     this.panKeys.clear();
   };
 
@@ -1237,7 +1286,45 @@ export class SceneManager {
     this.updateHoverAndPreview();
   }
 
+  private finishStroke = (event?: PointerEvent): void => {
+    const stroke = this.stroke;
+    if (!stroke || (event && stroke.pointerId !== event.pointerId)) return;
+    this.stroke = null;
+    this.controls.enabled = true;
+    const canvas = this.renderer.domElement;
+    if (canvas.hasPointerCapture(stroke.pointerId)) canvas.releasePointerCapture(stroke.pointerId);
+  };
+
+  private paintToPointer(): void {
+    const stroke = this.stroke;
+    if (!stroke) return;
+    const y = stroke.tool === 'demolish' ? DRY_LAND_HEIGHT * 0.5 : DRY_LAND_HEIGHT;
+    const hit = this.raycastWorldPlane(y);
+    if (!hit) return;
+    const end: BrushPoint = {
+      x: hit.x + HALF_GRID, z: hit.z + HALF_GRID, screenX: this.pointerNdc.x, screenY: this.pointerNdc.y
+    };
+    const cells = crossedTiles(stroke.last ?? end, end).filter(({ gx, gz }) => {
+      const index = cellIndex(gx, gz);
+      if (stroke.visited.has(index)) return false;
+      stroke.visited.add(index);
+      return true;
+    });
+    stroke.last = end;
+    if (!cells.length) return;
+    const painted = this.world.paintTiles(stroke.tool, cells, this.previewRotation, !stroke.recorded);
+    if (!painted.length) return;
+    stroke.recorded = true;
+    const canal = stroke.tool === 'dig_canal';
+    for (const { gx, gz } of painted) {
+      const c = gridToWorldCenter(gx, gz);
+      this.spawnBurst(c.x, canal ? 0.05 : DRY_LAND_HEIGHT, c.z, 0.65, canal ? 'water' : 'sand');
+    }
+    this.callbacks.onActionSound?.(canal ? 'canal' : stroke.tool === 'demolish' ? 'demolish' : 'build');
+  }
+
   private onPointerMove = (e: PointerEvent): void => {
+    if (this.stroke && this.stroke.pointerId !== e.pointerId) return;
     this.updatePointerNdc(e);
 
     if (this.draggingBuilding) {
@@ -1250,17 +1337,9 @@ export class SceneManager {
 
     this.updateHoverAndPreview();
 
-    if (this.isShiftPaintingCanal && this.activeTool === 'dig_canal') {
-      const { gx, gz } = this.hoveredGrid;
-      if (this.world.canDigCanal(gx, gz)) {
-        const record = !this.shiftStrokeRecordedHistory;
-        if (this.world.digCanal(gx, gz, record)) {
-          this.shiftStrokeRecordedHistory = true;
-          const c = gridToWorldCenter(gx, gz, 1, 1);
-          this.spawnBurst(c.x, 0.05, c.z, 0.55, 'water');
-          this.callbacks.onActionSound?.('canal');
-        }
-      }
+    if (this.stroke) {
+      if (e.buttons & 1) this.paintToPointer();
+      else this.finishStroke(e);
     }
   };
 
@@ -1298,21 +1377,13 @@ export class SceneManager {
     this.updatePointerNdc(e);
     this.pointerDownPos = { x: e.clientX, y: e.clientY, button: e.button };
 
-    // Shift + Left-Drag canal painting
-    if (e.button === 0 && e.shiftKey && this.activeTool === 'dig_canal') {
-      this.isShiftPaintingCanal = true;
-      this.shiftStrokeRecordedHistory = false;
+    if (this.stroke) return;
+    if (e.button === 0 && isBrushTool(this.activeTool)) {
       this.controls.enabled = false;
+      this.stroke = { pointerId: e.pointerId, tool: this.activeTool, recorded: false, visited: new Set(), last: null };
+      this.renderer.domElement.setPointerCapture(e.pointerId);
       this.updateHoverAndPreview();
-      const { gx, gz } = this.hoveredGrid;
-      if (this.world.canDigCanal(gx, gz)) {
-        if (this.world.digCanal(gx, gz, true)) {
-          this.shiftStrokeRecordedHistory = true;
-          const c = gridToWorldCenter(gx, gz, 1, 1);
-          this.spawnBurst(c.x, 0.05, c.z, 0.55, 'water');
-          this.callbacks.onActionSound?.('canal');
-        }
-      }
+      this.paintToPointer();
       return;
     }
 
@@ -1347,9 +1418,12 @@ export class SceneManager {
   };
 
   private onPointerUp = (e: PointerEvent): void => {
-    if (this.isShiftPaintingCanal) {
-      this.isShiftPaintingCanal = false;
-      this.controls.enabled = true;
+    if (this.stroke) {
+      if (this.stroke.pointerId === e.pointerId && e.button === 0) {
+        this.updatePointerNdc(e);
+        this.paintToPointer();
+        this.finishStroke(e);
+      }
       return;
     }
 
@@ -1420,14 +1494,16 @@ export class SceneManager {
       return;
     }
 
-    if (e.button === 0 && this.activeTool) {
+    if (e.button === 0 && this.activeTool && !isBrushTool(this.activeTool)) {
       this.executeActiveTool();
     }
   };
 
   private clearGhostChildren(): void {
     while (this.ghostModelHolder.children.length > 0) {
-      this.ghostModelHolder.remove(this.ghostModelHolder.children[0]);
+      const child = this.ghostModelHolder.children[0];
+      child.traverse(node => { if (node instanceof THREE.Mesh) node.geometry.dispose(); });
+      this.ghostModelHolder.remove(child);
     }
   }
 
@@ -1599,7 +1675,7 @@ export class SceneManager {
         valid,
         label: 'Kanal graben',
         hint: valid
-          ? 'Klick (oder Shift+Ziehen) flutet Kachel & bewässert die Wüste'
+          ? 'Klicken oder ziehen, um einen Kanal zu graben'
           : 'Nur auf freiem, trockenem Wüstenboden möglich'
       });
       return;
@@ -1662,7 +1738,7 @@ export class SceneManager {
         valid: canDemo,
         label: 'Abriss / Zuschütten',
         hint: targetBld
-          ? 'Klicken, um Bauwerk abzutragen'
+          ? 'Klicken oder ziehen, um Bauwerke abzutragen'
           : canDemo
           ? 'Klicken, um Kanal wieder mit Wüstensand zu füllen'
           : 'Kein Bauwerk oder künstlicher Kanal auf dieser Kachel'
@@ -1771,7 +1847,8 @@ export class SceneManager {
       valid: check.valid,
       label: def.label,
       hint: check.valid
-        ? 'Klick: Platzieren · [R] / Rechtsklick: Drehen · [Esc]: Auswahl/Verschieben'
+        ? isBrushTool(this.activeTool) ? 'Klicken oder ziehen zum Platzieren · [R] Drehen'
+          : 'Klick: Platzieren · [R] / Rechtsklick: Drehen · [Esc]: Auswahl/Verschieben'
         : check.reason || 'Platzierung hier blockiert'
     });
   }
@@ -1779,36 +1856,6 @@ export class SceneManager {
   private executeActiveTool(): void {
     const { gx, gz } = this.hoveredGrid;
     if (!this.activeTool) return;
-
-    if (this.activeTool === 'dig_canal') {
-      if (this.world.digCanal(gx, gz)) {
-        const c = gridToWorldCenter(gx, gz, 1, 1);
-        this.spawnBurst(c.x, 0.05, c.z, 0.65, 'water');
-        this.callbacks.onActionSound?.('canal');
-      } else {
-        this.callbacks.onActionSound?.('invalid');
-      }
-      return;
-    }
-
-    if (this.activeTool === 'demolish') {
-      const targetBld = this.world.getBuildingAt(gx, gz);
-      const res = this.world.demolishAt(gx, gz);
-      if (res === 'building' && targetBld) {
-        const def = getBuildingDefinition(targetBld.type);
-        const fp = def ? getEffectiveFootprint(def, targetBld.rotation) : { w: 1, d: 1 };
-        const c = gridToWorldCenter(targetBld.gridX, targetBld.gridZ, fp.w, fp.d);
-        this.spawnBurst(c.x, DRY_LAND_HEIGHT, c.z, Math.max(fp.w, fp.d) * 0.65, 'sand');
-        this.callbacks.onActionSound?.('demolish');
-      } else if (res === 'canal') {
-        const c = gridToWorldCenter(gx, gz, 1, 1);
-        this.spawnBurst(c.x, DRY_LAND_HEIGHT, c.z, 0.65, 'sand');
-        this.callbacks.onActionSound?.('demolish');
-      } else {
-        this.callbacks.onActionSound?.('invalid');
-      }
-      return;
-    }
 
     const res = this.world.placeOrUpgradeBuilding(
       this.activeTool,
@@ -1894,8 +1941,10 @@ export class SceneManager {
       else if (addedBldSet.has(b.id) || upgradedBldSet.has(b.id)) this.triggerSpring(mesh, 1, 0.42);
     }
 
-    this.propManager.rebuild(data, resolver.occupancy);
+    updateContactShade(this.moistureTexture, this.moistureBuffer, data.buildings);
+    this.propManager.rebuild(data, resolver.occupancy, (x, z) => terrainHeightAt(this.terrainMesh.geometry, x, z));
     this.syncFeluccaFleet();
+    this.buildingBatches.sync(this.buildingsGroup, this.boatsGroup);
     this.collectAnimatedSceneNodes();
     this.rebuildNightLightAnchors();
   }
@@ -1942,9 +1991,9 @@ export class SceneManager {
     const sunAzimuth = Math.cos(sunAngle + Math.PI * 0.24);
 
     const sunDir = new THREE.Vector3(
-      -0.65 + sunAzimuth * 0.35,
+      0.70 + sunAzimuth * 0.24,
       Math.max(-0.45, sunElevation * 0.78),
-      0.55 + Math.sin(sunAngle * 0.5) * 0.22
+      0.36 + Math.sin(sunAngle * 0.5) * 0.22
     ).normalize();
 
     const moonDir = new THREE.Vector3(
@@ -1989,15 +2038,15 @@ export class SceneManager {
 
     this.activeLightDir.copy(nightFactor > 0.65 ? moonDir : sunDir);
     this.sunLight.color.copy(sunCol);
-    this.sunLight.intensity = THREE.MathUtils.lerp(2.35, 0.38, nightFactor);
+    this.sunLight.intensity = THREE.MathUtils.lerp(2.05, 0.38, nightFactor);
 
-    this.hemiLight.color.copy(zenithCol).lerp(new THREE.Color(0xfff4e0), 0.35);
+    this.hemiLight.color.setHex(0xffe6c6).lerp(nightZenith, nightFactor * 0.94);
     this.hemiLight.groundColor
-      .setHex(0xc99c68)
+      .setHex(0xc69353)
       .lerp(new THREE.Color(0x1c2233), nightFactor * 0.85);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.74, 0.25, nightFactor);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(1.65, 0.31, nightFactor);
 
-    const fogCol = horizonCol.clone().lerp(new THREE.Color(0xe5c28e), goldenFactor * 0.35);
+    const fogCol = horizonCol.clone().lerp(new THREE.Color(0xe8c999), 0.54 * (1 - nightFactor));
     this.fog.color.copy(fogCol);
 
     const windowGlow = THREE.MathUtils.smoothstep(nightFactor, 0.14, 0.68);
@@ -2109,7 +2158,7 @@ export class SceneManager {
       this.controls.target.copy(this.logicalTarget);
     }
 
-    if (Math.abs(this.pendingYawRemaining) > 0.001) {
+    if (!this.stroke && Math.abs(this.pendingYawRemaining) > 0.001) {
       const step = this.pendingYawRemaining * Math.min(1, dt * 14.0);
       this.pendingYawRemaining -= step;
       const offset = this.camera.position.clone().sub(this.controls.target);
@@ -2120,8 +2169,8 @@ export class SceneManager {
     this.controls.target.x = THREE.MathUtils.clamp(this.controls.target.x, -22, 22);
     this.controls.target.z = THREE.MathUtils.clamp(this.controls.target.z, -22, 22);
     this.controls.target.y = THREE.MathUtils.clamp(this.controls.target.y, -0.3, 2.5);
-    const panned = this.panCamera(dt);
-    this.controls.update();
+    const panned = !this.stroke && this.panCamera(dt);
+    if (!this.stroke) this.controls.update();
 
     this.logicalCamPos.copy(this.camera.position);
     this.logicalTarget.copy(this.controls.target);
@@ -2151,13 +2200,6 @@ export class SceneManager {
         }
       }
     }
-
-    const targetGridSubtlety = this.activeTool ? 0.19 : 0.12;
-    this.terrainUniforms.uGridSubtlety.value = THREE.MathUtils.lerp(
-      this.terrainUniforms.uGridSubtlety.value,
-      targetGridSubtlety,
-      dt * 8.0
-    );
 
     this.terrainUniforms.uTime.value = elapsed;
     this.waterUniforms.uTime.value = elapsed;
@@ -2193,6 +2235,7 @@ export class SceneManager {
     this.updateSpringAnimations(dt);
     this.updateBurstParticles(dt);
 
+    this.updateBuildingDrawMatrices();
     this.renderer.info.reset();
     this.composer.render();
     this.lastRenderStats.calls = this.renderer.info.render.calls;
@@ -2243,11 +2286,14 @@ export class SceneManager {
   };
 
   public dispose(): void {
+    this.finishStroke();
     cancelAnimationFrame(this.animFrameId);
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointermove', this.onPointerMove);
-    dom.removeEventListener('pointerdown', this.onPointerDown);
+    dom.removeEventListener('pointerdown', this.onPointerDown, true);
     dom.removeEventListener('pointerup', this.onPointerUp);
+    dom.removeEventListener('pointercancel', this.finishStroke);
+    dom.removeEventListener('lostpointercapture', this.finishStroke);
     dom.removeEventListener('pointerleave', this.onPointerLeave);
     dom.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('keydown', this.onKeyDown);
@@ -2256,6 +2302,7 @@ export class SceneManager {
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     window.removeEventListener('resize', this.handleResize);
     this.unsubscribeWorld();
+    this.buildingBatches.dispose();
     this.propManager.dispose();
     this.controls.dispose();
     this.pixelatedPass.dispose();

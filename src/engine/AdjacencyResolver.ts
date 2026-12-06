@@ -14,6 +14,7 @@ export interface AdjacencyContext {
   pathConnectMask: number;
   localPathConnectMask: number;
   plazaNeighborMask: number;
+  pavedNeighborMask?: number;
   waterMask: number;
   // Midpoints of actual shared unit edges, in mesh coordinates.
   contacts: { x: number; z: number; side: number; ownsEdge: boolean }[];
@@ -92,7 +93,10 @@ export class AdjacencyResolver {
             ctx.contacts.push({ x: lx, z: lz, side: localMask(side, b.rotation), ownsEdge: side === E || side === S });
           }
           const facing = localMask(localMask(side, 2), other.b.rotation);
-          if (entranceMasks[other.type] & facing) ctx.pathConnectMask |= side;
+          if (other.type === 'sandstone_path') ctx.pavedNeighborMask = (ctx.pavedNeighborMask ?? 0) | side;
+          const joinsPaving = type === 'sandstone_path' &&
+            (other.type === 'obelisk' || other.type === 'column_temple' || other.type === 'canal_bridge');
+          if (joinsPaving || (entranceMasks[other.type] & facing)) ctx.pathConnectMask |= side;
         }
       }
       ctx.isLocalSeedPeak &&= ctx.sameTypeMask !== 0;
@@ -120,14 +124,13 @@ export class AdjacencyResolver {
       });
     }
 
-    // Adjacent plazas meet across a full edge. An ordinary feeder path only
-    // opens the middle of the curb, even when it touches a plaza corner.
+    // A plaza opens its entire common edge to a neighbouring paved tile.
     for (const { b, type } of tiles) {
       const ctx = this.contexts.get(b.id)!;
       if (type !== 'sandstone_path' || !ctx.cluster2x2.isPartOf2x2) continue;
       for (const [dx, dz, side] of sides) {
         const other = at(b.gridX + dx, b.gridZ + dz);
-        if (other?.type === type && this.contexts.get(other.b.id)!.cluster2x2.isPartOf2x2) {
+        if (other?.type === type) {
           ctx.plazaNeighborMask |= side;
         }
       }

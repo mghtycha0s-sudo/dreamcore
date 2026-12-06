@@ -9,4 +9,4 @@ npm run dev
 npm run build
 ```
 
-Controls: click to build, `R`/right-click rotate building, `W`/`A`/`S`/`D` pan camera, `Q`/`E` rotate camera, `Esc` selection/move mode, Shift+drag to dig canals.
+Controls: click to build, `R`/right-click rotate building, `W`/`A`/`S`/`D` pan camera, `Q`/`E` rotate camera, `Esc` selection/move mode, left-drag to paint paths, canals, farms, or demolition. Undo restores the whole stroke. In **Atmosphäre & Grafik**, **Bauraster** switches between Auto (tools only), An, and Aus.

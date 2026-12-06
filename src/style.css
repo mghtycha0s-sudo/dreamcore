@@ -177,6 +177,8 @@ body,
   transition: all 0.14s ease;
 }
 
+.grid-options { display: flex; gap: 3px; }
+
 .pill-toggle.on {
   background: rgba(214, 154, 58, 0.38);
   border-color: #f3c26b;

@@ -175,6 +175,7 @@ export function getSharedBuildingMaterials() {
  * generates exact world-proportional UVs, and merges into one low-draw-call Mesh per material.
  */
 export class StaticGeometryBatcher {
+  private repeated: THREE.Mesh[] = [];
   private buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
   private tmpMat = new THREE.Matrix4();
   private tmpQuat = new THREE.Quaternion();
@@ -221,7 +222,24 @@ export class StaticGeometryBatcher {
     }
   }
 
+  // Keep a pickable local mesh for previews and moving buildings. The scene
+  // draws equal prototypes together, with each original world transform.
+  public addRepeated(material: THREE.Material, geometry: THREE.BufferGeometry, opts: {
+    pos: [number, number, number]; rot?: [number, number, number]; uvScale?: number;
+  }): void {
+    const primitive = geometry as THREE.BufferGeometry & { parameters: object };
+    const density = opts.uvScale ?? STONE_UV_SCALE;
+    const mesh = new THREE.Mesh(applyWorldProportionalUVs(geometry, density), material);
+    mesh.userData.instanceKind = JSON.stringify([geometry.type, primitive.parameters, density]);
+    mesh.position.set(...opts.pos);
+    if (opts.rot) mesh.rotation.set(...opts.rot);
+    mesh.castShadow = mesh.receiveShadow = true;
+    this.repeated.push(mesh);
+  }
+
   public flushInto(target: THREE.Group): void {
+    for (const mesh of this.repeated) target.add(mesh);
+    this.repeated.length = 0;
     for (const [mat, geos] of this.buckets.entries()) {
       if (geos.length === 0) continue;
       const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
@@ -230,6 +248,7 @@ export class StaticGeometryBatcher {
       }
       if (merged) {
         const mesh = new THREE.Mesh(merged, mat);
+        mesh.userData.batchStatic = true;
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         target.add(mesh);
@@ -237,6 +256,32 @@ export class StaticGeometryBatcher {
     }
     this.buckets.clear();
   }
+}
+
+export const PAVING_HEIGHT = 0.035;
+const pavingMaterials: THREE.MeshStandardMaterial[] = [];
+const pavingTints = [0xfff6e5, 0xf1dfc7, 0xffe6c6, 0xf4eee2];
+
+export function pavingMaterial(variant = 0): THREE.MeshStandardMaterial {
+  return pavingMaterials[variant] ??= new THREE.MeshStandardMaterial({
+    map: getPixelTexture('sandstonePaving'), color: pavingTints[variant], roughness: 0.94
+  });
+}
+
+function addMonumentApron(group: THREE.Group, size: number, adjacency?: AdjacencyContext): void {
+  if (!adjacency?.pavedNeighborMask) return;
+  const geo = applyWorldProportionalUVs(new THREE.BoxGeometry(size, PAVING_HEIGHT, size), 1);
+  // Even footprints are centered on a grid corner; paths are centered on a tile.
+  if (size % 2 === 0) {
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) + 0.5, uv.getY(i) + 0.5);
+  }
+  const apron = new THREE.Mesh(geo, pavingMaterial());
+  apron.position.y = PAVING_HEIGHT / 2;
+  apron.rotation.y = adjacency.rotation * Math.PI / 2;
+  apron.receiveShadow = true;
+  apron.userData.batchStatic = true;
+  group.add(apron);
 }
 
 function makeClothMesh(
@@ -572,14 +617,14 @@ export function buildNileDockMesh(seed: number, _level = 1, adjacency?: Adjacenc
     addBeam(batch, m.matWoodDark, tip, [-0.84, 0.46, -0.40], 0.015);
     batch.add(m.matOchreCloth, new THREE.BoxGeometry(0.17, 0.12, 0.15), { pos: [-0.84, 0.40, -0.40] });
     for (const [x, y] of [[0.08, 0.25], [0.26, 0.25], [0.17, 0.39]]) {
-      batch.add(m.matOchreCloth, new THREE.BoxGeometry(0.17, 0.14, 0.19), { pos: [x, y, -0.68] });
-      batch.add(m.matWoodDark, new THREE.BoxGeometry(0.026, 0.15, 0.20), { pos: [x, y, -0.68] });
+      batch.addRepeated(m.matOchreCloth, new THREE.BoxGeometry(0.17, 0.14, 0.19), { pos: [x, y, -0.68] });
+      batch.addRepeated(m.matWoodDark, new THREE.BoxGeometry(0.026, 0.15, 0.20), { pos: [x, y, -0.68] });
     }
     for (const [side, z] of [[N, -0.83], [S, 0.83]]) {
       if (mask & side) continue;
-      batch.add(m.matSandstone, new THREE.BoxGeometry(0.18, 0.30, 0.18), { pos: [-0.33, 0.32, z] });
-      batch.add(m.matSandstoneDark, new THREE.CylinderGeometry(0.135, 0.065, 0.09, 8), { pos: [-0.33, 0.51, z] });
-      batch.add(m.matBrazierFire, new THREE.ConeGeometry(0.09, 0.16, 6), { pos: [-0.33, 0.61, z] });
+      batch.addRepeated(m.matSandstone, new THREE.BoxGeometry(0.18, 0.30, 0.18), { pos: [-0.33, 0.32, z] });
+      batch.addRepeated(m.matSandstoneDark, new THREE.CylinderGeometry(0.135, 0.065, 0.09, 8), { pos: [-0.33, 0.51, z] });
+      batch.addRepeated(m.matBrazierFire, new THREE.ConeGeometry(0.09, 0.16, 6), { pos: [-0.33, 0.61, z] });
       group.userData.nightLightOffset = new THREE.Vector3(-0.33, 0.64, z);
       group.userData.nightLightPriority = 3;
     }
@@ -596,11 +641,11 @@ export function buildNileDockMesh(seed: number, _level = 1, adjacency?: Adjacenc
   }
 
   if (!(mask & S)) {
-    batch.add(m.matWoodDark, new THREE.CylinderGeometry(0.018, 0.022, 0.42, 5), {
+    batch.addRepeated(m.matWoodDark, new THREE.CylinderGeometry(0.018, 0.022, 0.42, 5), {
       pos: [-1.34, pierY + 0.21, 0.18],
       uvScale: WOOD_UV_SCALE
     });
-    batch.add(sharedWindowMaterial, new THREE.OctahedronGeometry(0.055, 0), {
+    batch.addRepeated(sharedWindowMaterial, new THREE.OctahedronGeometry(0.055, 0), {
       pos: [-1.34, pierY + 0.44, 0.18]
     });
   }
@@ -627,7 +672,7 @@ export function buildNileDockMesh(seed: number, _level = 1, adjacency?: Adjacenc
  * Obelisk (1x1, land):
  * Carved sandstoneBlock stepped pedestal + monolithic sandstone shaft & natural stone pyramidion.
  */
-export function buildObeliskMesh(seed: number, _level = 1): THREE.Group {
+export function buildObeliskMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
   const rng = createRng(seed);
   const m = getSharedBuildingMaterials();
   const group = new THREE.Group();
@@ -652,6 +697,7 @@ export function buildObeliskMesh(seed: number, _level = 1): THREE.Group {
     rot: [0, Math.PI * 0.25, 0]
   });
 
+  addMonumentApron(group, 1, adjacency);
   batch.flushInto(group);
   return group;
 }
@@ -781,6 +827,18 @@ export function buildPyramidMesh(_seed: number, level = 1): THREE.Group {
     group.userData.nightLightPriority = 3;
   }
 
+  // Exposed, broken sandstone courses carry the monument down into the sand.
+  for (let side = 0; side < 4; side++) {
+    for (let i = -1; i <= 1; i++) {
+      const along = i * 0.83;
+      const out = 1.36 + 0.025 * Math.sin(side + i);
+      const x = side < 2 ? along : (side === 2 ? out : -out);
+      const z = side >= 2 ? along : (side === 0 ? out : -out);
+      batch.add(m.matSandstoneDark, new THREE.CylinderGeometry(0.46, 0.49, 0.18, 6), {
+        pos: [x, 0.045, z], scale: side < 2 ? [1.12, 1, 0.36] : [0.36, 1, 1.12]
+      });
+    }
+  }
   batch.flushInto(group);
   return group;
 }
@@ -828,11 +886,11 @@ export function buildMarketplaceMesh(seed: number, _level = 1, adjacency?: Adjac
   addStallStatic(0.5, -0.06);
 
   // Market lantern post
-  batch.add(m.matWoodDark, new THREE.CylinderGeometry(0.018, 0.022, 0.66, 5), {
+  batch.addRepeated(m.matWoodDark, new THREE.CylinderGeometry(0.018, 0.022, 0.66, 5), {
     pos: [0, 0.38, -0.26],
     uvScale: WOOD_UV_SCALE
   });
-  batch.add(sharedWindowMaterial, new THREE.OctahedronGeometry(0.062, 0), {
+  batch.addRepeated(sharedWindowMaterial, new THREE.OctahedronGeometry(0.062, 0), {
     pos: [0, 0.68, -0.2]
   });
 
@@ -922,7 +980,7 @@ export function buildMarketplaceMesh(seed: number, _level = 1, adjacency?: Adjac
  * Sandstone block pylons, colonnade of carved papyrus columns, draped overhead terracotta & ochre
  * shade sails (matching reference art!), inner sanctuary & two flickering fire braziers.
  */
-export function buildColumnTempleMesh(seed: number, _level = 1): THREE.Group {
+export function buildColumnTempleMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
   const rng = createRng(seed);
   const m = getSharedBuildingMaterials();
   const group = new THREE.Group();
@@ -1006,6 +1064,7 @@ export function buildColumnTempleMesh(seed: number, _level = 1): THREE.Group {
     });
   }
 
+  addMonumentApron(group, 2, adjacency);
   batch.flushInto(group);
 
   // Draped overhead temple courtyard shade awnings (terracotta & ochre, inspired by reference art!)

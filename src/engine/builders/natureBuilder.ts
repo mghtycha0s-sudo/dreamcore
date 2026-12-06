@@ -18,7 +18,8 @@ function ensureNatureMats(): void {
     flatShading: true
   });
   frondMatOlive = new THREE.MeshStandardMaterial({
-    color: 0x547935,
+    color: 0xffffff,
+    vertexColors: true,
     roughness: 0.8,
     side: THREE.DoubleSide,
     flatShading: true
@@ -46,6 +47,47 @@ function stripExtraAttrs(geo: THREE.BufferGeometry): THREE.BufferGeometry {
     }
   }
   return g;
+}
+
+// A folded midrib with paired, notched leaflets. Both palm renderers use the same crown.
+export function buildDateCrown(size: number, phase: number): THREE.BufferGeometry {
+  const vertices: number[] = [];
+  const colors: number[] = [];
+  const light = new THREE.Color(0x899347);
+  const dark = new THREE.Color(0x556632);
+  for (let f = 0; f < 12; f++) {
+    const upper = f % 2 === 0;
+    const angle = f * Math.PI / 6 + phase;
+    const length = size * (upper ? 0.67 : 0.86);
+    const point = (t: number, width: number, fold: number) => {
+      const along = t * length;
+      const height = size * (Math.sin(t * Math.PI) * (upper ? 0.29 : 0.20)
+        + t * (upper ? 0.10 : -0.29) - fold);
+      return [along * Math.cos(angle) - width * Math.sin(angle), height,
+        along * Math.sin(angle) + width * Math.cos(angle)];
+    };
+    for (const side of [-1, 1]) {
+      const shade = upper && side > 0 ? light : dark.clone().lerp(light, upper ? 0.55 : 0.16);
+      for (let k = 0; k < 5; k++) {
+        const t = k / 5;
+        const end = (k + 1) / 5;
+        const w = size * (0.035 + Math.sin((t + 0.10) * Math.PI) * 0.125);
+        const a = point(t, 0, 0);
+        const b = point(end, 0, 0);
+        const tip = point(Math.min(1, end + 0.09), side * w, w * 0.32);
+        const heel = point(t + 0.035, side * w * 0.68, w * 0.20);
+        for (const v of side > 0 ? [a, heel, tip, a, tip, b] : [a, tip, heel, a, b, tip]) {
+          vertices.push(...v);
+          colors.push(shade.r, shade.g, shade.b);
+        }
+      }
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
 }
 
 export function buildPalmGroveMesh(seed: number, _level = 1): THREE.Group {
@@ -104,41 +146,7 @@ export function buildPalmGroveMesh(seed: number, _level = 1): THREE.Group {
       prev = next;
     }
 
-    // Crown fronds merged into one wind-swaying group
-    const frondCount = 8;
-    for (let f = 0; f < frondCount; f++) {
-      const angle = (f / frondCount) * Math.PI * 2 + (rng() - 0.5) * 0.2;
-      const frondLen = (0.62 + rng() * 0.18) * hScale;
-      let fx = 0;
-      let fy = 0.02;
-      let pitch = 0.36 - rng() * 0.14;
-
-      for (let p = 0; p < 3; p++) {
-        const segL = frondLen / 3;
-        const wStart = (1 - p / 3) * 0.16 * hScale + 0.03;
-        const wEnd = (1 - (p + 1) / 3) * 0.14 * hScale + 0.01;
-
-        const blade = new THREE.BufferGeometry();
-        const verts = new Float32Array([
-          0, 0, -wStart * 0.5,
-          0, 0, wStart * 0.5,
-          segL, 0, wEnd * 0.5,
-          0, 0, -wStart * 0.5,
-          segL, 0, wEnd * 0.5,
-          segL, 0, -wEnd * 0.5
-        ]);
-        blade.setAttribute('position', new THREE.BufferAttribute(verts, 3));
-        blade.applyMatrix4(new THREE.Matrix4().makeRotationZ(pitch));
-        blade.applyMatrix4(new THREE.Matrix4().makeTranslation(fx, fy, 0));
-        blade.applyMatrix4(new THREE.Matrix4().makeRotationY(angle));
-        blade.applyMatrix4(new THREE.Matrix4().makeTranslation(prev.x, prev.y, prev.z));
-
-        crownGeos.push(stripExtraAttrs(blade));
-        fx += Math.cos(pitch) * segL * 0.96;
-        fy += Math.sin(pitch) * segL * 0.96;
-        pitch -= 0.42;
-      }
-    }
+    crownGeos.push(buildDateCrown(hScale, rng() * Math.PI).translate(prev.x, prev.y, prev.z));
   }
 
   const mergedTrunks = mergeGeometries(trunkGeos, false);

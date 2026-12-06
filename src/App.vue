@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref } from 'vue';
 import { ToolId, WorldStateManager } from './state/worldState';
-import { HoverInfo, SceneManager } from './engine/SceneManager';
+import { type GridMode, HoverInfo, SceneManager } from './engine/SceneManager';
 import { AudioManager } from './engine/AudioManager';
 import HudOverlay, { FloatingTooltipState } from './components/HudOverlay.vue';
 
@@ -17,7 +17,8 @@ let toastTimer: number | null = null;
 const activeTool = ref<ToolId | null>(null);
 const timeOfDay = ref(0.25);
 const windStrength = ref(0.45);
-const retroEnabled = ref(true);
+const gridMode = ref<GridMode>('auto');
+const retroEnabled = ref(false);
 const pixelSize = ref(2);
 const nightBloomEnabled = ref(true);
 const canUndo = ref(false);
@@ -117,6 +118,11 @@ function handleUpdateWind(val: number) {
   worldState?.setAtmosphere({ windStrength: val });
 }
 
+function handleGridMode(mode: GridMode) {
+  gridMode.value = mode;
+  sceneManager?.setGridMode(mode);
+}
+
 function handleUpdateRetro(val: boolean) {
   retroEnabled.value = val;
   sceneManager?.setRetroEnabled(val);
@@ -213,6 +219,7 @@ onBeforeUnmount(() => {
       :active-tool="activeTool"
       :time-of-day="timeOfDay"
       :wind-strength="windStrength"
+      :grid-mode="gridMode"
       :retro-enabled="retroEnabled"
       :pixel-size="pixelSize"
       :night-bloom-enabled="nightBloomEnabled"
@@ -233,6 +240,7 @@ onBeforeUnmount(() => {
       @toggle-mute="handleToggleMute"
       @update-time="handleUpdateTime"
       @update-wind="handleUpdateWind"
+      @update-grid-mode="handleGridMode"
       @update-retro="handleUpdateRetro"
       @update-pixel-size="handleUpdatePixelSize"
       @update-night-bloom="handleUpdateNightBloom"
