@@ -24,6 +24,7 @@ const canUndo = ref(false);
 const canRedo = ref(false);
 const isMuted = ref(false);
 const drawCalls = ref(0);
+const fps = ref<number | null>(null);
 const toastMessage = ref('');
 
 const hoverInfo = ref<HoverInfo>({
@@ -155,6 +156,7 @@ onMounted(() => {
     },
     onPerfStats(stats) {
       drawCalls.value = stats.calls;
+      fps.value = stats.fps;
     },
     onActionSound(kind) {
       if (!audioManager) return;
@@ -218,6 +220,7 @@ onBeforeUnmount(() => {
       :can-redo="canRedo"
       :is-muted="isMuted"
       :draw-calls="drawCalls"
+      :fps="fps"
       :hover-info="hoverInfo"
       :floating-tooltip="floatingTooltip"
       @select-tool="handleSelectTool"

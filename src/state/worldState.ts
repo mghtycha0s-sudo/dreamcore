@@ -100,6 +100,7 @@ type WorldChangeListener = (event: {
   atmosphereChanged: boolean;
   addedBuildingIds?: string[];
   upgradedBuildingIds?: string[];
+  cycledBuildingId?: string;
   addedPalmIds?: string[];
 }) => void;
 
@@ -416,6 +417,16 @@ export class WorldStateManager {
       rotation,
       Boolean(ignoreBuildingId)
     );
+  }
+
+  public cycleVariant(id: string): boolean {
+    const b = this.state.buildings.find(item => item.id === id);
+    if (!b || !getBuildingDefinition(b.type)?.supportsVariantCycle) return false;
+    this.pushHistory();
+    b.seed += 1;
+    this.saveToStorage();
+    this.emit({ terrainChanged: false, buildingsChanged: true, atmosphereChanged: false, cycledBuildingId: id });
+    return true;
   }
 
   public canMoveBuilding(

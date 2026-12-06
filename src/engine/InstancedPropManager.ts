@@ -12,11 +12,8 @@ import { DRY_LAND_HEIGHT } from './builders/terrainBuilder';
 import { applyWorldProportionalUVs, getPixelTexture } from './textures/pixelTextureFactory';
 import { createRng, hashCoords } from '../utils/prng';
 
-const MAX_PALMS = 450;
-const MAX_REEDS = 1200;
-const MAX_FENCES = 650;
-const MAX_CRATES = 500;
-const MAX_AMPHORAE = 700;
+// Each occupied tile contributes at most one palm/crate or two reeds/fences/jars.
+const TILE_COUNT = GRID_SIZE * GRID_SIZE;
 
 function cleanGeoAttributes(geo: THREE.BufferGeometry): THREE.BufferGeometry {
   const g = geo.index ? geo.toNonIndexed() : geo;
@@ -208,7 +205,58 @@ function buildAmphoraPrototype(): THREE.BufferGeometry {
   return mergeGeometries(parts, false)!;
 }
 
+// Keep active instances packed. Removing one only relocates the last instance.
+class PropSlots {
+  private owners: string[] = [];
+  private slots = new Map<string, Set<number>>();
+  private matrix = new THREE.Matrix4();
+  private color = new THREE.Color();
+
+  constructor(readonly mesh: THREE.InstancedMesh) {}
+
+  add(owner: string, matrix: THREE.Matrix4, color?: THREE.Color): void {
+    const index = this.mesh.count++;
+    this.owners.push(owner);
+    const indices = this.slots.get(owner) ?? new Set<number>();
+    indices.add(index);
+    this.slots.set(owner, indices);
+    this.mesh.setMatrixAt(index, matrix);
+    this.mesh.instanceMatrix.needsUpdate = true;
+    if (color) {
+      this.mesh.setColorAt(index, color);
+      this.mesh.instanceColor!.needsUpdate = true;
+    }
+  }
+
+  remove(owner: string): void {
+    const indices = this.slots.get(owner);
+    if (!indices) return;
+    while (indices.size) {
+      const index = indices.values().next().value!;
+      indices.delete(index);
+      const last = --this.mesh.count;
+      const movedOwner = this.owners.pop()!;
+      if (last === index) continue;
+      this.owners[index] = movedOwner;
+      const moved = this.slots.get(movedOwner)!;
+      moved.delete(last);
+      moved.add(index);
+      this.mesh.getMatrixAt(last, this.matrix);
+      this.mesh.setMatrixAt(index, this.matrix);
+      this.mesh.instanceMatrix.needsUpdate = true;
+      if (this.mesh.instanceColor) {
+        this.mesh.getColorAt(last, this.color);
+        this.mesh.setColorAt(index, this.color);
+        this.mesh.instanceColor.needsUpdate = true;
+      }
+    }
+    this.slots.delete(owner);
+  }
+}
+
 export class InstancedPropManager {
+  private signatures = new Map<string, string>();
+  private pools = new Map<THREE.InstancedMesh, PropSlots>();
   public readonly root = new THREE.Group();
 
   private palmTrunkMesh: THREE.InstancedMesh;
@@ -275,12 +323,12 @@ export class InstancedPropManager {
       flatShading: true
     });
 
-    this.palmTrunkMesh = this.makeInstanced(trunkGeo, trunkMat, MAX_PALMS);
-    this.palmCrownMesh = this.makeInstanced(crownGeo, crownMat, MAX_PALMS);
-    this.reedMesh = this.makeInstanced(reedGeo, reedMat, MAX_REEDS);
-    this.fenceMesh = this.makeInstanced(fenceGeo, fenceMat, MAX_FENCES);
-    this.crateMesh = this.makeInstanced(crateGeo, crateMat, MAX_CRATES);
-    this.amphoraMesh = this.makeInstanced(amphoraGeo, amphoraMat, MAX_AMPHORAE);
+    this.palmTrunkMesh = this.makeInstanced(trunkGeo, trunkMat, TILE_COUNT);
+    this.palmCrownMesh = this.makeInstanced(crownGeo, crownMat, TILE_COUNT);
+    this.reedMesh = this.makeInstanced(reedGeo, reedMat, 2 * TILE_COUNT);
+    this.fenceMesh = this.makeInstanced(fenceGeo, fenceMat, 2 * TILE_COUNT);
+    this.crateMesh = this.makeInstanced(crateGeo, crateMat, TILE_COUNT);
+    this.amphoraMesh = this.makeInstanced(amphoraGeo, amphoraMat, 2 * TILE_COUNT);
 
     this.root.add(
       this.palmTrunkMesh,
@@ -299,6 +347,7 @@ export class InstancedPropManager {
   ): THREE.InstancedMesh {
     const im = new THREE.InstancedMesh(geo, mat, capacity);
     im.count = 0;
+    this.pools.set(im, new PropSlots(im));
     im.castShadow = true;
     im.receiveShadow = true;
     im.frustumCulled = false;
@@ -351,37 +400,43 @@ export class InstancedPropManager {
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
 
-    let palmIdx = 0;
-    let reedIdx = 0;
-    let fenceIdx = 0;
-    let crateIdx = 0;
-    let amphoraIdx = 0;
+    const next = new Map<string, string>();
+    const changed = (id: string, signature: string) => {
+      next.set(id, signature);
+      if (this.signatures.get(id) === signature) return false;
+      for (const pool of this.pools.values()) pool.remove(id);
+      return true;
+    };
+    // Release deleted owners before allocating their replacements.
+    const active = new Set([...world.autoPalms, ...world.buildings].map(item => item.id));
+    for (const id of this.signatures.keys()) {
+      if (!active.has(id)) for (const pool of this.pools.values()) pool.remove(id);
+    }
 
     // 1. Automatic Shore Date Palms & Dense Shoreline Reed Belts
     const crownPalette = [0x517733, 0x5f853b, 0x45692b, 0x6b8f42];
     const reedPalette = [0x567835, 0x67883f, 0x4b6b2f, 0x7a9248];
 
     for (const p of world.autoPalms) {
+      if (!changed(p.id, JSON.stringify(p))) continue;
       const center = gridToWorldCenter(p.gridX, p.gridZ, 1, 1);
       const wx = center.x + p.offsetX;
       const wz = center.z + p.offsetZ;
 
-      if (p.kind === 'palm' && palmIdx < MAX_PALMS) {
+      if (p.kind === 'palm') {
         const yaw = ((p.seed & 0xff) / 255) * Math.PI * 2;
         dummy.position.set(wx, DRY_LAND_HEIGHT - 0.02, wz);
         dummy.rotation.set(0, yaw, 0);
         dummy.scale.setScalar(p.scale);
         dummy.updateMatrix();
 
-        this.palmTrunkMesh.setMatrixAt(palmIdx, dummy.matrix);
-        this.palmCrownMesh.setMatrixAt(palmIdx, dummy.matrix);
+        this.pools.get(this.palmTrunkMesh)!.add(p.id, dummy.matrix);
         color.setHex(crownPalette[p.seed & 3]);
-        this.palmCrownMesh.setColorAt(palmIdx, color);
-        palmIdx++;
+        this.pools.get(this.palmCrownMesh)!.add(p.id, dummy.matrix, color);
       } else if (p.kind === 'reed') {
         // Place 2 clustered reed sub-tufts right near the bank edge for a rich coastal reed belt
         const subCount = 2;
-        for (let s = 0; s < subCount && reedIdx < MAX_REEDS; s++) {
+        for (let s = 0; s < subCount; s++) {
           const sh = hashCoords(p.gridX * 7 + s, p.gridZ * 13 + s, p.seed);
           const sox = s === 0 ? 0 : (((sh & 0xff) / 255) - 0.5) * 0.34;
           const soz = s === 0 ? 0 : ((((sh >>> 8) & 0xff) / 255) - 0.5) * 0.34;
@@ -390,10 +445,8 @@ export class InstancedPropManager {
           dummy.scale.setScalar(p.scale * (0.85 + (s * 0.2)));
           dummy.updateMatrix();
 
-          this.reedMesh.setMatrixAt(reedIdx, dummy.matrix);
           color.setHex(reedPalette[(sh >>> 4) & 3]);
-          this.reedMesh.setColorAt(reedIdx, color);
-          reedIdx++;
+          this.pools.get(this.reedMesh)!.add(p.id, dummy.matrix, color);
         }
       }
     }
@@ -404,15 +457,19 @@ export class InstancedPropManager {
     for (const b of world.buildings) {
       const def = getBuildingDefinition(b.type);
       if (!def) continue;
-      const fp = getEffectiveFootprint(def, b.rotation);
-      const center = gridToWorldCenter(b.gridX, b.gridZ, fp.w, fp.d);
-      const rng = createRng(b.seed ^ 0x9e3779b9);
-
       const isDryTileFree = (gx: number, gz: number): boolean => {
         if (!isInsideGrid(gx, gz)) return false;
         const idx = cellIndex(gx, gz);
         return world.waterMask[idx] === 0 && !occupancyMap.has(idx);
       };
+
+      const eastFree = isDryTileFree(b.gridX + 1, b.gridZ);
+      const southFree = isDryTileFree(b.gridX, b.gridZ + 1);
+      const signature = [b.type, b.gridX, b.gridZ, b.rotation, b.seed, eastFree, southFree].join('/');
+      if (!changed(b.id, signature)) continue;
+      const fp = getEffectiveFootprint(def, b.rotation);
+      const center = gridToWorldCenter(b.gridX, b.gridZ, fp.w, fp.d);
+      const rng = createRng(b.seed ^ 0x9e3779b9);
 
       // Rustic yard fences + crates + amphorae beside Mud Houses & Oasis Farms
       if (b.type === 'mud_house' || b.type === 'oasis_farm') {
@@ -420,93 +477,74 @@ export class InstancedPropManager {
         const halfD = fp.d * 0.5;
 
         // Check orthogonal neighbor tiles for open courtyard fence edges
-        if (isDryTileFree(b.gridX + 1, b.gridZ) && rng() > 0.35 && fenceIdx < MAX_FENCES) {
+        if (b.type === 'mud_house' && eastFree && rng() > 0.35) {
           dummy.position.set(center.x + halfW - 0.02, DRY_LAND_HEIGHT, center.z + 0.18);
           dummy.rotation.set(0, Math.PI * 0.5, 0);
           dummy.scale.setScalar(0.92);
           dummy.updateMatrix();
-          this.fenceMesh.setMatrixAt(fenceIdx++, dummy.matrix);
+          this.pools.get(this.fenceMesh)!.add(b.id, dummy.matrix);
         }
-        if (isDryTileFree(b.gridX, b.gridZ + 1) && rng() > 0.35 && fenceIdx < MAX_FENCES) {
+        if (b.type === 'mud_house' && southFree && rng() > 0.35) {
           dummy.position.set(center.x + 0.18, DRY_LAND_HEIGHT, center.z + halfD - 0.02);
           dummy.rotation.set(0, 0, 0);
           dummy.scale.setScalar(0.92);
           dummy.updateMatrix();
-          this.fenceMesh.setMatrixAt(fenceIdx++, dummy.matrix);
+          this.pools.get(this.fenceMesh)!.add(b.id, dummy.matrix);
         }
 
         // Clay amphorae & wooden crate tucked against house walls
-        if (amphoraIdx < MAX_AMPHORAE) {
-          dummy.position.set(
-            center.x + (rng() > 0.5 ? 0.36 : -0.36),
-            DRY_LAND_HEIGHT,
-            center.z + 0.34
-          );
-          dummy.rotation.set(0, rng() * Math.PI, (rng() - 0.5) * 0.1);
-          dummy.scale.setScalar(0.85 + rng() * 0.25);
-          dummy.updateMatrix();
-          this.amphoraMesh.setMatrixAt(amphoraIdx, dummy.matrix);
-          color.setHex(amphoraShades[amphoraIdx & 3]);
-          this.amphoraMesh.setColorAt(amphoraIdx, color);
-          amphoraIdx++;
-        }
+        dummy.position.set(
+          center.x + (rng() > 0.5 ? 0.36 : -0.36),
+          DRY_LAND_HEIGHT,
+          center.z + 0.34
+        );
+        dummy.rotation.set(0, rng() * Math.PI, (rng() - 0.5) * 0.1);
+        dummy.scale.setScalar(0.85 + rng() * 0.25);
+        dummy.updateMatrix();
+        color.setHex(amphoraShades[b.seed & 3]);
+        this.pools.get(this.amphoraMesh)!.add(b.id, dummy.matrix, color);
 
-        if (b.type === 'mud_house' && rng() > 0.35 && crateIdx < MAX_CRATES) {
+        if (b.type === 'mud_house' && rng() > 0.35) {
           dummy.position.set(center.x - 0.34, DRY_LAND_HEIGHT, center.z - 0.34);
           dummy.rotation.set(0, (rng() - 0.5) * 0.4, 0);
           dummy.scale.setScalar(0.88 + rng() * 0.2);
           dummy.updateMatrix();
-          this.crateMesh.setMatrixAt(crateIdx++, dummy.matrix);
+          this.pools.get(this.crateMesh)!.add(b.id, dummy.matrix);
         }
       }
 
       // Marketplace, Nile Dock, Column Temple & Sphinx micro-props (amphora clusters & cargo crates)
       if (
-        b.type === 'marketplace' ||
+        def.id === 'marketplace' ||
         b.type === 'nile_dock' ||
-        b.type === 'column_temple' ||
+        def.id === 'column_temple' ||
         b.type === 'sphinx'
       ) {
         const halfW = fp.w * 0.5;
         const halfD = fp.d * 0.5;
 
-        for (let k = 0; k < 2 && amphoraIdx < MAX_AMPHORAE; k++) {
+        for (let k = 0; k < 2; k++) {
           const ax = center.x + (k === 0 ? halfW - 0.12 : -halfW + 0.14);
           const az = center.z + halfD - 0.12 - k * 0.14;
           dummy.position.set(ax, DRY_LAND_HEIGHT + 0.04, az);
           dummy.rotation.set(0, rng() * Math.PI * 2, 0);
           dummy.scale.setScalar(0.9 + rng() * 0.22);
           dummy.updateMatrix();
-          this.amphoraMesh.setMatrixAt(amphoraIdx, dummy.matrix);
-          color.setHex(amphoraShades[(amphoraIdx + k) & 3]);
-          this.amphoraMesh.setColorAt(amphoraIdx, color);
-          amphoraIdx++;
+          color.setHex(amphoraShades[(b.seed + k) & 3]);
+          this.pools.get(this.amphoraMesh)!.add(b.id, dummy.matrix, color);
         }
 
-        if (b.type !== 'sphinx' && crateIdx < MAX_CRATES) {
+        if (b.type !== 'sphinx') {
           dummy.position.set(center.x + halfW - 0.18, DRY_LAND_HEIGHT + 0.05, center.z - halfD + 0.2);
           dummy.rotation.set(0, rng() * 0.5, 0);
           dummy.scale.setScalar(0.95);
           dummy.updateMatrix();
-          this.crateMesh.setMatrixAt(crateIdx++, dummy.matrix);
+          this.pools.get(this.crateMesh)!.add(b.id, dummy.matrix);
         }
       }
     }
 
-    const finalize = (im: THREE.InstancedMesh, count: number) => {
-      im.count = count;
-      im.instanceMatrix.needsUpdate = true;
-      if (im.instanceColor) {
-        im.instanceColor.needsUpdate = true;
-      }
-    };
-
-    finalize(this.palmTrunkMesh, palmIdx);
-    finalize(this.palmCrownMesh, palmIdx);
-    finalize(this.reedMesh, reedIdx);
-    finalize(this.fenceMesh, fenceIdx);
-    finalize(this.crateMesh, crateIdx);
-    finalize(this.amphoraMesh, amphoraIdx);
+    this.signatures = next;
   }
 
   public dispose(): void {

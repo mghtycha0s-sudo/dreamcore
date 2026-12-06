@@ -27,6 +27,7 @@ import { createNileWaterMaterial, NileWaterUniforms } from './shaders/nileWaterS
 import { createSkyDome, SkyUniforms } from './shaders/skyShader';
 import { createRetroDitherPass, RetroDitherUniforms } from './shaders/retroPostShader';
 import { getBuildingDefinition, getEffectiveFootprint } from './buildingRegistry';
+import { AdjacencyResolver, type AdjacencyContext } from './AdjacencyResolver';
 import { sharedWindowMaterial } from './builders/buildingBuilders';
 import { buildFeluccaMesh, createNileBoatSpline } from './builders/boatBuilder';
 import { InstancedPropManager } from './InstancedPropManager';
@@ -36,6 +37,7 @@ interface SpringAnim {
   elapsed: number;
   duration: number;
   baseScale: number;
+  strength: number;
 }
 
 interface SandBurstParticle {
@@ -79,6 +81,7 @@ export interface FloatingTooltipData {
 }
 
 export interface RenderStats {
+  fps: number | null;
   calls: number;
   triangles: number;
   bloomActive: boolean;
@@ -100,6 +103,8 @@ const AMBIENT_DUST_COUNT = 100;
 const ISO_POLAR_ANGLE = Math.acos(1 / Math.sqrt(3)); // ~35.264° isometric elevation
 const ISO_CAMERA_DISTANCE = 68;
 const ISO_FRUSTUM_HALF_H = 18.0;
+const KEYBOARD_PAN_SPEED = 12;
+const KEYBOARD_PAN_KEYS = new Set(['w', 'a', 's', 'd']);
 const SHADOW_FRUSTUM_HALF = 25.0;
 const SHADOW_MAP_RES = 2048;
 
@@ -123,14 +128,17 @@ export class SceneManager {
   private retroEnabled = true;
   private pixelSize = 2;
   private nightBloomEnabled = true;
-  private lastRenderStats: RenderStats = { calls: 0, triangles: 0, bloomActive: false };
-  private perfReportAccumulator = 0.7;
+  private lastRenderStats: RenderStats = { fps: null, calls: 0, triangles: 0, bloomActive: false };
+  private perfSampleStart: number | null = null;
+  private perfFrameCount = 0;
   private loggedInitialPerf = false;
 
   private logicalCamPos = new THREE.Vector3();
   private logicalTarget = new THREE.Vector3();
   private hasLogicalCamState = false;
   private pendingYawRemaining = 0;
+  private panKeys = new Set<string>();
+  private panForward = new THREE.Vector3();
 
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
@@ -154,6 +162,7 @@ export class SceneManager {
   private boatsGroup = new THREE.Group();
   private propManager: InstancedPropManager;
 
+  private renderKeys = new Map<string, string>();
   private buildingMeshes = new Map<string, THREE.Group>();
   private buildingHeights = new Map<string, number>();
   private feluccas: FeluccaAgent[] = [];
@@ -190,6 +199,8 @@ export class SceneManager {
     targetRotation: number;
     valid: boolean;
     hasMoved: boolean;
+    grabOffsetX: number;
+    grabOffsetZ: number;
   } | null = null;
 
   // Dashed 3D Bounding Box + Tinted Footprint Pad
@@ -515,10 +526,7 @@ export class SceneManager {
         this.rebuildTerrain();
       }
       if (ev.buildingsChanged) {
-        this.syncObjects({
-          addedBuildingIds: ev.addedBuildingIds,
-          upgradedBuildingIds: ev.upgradedBuildingIds
-        });
+        this.syncObjects(ev);
       }
       if (ev.atmosphereChanged) {
         this.applyAtmosphere();
@@ -536,6 +544,9 @@ export class SceneManager {
     dom.addEventListener('pointerleave', this.onPointerLeave);
     dom.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.clearPanKeys);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
     window.addEventListener('resize', this.handleResize);
 
     this.animate();
@@ -708,7 +719,9 @@ export class SceneManager {
 
     const title =
       def.maxLevel > 1 ? `${def.label} (Stufe ${b.level}/${def.maxLevel})` : def.label;
-    const subtitle = subtitleOverride ?? 'Ziehen zum Verschieben';
+    const clickHint = b.level < def.maxLevel ? 'Klick: Ausbauen • '
+      : def.supportsVariantCycle ? 'Klick: Variante • ' : '';
+    const subtitle = subtitleOverride ?? `${clickHint}Ziehen: Verschieben`;
 
     const anchor = new THREE.Vector3(
       worldX + fpW * 0.25,
@@ -1033,22 +1046,66 @@ export class SceneManager {
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    if (document.activeElement instanceof HTMLInputElement) {
-      document.activeElement.blur();
+    const key = e.key.toLowerCase();
+    const focused = document.activeElement;
+    if (KEYBOARD_PAN_KEYS.has(key)) {
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing ||
+          focused instanceof HTMLTextAreaElement ||
+          (focused instanceof HTMLInputElement && focused.type !== 'range') ||
+          (focused instanceof HTMLElement && focused.isContentEditable)) return;
+      if (!e.repeat) this.panKeys.add(key);
+      e.preventDefault();
+      return;
     }
-    if (e.key === 'r' || e.key === 'R') {
+    if (key !== 'r' && key !== 'q' && key !== 'e' && key !== 'escape') return;
+    if (focused instanceof HTMLInputElement) focused.blur();
+    if (key === 'r') {
       this.rotatePreview();
-    } else if (e.key === 'q' || e.key === 'Q') {
+    } else if (key === 'q') {
       this.rotateCameraStep(-1);
-    } else if (e.key === 'e' || e.key === 'E') {
+    } else if (key === 'e') {
       this.rotateCameraStep(1);
-    } else if (e.key === 'Escape') {
+    } else {
       if (this.draggingBuilding) {
         this.cancelBuildingDrag();
       }
       this.setActiveTool(null);
     }
   };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.panKeys.delete(e.key.toLowerCase());
+  };
+
+  private clearPanKeys = (): void => {
+    this.panKeys.clear();
+  };
+
+  private onVisibilityChange = (): void => {
+    this.clearPanKeys();
+    this.perfSampleStart = null;
+    this.perfFrameCount = 0;
+  };
+
+  private panCamera(dt: number): boolean {
+    const forward = Number(this.panKeys.has('w')) - Number(this.panKeys.has('s'));
+    const right = Number(this.panKeys.has('d')) - Number(this.panKeys.has('a'));
+    if (!forward && !right) return false;
+
+    const target = this.controls.target;
+    const heading = this.panForward.subVectors(target, this.camera.position);
+    heading.y = 0;
+    heading.normalize();
+    const distance = KEYBOARD_PAN_SPEED * dt / (this.camera.zoom * Math.hypot(forward, right));
+    const x = THREE.MathUtils.clamp(target.x + (forward * heading.x - right * heading.z) * distance, -22, 22);
+    const z = THREE.MathUtils.clamp(target.z + (forward * heading.z + right * heading.x) * distance, -22, 22);
+    this.camera.position.x += x - target.x;
+    this.camera.position.z += z - target.z;
+    const moved = x !== target.x || z !== target.z;
+    target.x = x;
+    target.z = z;
+    return moved;
+  }
 
   private updatePointerNdc(e: PointerEvent): void {
     const rect = this.renderer.domElement.getBoundingClientRect();
@@ -1108,8 +1165,8 @@ export class SceneManager {
     if (!hit) return;
 
     const fp = getEffectiveFootprint(def, drag.targetRotation);
-    const gx = Math.round(hit.x + HALF_GRID - fp.w * 0.5);
-    const gz = Math.round(hit.z + HALF_GRID - fp.d * 0.5);
+    const gx = Math.round(hit.x - drag.grabOffsetX + HALF_GRID - fp.w * 0.5);
+    const gz = Math.round(hit.z - drag.grabOffsetZ + HALF_GRID - fp.d * 0.5);
 
     if (gx !== drag.origGridX || gz !== drag.origGridZ) {
       drag.hasMoved = true;
@@ -1184,6 +1241,8 @@ export class SceneManager {
     this.updatePointerNdc(e);
 
     if (this.draggingBuilding) {
+      if (!this.draggingBuilding.hasMoved && this.pointerDistance(e) < 5) return;
+      this.draggingBuilding.hasMoved = true;
       this.renderer.domElement.style.cursor = 'grabbing';
       this.updateDraggingState();
       return;
@@ -1231,6 +1290,10 @@ export class SceneManager {
     });
   };
 
+  private pointerDistance(e: PointerEvent): number {
+    return Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
+  }
+
   private onPointerDown = (e: PointerEvent): void => {
     this.updatePointerNdc(e);
     this.pointerDownPos = { x: e.clientX, y: e.clientY, button: e.button };
@@ -1257,6 +1320,10 @@ export class SceneManager {
     if (e.button === 0 && this.activeTool === null) {
       const picked = this.pickPlacedBuildingUnderCursor();
       if (picked) {
+        const def = getBuildingDefinition(picked.type)!;
+        const fp = getEffectiveFootprint(def, picked.rotation);
+        const center = gridToWorldCenter(picked.gridX, picked.gridZ, fp.w, fp.d);
+        const hit = this.raycastWorldPlane(def.placementRule === 'water' ? 0 : DRY_LAND_HEIGHT);
         this.selectedBuildingId = picked.id;
         this.draggingBuilding = {
           id: picked.id,
@@ -1268,11 +1335,11 @@ export class SceneManager {
           targetGridZ: picked.gridZ,
           targetRotation: picked.rotation,
           valid: true,
+          grabOffsetX: (hit?.x ?? center.x) - center.x,
+          grabOffsetZ: (hit?.z ?? center.z) - center.z,
           hasMoved: false
         };
         this.controls.enabled = false;
-        this.renderer.domElement.style.cursor = 'grabbing';
-        this.updateDraggingState();
       } else {
         this.selectedBuildingId = null;
       }
@@ -1288,6 +1355,11 @@ export class SceneManager {
 
     if (this.draggingBuilding && e.button === 0) {
       const drag = this.draggingBuilding;
+      this.updatePointerNdc(e);
+      if (drag.hasMoved || this.pointerDistance(e) >= 5) {
+        drag.hasMoved = true;
+        this.updateDraggingState();
+      }
       this.draggingBuilding = null;
       this.controls.enabled = true;
 
@@ -1305,11 +1377,7 @@ export class SceneManager {
           const fp = getEffectiveFootprint(def, moved.rotation);
           const center = gridToWorldCenter(moved.gridX, moved.gridZ, fp.w, fp.d);
           const planeY = def.placementRule === 'water' ? 0.0 : DRY_LAND_HEIGHT;
-          if (liveMesh) {
-            liveMesh.position.set(center.x, planeY, center.z);
-            liveMesh.rotation.y = -moved.rotation * (Math.PI * 0.5);
-            this.triggerSpring(liveMesh, 1.0, 0.38);
-          }
+          this.buildingMeshes.get(drag.id)?.position.set(center.x, planeY, center.z);
           this.spawnBurst(center.x, planeY, center.z, Math.max(fp.w, fp.d) * 0.65, 'sand');
           this.callbacks.onActionSound?.('build');
           this.rebuildNightLightAnchors();
@@ -1325,12 +1393,13 @@ export class SceneManager {
           this.callbacks.onActionSound?.('invalid');
         }
       } else {
-        // Stationary click selects the building; restore exact Y height
-        if (def && liveMesh) {
-          const planeY = def.placementRule === 'water' ? 0.0 : DRY_LAND_HEIGHT;
-          liveMesh.position.y = planeY;
+        const b = this.world.getData().buildings.find(item => item.id === drag.id);
+        if (b && def && b.level < def.maxLevel) {
+          this.world.placeOrUpgradeBuilding(b.type, b.gridX, b.gridZ, b.rotation);
+          this.callbacks.onActionSound?.('upgrade');
+        } else if (this.world.cycleVariant(drag.id)) {
+          this.callbacks.onActionSound?.('rotate');
         }
-        this.callbacks.onActionSound?.('rotate');
       }
 
       this.updateHoverAndPreview();
@@ -1679,6 +1748,8 @@ export class SceneManager {
         ? 1.95
         : def.id === 'column_temple' || def.id === 'sphinx'
         ? 1.25
+        : def.id === 'sandstone_path'
+        ? 0.12
         : def.id === 'oasis_farm'
         ? 0.45
         : 1.05;
@@ -1795,64 +1866,56 @@ export class SceneManager {
   private syncObjects(opts: {
     addedBuildingIds?: string[];
     upgradedBuildingIds?: string[];
+    cycledBuildingId?: string;
   }): void {
     const data = this.world.getData();
     const addedBldSet = new Set(opts.addedBuildingIds ?? []);
     const upgradedBldSet = new Set(opts.upgradedBuildingIds ?? []);
 
-    const activeBldIds = new Set(data.buildings.map((b) => b.id));
-    for (const [id, mesh] of this.buildingMeshes.entries()) {
-      if (!activeBldIds.has(id) || upgradedBldSet.has(id)) {
-        this.buildingsGroup.remove(mesh);
-        this.buildingMeshes.delete(id);
-        this.buildingHeights.delete(id);
-      }
+    const resolver = new AdjacencyResolver(data);
+    for (const [id, mesh] of this.buildingMeshes) {
+      if (!resolver.contexts.has(id)) this.removeBuildingMesh(id, mesh);
     }
-
     const bbox = new THREE.Box3();
     for (const b of data.buildings) {
-      const existingMesh = this.buildingMeshes.get(b.id);
-      if (existingMesh) {
-        // Ensure position & rotation stay synced (e.g. after undo/redo or moveBuilding)
-        const def = getBuildingDefinition(b.type);
-        if (def) {
-          const fp = getEffectiveFootprint(def, b.rotation);
-          const center = gridToWorldCenter(b.gridX, b.gridZ, fp.w, fp.d);
-          const baseY = def.placementRule === 'water' ? 0.0 : DRY_LAND_HEIGHT;
-          existingMesh.position.set(center.x, baseY, center.z);
-          existingMesh.rotation.y = -b.rotation * (Math.PI * 0.5);
-        }
-      } else {
-        const mesh = this.instantiateBuildingMesh(b);
-        if (mesh) {
-          bbox.setFromObject(mesh);
-          const h = Math.max(0.45, bbox.max.y - mesh.position.y + 0.1);
-          this.buildingHeights.set(b.id, h);
-
-          this.buildingsGroup.add(mesh);
-          this.buildingMeshes.set(b.id, mesh);
-          if (addedBldSet.has(b.id) || upgradedBldSet.has(b.id)) {
-            this.triggerSpring(mesh, 1.0, 0.42);
-          }
-        }
-      }
+      const ctx = resolver.contexts.get(b.id)!;
+      const key = JSON.stringify([b.type, b.gridX, b.gridZ, b.level, b.seed, ctx]);
+      if (key === this.renderKeys.get(b.id)) continue;
+      const old = this.buildingMeshes.get(b.id);
+      if (old) this.removeBuildingMesh(b.id, old);
+      const mesh = this.instantiateBuildingMesh(b, ctx);
+      if (!mesh) continue;
+      this.renderKeys.set(b.id, key);
+      bbox.setFromObject(mesh);
+      this.buildingHeights.set(b.id, Math.max(0.45, bbox.max.y - mesh.position.y + 0.1));
+      this.buildingsGroup.add(mesh);
+      this.buildingMeshes.set(b.id, mesh);
+      if (opts.cycledBuildingId === b.id) this.triggerSpring(mesh, 1, 0.27, 0.20);
+      else if (addedBldSet.has(b.id) || upgradedBldSet.has(b.id)) this.triggerSpring(mesh, 1, 0.42);
     }
 
-    // Rebuild all instanced shore palms, shore reed belts, fences, crates & clay amphorae!
-    this.propManager.rebuild(data, this.world.buildOccupancySet(data.buildings));
-
+    this.propManager.rebuild(data, resolver.occupancy);
     this.syncFeluccaFleet();
     this.collectAnimatedSceneNodes();
     this.rebuildNightLightAnchors();
   }
 
-  private instantiateBuildingMesh(b: PlacedBuilding): THREE.Group | null {
+  private removeBuildingMesh(id: string, mesh: THREE.Group): void {
+    this.buildingsGroup.remove(mesh);
+    mesh.traverse(obj => { if (obj instanceof THREE.Mesh) obj.geometry.dispose(); });
+    this.springAnims = this.springAnims.filter(anim => anim.object !== mesh);
+    this.buildingMeshes.delete(id);
+    this.buildingHeights.delete(id);
+    this.renderKeys.delete(id);
+  }
+
+  private instantiateBuildingMesh(b: PlacedBuilding, adjacency: AdjacencyContext): THREE.Group | null {
     const def = getBuildingDefinition(b.type);
     if (!def) return null;
 
     const fp = getEffectiveFootprint(def, b.rotation);
     const center = gridToWorldCenter(b.gridX, b.gridZ, fp.w, fp.d);
-    const group = def.buildMesh(b.seed, b.level);
+    const group = def.buildMesh(b.seed, b.level, adjacency);
 
     const baseY = def.placementRule === 'water' ? 0.0 : DRY_LAND_HEIGHT;
     group.position.set(center.x, baseY, center.z);
@@ -1860,12 +1923,13 @@ export class SceneManager {
     return group;
   }
 
-  private triggerSpring(object: THREE.Object3D, baseScale: number, duration: number): void {
-    object.scale.set(baseScale * 1.26, baseScale * 0.24, baseScale * 1.26);
+  private triggerSpring(object: THREE.Object3D, baseScale: number, duration: number, strength = 1): void {
+    object.scale.set(baseScale * (1 + 0.29 * strength), baseScale * (1 - 0.58 * strength), baseScale * (1 + 0.29 * strength));
     this.springAnims.push({
       object,
       elapsed: 0,
       duration,
+      strength,
       baseScale
     });
   }
@@ -2026,7 +2090,7 @@ export class SceneManager {
         this.springAnims.splice(i, 1);
       } else {
         const damp = Math.exp(-6.2 * t);
-        const bounce = Math.cos(t * Math.PI * 3.2) * damp;
+        const bounce = Math.cos(t * Math.PI * 3.2) * damp * anim.strength;
         const sy = anim.baseScale * (1.0 - bounce * 0.58);
         const sxz = anim.baseScale * (1.0 + bounce * 0.29);
         anim.object.scale.set(sxz, Math.max(0.05, sy), sxz);
@@ -2056,6 +2120,7 @@ export class SceneManager {
     this.controls.target.x = THREE.MathUtils.clamp(this.controls.target.x, -22, 22);
     this.controls.target.z = THREE.MathUtils.clamp(this.controls.target.z, -22, 22);
     this.controls.target.y = THREE.MathUtils.clamp(this.controls.target.y, -0.3, 2.5);
+    const panned = this.panCamera(dt);
     this.controls.update();
 
     this.logicalCamPos.copy(this.camera.position);
@@ -2063,6 +2128,14 @@ export class SceneManager {
     this.applyCameraAndShadowTexelSnapping();
 
     this.skyMesh.position.copy(this.logicalTarget);
+
+    if (panned && this.hasPointer) {
+      if (this.draggingBuilding) {
+        if (this.draggingBuilding.hasMoved) this.updateDraggingState();
+      } else {
+        this.updateHoverAndPreview();
+      }
+    }
 
     // Keep floating tooltip anchored smoothly if camera pans/zooms while a building is selected/hovered
     if (this.activeTool === null && !this.draggingBuilding) {
@@ -2122,16 +2195,23 @@ export class SceneManager {
 
     this.renderer.info.reset();
     this.composer.render();
-    this.lastRenderStats = {
-      calls: this.renderer.info.render.calls,
-      triangles: this.renderer.info.render.triangles,
-      bloomActive: this.bloomPass.enabled
-    };
+    this.lastRenderStats.calls = this.renderer.info.render.calls;
+    this.lastRenderStats.triangles = this.renderer.info.render.triangles;
+    this.lastRenderStats.bloomActive = this.bloomPass.enabled;
 
-    this.perfReportAccumulator += dt;
-    if (this.perfReportAccumulator >= 0.8) {
-      this.perfReportAccumulator = 0;
-      this.callbacks.onPerfStats?.(this.lastRenderStats);
+    const frameEnd = performance.now();
+    if (document.hidden) return;
+    if (this.perfSampleStart === null) {
+      this.perfSampleStart = frameEnd;
+      return;
+    }
+    this.perfFrameCount++;
+    const sampleDuration = frameEnd - this.perfSampleStart;
+    if (sampleDuration >= 800) {
+      this.lastRenderStats.fps = Math.round(this.perfFrameCount * 1000 / sampleDuration);
+      this.perfSampleStart = frameEnd;
+      this.perfFrameCount = 0;
+      this.callbacks.onPerfStats?.(this.getRenderStats());
       if (!this.loggedInitialPerf && elapsed > 0.5) {
         this.loggedInitialPerf = true;
         console.info(
@@ -2171,6 +2251,9 @@ export class SceneManager {
     dom.removeEventListener('pointerleave', this.onPointerLeave);
     dom.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.clearPanKeys);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     window.removeEventListener('resize', this.handleResize);
     this.unsubscribeWorld();
     this.propManager.dispose();

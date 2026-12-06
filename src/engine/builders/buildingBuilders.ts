@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { N, E, S, W, type AdjacencyContext } from '../AdjacencyResolver';
 import { createRng } from '../../utils/prng';
 import {
   applyWorldProportionalUVs,
@@ -141,6 +142,7 @@ export function getSharedBuildingMaterials() {
     });
 
     matBrazierFire = new THREE.MeshStandardMaterial({
+      map: texLimestone,
       color: 0xff8533,
       emissive: 0xff6e1a,
       emissiveIntensity: 1.5,
@@ -248,11 +250,31 @@ function makeClothMesh(
   return m;
 }
 
+type Point3 = [number, number, number];
+
+function addBeam(batch: StaticGeometryBatcher, material: THREE.Material,
+  from: Point3, to: Point3, width: number, depth = width): void {
+  const start = new THREE.Vector3(...from);
+  const delta = new THREE.Vector3(...to).sub(start);
+  const geometry = new THREE.BoxGeometry(width, delta.length(), depth);
+  geometry.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0), delta.normalize()
+  ));
+  batch.add(material, geometry, {
+    pos: [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2, (from[2] + to[2]) / 2],
+    uvScale: WOOD_UV_SCALE
+  });
+}
+
+function edgeDirection(side: number) {
+  return { dx: Number(side === E) - Number(side === W), dz: Number(side === S) - Number(side === N) };
+}
+
 /**
  * Lehmhaus (1x1, land):
  * Warm granular mudbrick plaster walls, rooftop parapet, exterior staircase/ladder, striped awning & night windows.
  */
-export function buildMudHouseMesh(seed: number, _level = 1): THREE.Group {
+export function buildMudHouseMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
   const rng = createRng(seed);
   const m = getSharedBuildingMaterials();
   const clothChoices = [m.matStripedCloth, m.matTerracottaCloth, m.matOchreCloth, m.matTealCloth];
@@ -282,7 +304,33 @@ export function buildMudHouseMesh(seed: number, _level = 1): THREE.Group {
 
   // Optional upper mudbrick tower room or mud dome (inspired by reference oasis houses!)
   const variant = rng();
-  if (variant > 0.48) {
+  const roofY = 0.08 + h;
+  if (adjacency?.isLocalSeedPeak) {
+    // Set-back upper storey and open wind scoop on its roof.
+    const top = roofY + 0.42;
+    batch.add(wallMat, new THREE.BoxGeometry(0.52, 0.42, 0.47), {
+      pos: [-0.06, roofY + 0.21, -0.07]
+    });
+    batch.add(m.matSandstone, new THREE.BoxGeometry(0.56, 0.046, 0.5), {
+      pos: [-0.06, top, -0.07]
+    });
+    for (const x of [-0.14, 0.02]) {
+      batch.add(wallMat, new THREE.BoxGeometry(0.03, 0.16, 0.17), { pos: [x, top + 0.08, -0.13] });
+    }
+    batch.add(m.matWoodDark, new THREE.BoxGeometry(0.14, 0.12, 0.03), { pos: [-0.06, top + 0.07, -0.20] });
+    batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.23, 0.035, 0.23), {
+      pos: [-0.06, top + 0.16, -0.13], rot: [-0.38, 0, 0]
+    });
+    for (const x of [0.085, 0.19]) {
+      addBeam(batch, m.matWoodDark, [x, roofY, 0.26], [x, top + 0.05, 0.16], 0.018);
+    }
+    for (let i = 1; i < 6; i++) {
+      const t = i / 6;
+      batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.12, 0.016, 0.016), {
+        pos: [0.137, roofY + 0.47 * t, 0.26 - 0.1 * t]
+      });
+    }
+  } else if (variant > 0.48) {
     const h2 = 0.28 + rng() * 0.1;
     batch.add(wallMat, new THREE.BoxGeometry(w * 0.52, h2, d * 0.52), {
       pos: [-w * 0.14, 0.08 + h + h2 * 0.5 - 0.02, -d * 0.12]
@@ -298,7 +346,6 @@ export function buildMudHouseMesh(seed: number, _level = 1): THREE.Group {
   }
 
   // Rooftop parapet walls
-  const roofY = 0.08 + h;
   const rw = w * 0.92;
   const rd = d * 0.92;
   const pt = 0.055;
@@ -364,6 +411,25 @@ export function buildMudHouseMesh(seed: number, _level = 1): THREE.Group {
       pos: [-w * 0.5 - 0.05 + ry * 0.13, 0.06 + ry, 0.08],
       uvScale: WOOD_UV_SCALE
     });
+  }
+
+  for (const { side, ownsEdge } of adjacency?.contacts ?? []) {
+    const { dx, dz } = edgeDirection(side);
+    // Each half-bridge rises from its own roof to the same landing height on the seam.
+    for (let i = 0; i < 4; i++) {
+      const t = (i + 0.5) / 4;
+      const distance = 0.31 + 0.19 * t;
+      batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.16, 0.033, 0.046), {
+        pos: [dx * distance, THREE.MathUtils.lerp(roofY + ph, 0.83, t), dz * distance],
+        rot: [0, dx ? Math.PI / 2 : 0, 0], uvScale: WOOD_UV_SCALE
+      });
+    }
+    if (ownsEdge) {
+      batch.add(wallMat, new THREE.BoxGeometry(0.055, 0.18, 0.40), {
+        pos: [dx * 0.5 + dz * 0.26, 0.09, dz * 0.5 - dx * 0.26],
+        rot: [0, dx ? 0 : Math.PI / 2, 0]
+      });
+    }
   }
 
   batch.flushInto(group);
@@ -443,7 +509,7 @@ export function buildCanalBridgeMesh(_seed: number, _level = 1): THREE.Group {
  * Nil-Anlegestelle (1x2, shore, autoOrientToWater: true):
  * Sandstone stepped quay + weathered woodPlanks pier jutting over water + striped canopy.
  */
-export function buildNileDockMesh(seed: number, _level = 1): THREE.Group {
+export function buildNileDockMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
   const rng = createRng(seed);
   const m = getSharedBuildingMaterials();
   const clothChoices = [m.matStripedCloth, m.matTerracottaCloth, m.matOchreCloth];
@@ -463,29 +529,59 @@ export function buildNileDockMesh(seed: number, _level = 1): THREE.Group {
     pos: [-0.54, -0.04, -0.15]
   });
 
-  // Weathered woodPlanks jetty
+  const mask = adjacency?.localSameTypeMask ?? 0;
+  const connected = mask !== 0;
   const pierY = -0.05;
+  const north = mask & N ? -1 : -0.53;
+  const south = mask & S ? 1 : 0.23;
   for (let i = 0; i < 9; i++) {
-    const px = -0.44 - i * 0.115;
-    batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.098, 0.045, 0.76), {
-      pos: [px, pierY, -0.15],
-      uvScale: WOOD_UV_SCALE
+    batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.098, 0.045, south - north), {
+      pos: [-0.44 - i * 0.115, pierY, (north + south) / 2], uvScale: WOOD_UV_SCALE
     });
   }
 
-  for (const sz of [-0.45, 0.15]) {
+  for (const [side, z] of [[N, north + 0.04], [S, south - 0.04]]) {
+    if (mask & side) continue;
     batch.add(m.matWoodDark, new THREE.BoxGeometry(1.12, 0.05, 0.06), {
-      pos: [-0.9, pierY - 0.04, sz],
-      uvScale: WOOD_UV_SCALE
+      pos: [-0.9, pierY - 0.04, z], uvScale: WOOD_UV_SCALE
     });
+    for (const x of [-0.56, -0.96, -1.34]) {
+      batch.add(m.matWoodDark, new THREE.CylinderGeometry(0.042, 0.046, 0.82, 6), {
+        pos: [x, pierY - 0.22, z], uvScale: WOOD_UV_SCALE
+      });
+    }
   }
 
-  for (const px of [-0.56, -0.96, -1.34]) {
-    for (const sz of [-0.48, 0.18]) {
-      batch.add(m.matWoodDark, new THREE.CylinderGeometry(0.042, 0.046, 0.82, 6), {
-        pos: [px, pierY - 0.22, sz],
-        uvScale: WOOD_UV_SCALE
+  if (connected) {
+    // Split the landward deck into unit lengths to meet even a half-covered long edge.
+    for (const z of [-0.5, 0.5]) {
+      const joins = (side: number) => adjacency!.contacts.some(c => c.side === side && c.z === z);
+      const left = joins(W) ? -0.5 : -0.45;
+      const right = joins(E) ? 0.5 : 0.46;
+      const lo = z < 0 && !(mask & N) ? -0.94 : z - 0.5;
+      const hi = z > 0 && !(mask & S) ? 0.94 : z + 0.5;
+      batch.add(m.matWoodPlanks, new THREE.BoxGeometry(right - left, 0.055, hi - lo), {
+        pos: [(left + right) / 2, 0.15, (lo + hi) / 2], uvScale: WOOD_UV_SCALE
       });
+    }
+    const mast: Point3 = [-0.13, 0.95, -0.40];
+    const tip: Point3 = [-0.84, 0.87, -0.40];
+    addBeam(batch, m.matWoodDark, [-0.13, 0.16, -0.40], mast, 0.075);
+    addBeam(batch, m.matWoodPlanks, mast, tip, 0.065);
+    addBeam(batch, m.matWoodPlanks, [-0.13, 0.46, -0.40], [-0.61, 0.88, -0.40], 0.045);
+    addBeam(batch, m.matWoodDark, tip, [-0.84, 0.46, -0.40], 0.015);
+    batch.add(m.matOchreCloth, new THREE.BoxGeometry(0.17, 0.12, 0.15), { pos: [-0.84, 0.40, -0.40] });
+    for (const [x, y] of [[0.08, 0.25], [0.26, 0.25], [0.17, 0.39]]) {
+      batch.add(m.matOchreCloth, new THREE.BoxGeometry(0.17, 0.14, 0.19), { pos: [x, y, -0.68] });
+      batch.add(m.matWoodDark, new THREE.BoxGeometry(0.026, 0.15, 0.20), { pos: [x, y, -0.68] });
+    }
+    for (const [side, z] of [[N, -0.83], [S, 0.83]]) {
+      if (mask & side) continue;
+      batch.add(m.matSandstone, new THREE.BoxGeometry(0.18, 0.30, 0.18), { pos: [-0.33, 0.32, z] });
+      batch.add(m.matSandstoneDark, new THREE.CylinderGeometry(0.135, 0.065, 0.09, 8), { pos: [-0.33, 0.51, z] });
+      batch.add(m.matBrazierFire, new THREE.ConeGeometry(0.09, 0.16, 6), { pos: [-0.33, 0.61, z] });
+      group.userData.nightLightOffset = new THREE.Vector3(-0.33, 0.64, z);
+      group.userData.nightLightPriority = 3;
     }
   }
 
@@ -499,13 +595,15 @@ export function buildNileDockMesh(seed: number, _level = 1): THREE.Group {
     }
   }
 
-  batch.add(m.matWoodDark, new THREE.CylinderGeometry(0.018, 0.022, 0.42, 5), {
-    pos: [-1.34, pierY + 0.21, 0.18],
-    uvScale: WOOD_UV_SCALE
-  });
-  batch.add(sharedWindowMaterial, new THREE.OctahedronGeometry(0.055, 0), {
-    pos: [-1.34, pierY + 0.44, 0.18]
-  });
+  if (!(mask & S)) {
+    batch.add(m.matWoodDark, new THREE.CylinderGeometry(0.018, 0.022, 0.42, 5), {
+      pos: [-1.34, pierY + 0.21, 0.18],
+      uvScale: WOOD_UV_SCALE
+    });
+    batch.add(sharedWindowMaterial, new THREE.OctahedronGeometry(0.055, 0), {
+      pos: [-1.34, pierY + 0.44, 0.18]
+    });
+  }
 
   batch.flushInto(group);
 
@@ -518,9 +616,9 @@ export function buildNileDockMesh(seed: number, _level = 1): THREE.Group {
   canopy.add(roofCloth);
   group.add(canopy);
 
-  group.userData.nightLightOffset = new THREE.Vector3(-1.1, 0.45, 0.1);
+  group.userData.nightLightOffset ??= new THREE.Vector3(-1.1, 0.45, 0.1);
   group.userData.nightLightColor = 0xffaa44;
-  group.userData.nightLightPriority = 1;
+  group.userData.nightLightPriority ??= 1;
 
   return group;
 }
@@ -691,7 +789,7 @@ export function buildPyramidMesh(_seed: number, level = 1): THREE.Group {
  * Marktplatz (2x1, land, spawnsResidents: 1):
  * Sandstone plaza with stripedFabric bazaar tents, wooden tables & glowing market lantern.
  */
-export function buildMarketplaceMesh(seed: number, _level = 1): THREE.Group {
+export function buildMarketplaceMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
   const rng = createRng(seed);
   const m = getSharedBuildingMaterials();
   const cloths = [m.matStripedCloth, m.matTerracottaCloth, m.matOchreCloth, m.matTealCloth];
@@ -737,6 +835,61 @@ export function buildMarketplaceMesh(seed: number, _level = 1): THREE.Group {
   batch.add(sharedWindowMaterial, new THREE.OctahedronGeometry(0.062, 0), {
     pos: [0, 0.68, -0.2]
   });
+
+  for (const edge of adjacency?.contacts ?? []) {
+    if (!edge.ownsEdge) continue;
+    const { dx, dz } = edgeDirection(edge.side);
+    const yaw = dx ? Math.PI / 2 : 0;
+    const x = edge.x, z = edge.z;
+    // One rug and sagging striped sail per occupied unit of shared boundary.
+    batch.add(tentMatB, new THREE.BoxGeometry(0.50, 0.016, 0.48), {
+      pos: [x, 0.089, z], rot: [0, yaw, 0], uvScale: CLOTH_UV_SCALE
+    });
+    const sail = new THREE.PlaneGeometry(0.50, 0.70, 1, 4);
+    sail.rotateX(-Math.PI / 2);
+    const vertices = sail.getAttribute('position');
+    for (let i = 0; i < vertices.count; i++) {
+      const along = vertices.getZ(i) / 0.35;
+      vertices.setY(i, 0.075 * along * along);
+    }
+    batch.add(tentMatA, sail, { pos: [x, 0.61, z], rot: [0, yaw, 0], uvScale: CLOTH_UV_SCALE });
+    for (const along of [-0.34, 0.34]) {
+      for (const across of [-0.24, 0.24]) {
+        const px = x + dx * along + dz * across, pz = z + dz * along - dx * across;
+        addBeam(batch, m.matWoodDark, [px, 0.08, pz], [px, 0.69, pz], 0.024);
+      }
+    }
+    batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.17, 0.13, 0.45), {
+      pos: [x + 0.17 * dz, 0.16, z - 0.17 * dx], rot: [0, yaw, 0]
+    });
+  }
+
+  const courtyard = adjacency?.cluster2x2;
+  if (courtyard?.isAnchor) {
+    const x = courtyard.centerX, z = courtyard.centerZ;
+    batch.add(m.matSandstone, new THREE.CylinderGeometry(0.43, 0.46, 0.07, 8), { pos: [x, 0.092, z] });
+    for (const ox of [-0.27, 0.27]) {
+      for (const oz of [-0.27, 0.27]) {
+        addBeam(batch, m.matWoodDark, [x + ox, 0.12, z + oz], [x + ox, 0.96, z + oz], 0.035);
+      }
+    }
+    batch.add(tentMatB, new THREE.ConeGeometry(0.54, 0.31, 4), {
+      pos: [x, 1.08, z], rot: [0, Math.PI / 4, 0], uvScale: CLOTH_UV_SCALE
+    });
+    for (const side of [-1, 1]) {
+      const lineZ = z + side * 0.27;
+      addBeam(batch, m.matWoodDark, [x - 0.27, 0.85, lineZ], [x + 0.27, 0.85, lineZ], 0.014);
+      for (let i = -1; i <= 1; i++) {
+        const pennant = new THREE.BufferGeometry();
+        pennant.setAttribute('position', new THREE.Float32BufferAttribute([
+          -0.07, 0, 0, 0.07, 0, 0, 0.012, -0.12, 0.02
+        ], 3));
+        batch.add(cloths[(idxA + i + 2) % cloths.length], pennant, {
+          pos: [x + i * 0.17, 0.85, lineZ], uvScale: CLOTH_UV_SCALE
+        });
+      }
+    }
+  }
 
   batch.flushInto(group);
 
@@ -914,16 +1067,19 @@ function getFarmMaterials() {
       flatShading: true
     });
     matCropGreen = new THREE.MeshStandardMaterial({
+      map: getPixelTexture('turaLimestone'),
       color: 0x5c8438,
       roughness: 0.88,
       flatShading: true
     });
     matCropWheat = new THREE.MeshStandardMaterial({
+      map: getPixelTexture('turaLimestone'),
       color: 0xd8ad4b,
       roughness: 0.86,
       flatShading: true
     });
     matCanalRill = new THREE.MeshStandardMaterial({
+      map: getPixelTexture('turaLimestone'),
       color: 0x3b7884,
       roughness: 0.35,
       metalness: 0.08,
@@ -1056,34 +1212,42 @@ export function buildSphinxMesh(_seed: number, _level = 1): THREE.Group {
  * Oasen-Acker (1x1, land, nature):
  * Pixelated grain & vegetable furrows (farmRows), wooden plank border & narrow irrigation rill.
  */
-export function buildOasisFarmMesh(seed: number, _level = 1): THREE.Group {
+export function buildOasisFarmMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
   const rng = createRng(seed);
   const m = getSharedBuildingMaterials();
   const fm = getFarmMaterials();
   const group = new THREE.Group();
   const batch = new StaticGeometryBatcher();
 
-  // Raised pixelated furrow soil bed (farmRows texture mapped 1:1 to tile)
-  batch.add(fm.matFarmBed, new THREE.BoxGeometry(0.86, 0.05, 0.86), {
-    pos: [0.03, 0.025, 0],
-    uvScale: 1.05
+  // Joined fields share a world-space furrow direction, including rotated plots.
+  const mask = adjacency?.sameTypeMask ?? 0;
+  const west = mask & W ? -0.5 : -0.47;
+  const east = mask & E ? 0.5 : 0.47;
+  const north = mask & N ? -0.5 : -0.47;
+  const south = mask & S ? 0.5 : 0.47;
+  batch.add(fm.matFarmBed, new THREE.BoxGeometry(east - west, 0.05, south - north), {
+    pos: [(east + west) / 2, 0.025, (north + south) / 2], uvScale: 1
   });
-
-  // Narrow irrigation water rill along -X edge + low mud/wood border curbs
-  batch.add(fm.matCanalRill, new THREE.BoxGeometry(0.11, 0.045, 0.88), {
-    pos: [-0.41, 0.024, 0]
+  const channelX = -0.39;
+  batch.add(fm.matCanalRill, new THREE.BoxGeometry(0.09, 0.012, south - north), {
+    pos: [channelX, 0.053, (south + north) / 2]
   });
-
-  for (const sz of [-0.45, 0.45]) {
-    batch.add(m.matWoodDark, new THREE.BoxGeometry(0.92, 0.06, 0.04), {
-      pos: [0, 0.03, sz],
-      uvScale: WOOD_UV_SCALE
+  if (mask & (E | W)) {
+    const left = mask & W ? west : channelX;
+    const right = mask & E ? east : channelX;
+    batch.add(fm.matCanalRill, new THREE.BoxGeometry(right - left, 0.012, 0.06), {
+      pos: [(left + right) / 2, 0.054, -0.40]
     });
   }
-  for (const sx of [-0.47, 0.47]) {
-    batch.add(m.matWoodDark, new THREE.BoxGeometry(0.04, 0.06, 0.92), {
-      pos: [sx, 0.03, 0],
-      uvScale: WOOD_UV_SCALE
+
+  for (const [side, z] of [[N, north], [S, south]]) {
+    if (!(mask & side)) batch.add(m.matWoodDark, new THREE.BoxGeometry(east - west, 0.075, 0.04), {
+      pos: [(east + west) / 2, 0.042, z], uvScale: WOOD_UV_SCALE
+    });
+  }
+  for (const [side, x] of [[W, west], [E, east]]) {
+    if (!(mask & side)) batch.add(m.matWoodDark, new THREE.BoxGeometry(0.04, 0.075, south - north), {
+      pos: [x, 0.042, (south + north) / 2], uvScale: WOOD_UV_SCALE
     });
   }
 
@@ -1113,5 +1277,8 @@ export function buildOasisFarmMesh(seed: number, _level = 1): THREE.Group {
   }
 
   batch.flushInto(group);
+  if (mask && adjacency) {
+    for (const mesh of group.children) mesh.rotation.y = adjacency.rotation * Math.PI / 2;
+  }
   return group;
 }

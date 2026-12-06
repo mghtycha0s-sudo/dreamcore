@@ -1,4 +1,6 @@
+import type { AdjacencyContext } from './AdjacencyResolver';
 import * as THREE from 'three';
+import { buildSandstonePathMesh } from './builders/sandstonePathBuilder';
 import { buildPalmGroveMesh } from './builders/natureBuilder';
 import {
   buildCanalBridgeMesh,
@@ -29,7 +31,8 @@ export interface BuildingDefinition {
   spawnsResidents?: number;
   autoOrientToWater?: boolean;
   autoSpanBanks?: boolean;
-  buildMesh: (seed: number, level: number) => THREE.Group;
+  supportsVariantCycle?: boolean;
+  buildMesh: (seed: number, level: number, adjacency?: AdjacencyContext) => THREE.Group;
 }
 
 // Central Single Source of Truth for all placeable structures.
@@ -45,6 +48,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     placementRule: 'land',
     maxLevel: 1,
     spawnsResidents: 2,
+    supportsVariantCycle: true,
     buildMesh: buildMudHouseMesh
   },
   marketplace: {
@@ -58,7 +62,21 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     placementRule: 'land',
     maxLevel: 1,
     spawnsResidents: 1,
+    supportsVariantCycle: true,
     buildMesh: buildMarketplaceMesh
+  },
+  sandstone_path: {
+    id: 'sandstone_path',
+    label: 'Sandstein-Weg',
+    description: 'Gepflasterter Weg mit automatischen Anschlüssen. Vier Wegkacheln bilden einen Dorfplatz.',
+    iconSvg: '<path d="M3 19l4-14h10l4 14H3zm2-6h14M6 9h12m-7-4v4m3 0v4m-5 0-1 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>',
+    category: 'city',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    isWalkable: true,
+    supportsVariantCycle: true,
+    buildMesh: buildSandstonePathMesh
   },
   canal_bridge: {
     id: 'canal_bridge',
@@ -86,6 +104,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     maxLevel: 1,
     spawnsResidents: 1,
     autoOrientToWater: true,
+    supportsVariantCycle: true,
     buildMesh: buildNileDockMesh
   },
   obelisk: {
@@ -98,6 +117,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     footprint: { w: 1, d: 1 },
     placementRule: 'land',
     maxLevel: 1,
+    supportsVariantCycle: true,
     buildMesh: buildObeliskMesh
   },
   column_temple: {
@@ -148,6 +168,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     placementRule: 'land',
     maxLevel: 1,
     providesMoisture: 1.4,
+    supportsVariantCycle: true,
     buildMesh: buildOasisFarmMesh
   },
   palm_grove: {
@@ -161,12 +182,14 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     placementRule: 'land',
     maxLevel: 1,
     providesMoisture: 2.4,
+    supportsVariantCycle: true,
     buildMesh: buildPalmGroveMesh
   }
 };
 
 export function getBuildingDefinition(id: string): BuildingDefinition | undefined {
-  return BUILDING_REGISTRY[id];
+  const key = id === 'market' ? 'marketplace' : id === 'temple' ? 'column_temple' : id;
+  return Object.hasOwn(BUILDING_REGISTRY, key) ? BUILDING_REGISTRY[key] : undefined;
 }
 
 export function getAllBuildingDefinitions(): BuildingDefinition[] {
@@ -174,7 +197,7 @@ export function getAllBuildingDefinitions(): BuildingDefinition[] {
 }
 
 export function isKnownBuildingType(id: string): boolean {
-  return Object.prototype.hasOwnProperty.call(BUILDING_REGISTRY, id);
+  return getBuildingDefinition(id) !== undefined;
 }
 
 export function getEffectiveFootprint(

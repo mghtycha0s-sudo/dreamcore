@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createRng } from '../../utils/prng';
 
 export type PixelTextureKey =
+  | 'sandstonePaving'
   | 'sandstoneBlock'
   | 'turaLimestone'
   | 'mudbrickPlaster'
@@ -300,12 +301,56 @@ function generateFarmRows(): THREE.CanvasTexture {
   return configureRetroTexture(canvas);
 }
 
+// A repeating flagstone mosaic. Distances wrap on both axes so slabs continue
+// across the edge of the texture as well as across the middle of a plaza.
+function generateSandstonePaving(): THREE.CanvasTexture {
+  const size = 32;
+  const { canvas, ctx } = makeCanvas(size);
+  const rng = createRng(70231);
+  const slabs = [];
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 3; col++) {
+      slabs.push({
+        x: ((col + 0.3 + (row % 2) * 0.5 + rng() * 0.32) * size / 3) % size,
+        y: (row + 0.3 + rng() * 0.4) * size / 4,
+        shade: rng() * 19 - 8
+      });
+    }
+  }
+  const owner = new Uint8Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      let best = Infinity;
+      slabs.forEach((slab, i) => {
+        const dx = Math.abs(x - slab.x), dy = Math.abs(y - slab.y);
+        const d = (Math.min(dx, size - dx) * 0.72) ** 2 + Math.min(dy, size - dy) ** 2;
+        if (d < best) { best = d; owner[y * size + x] = i; }
+      });
+    }
+  }
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const id = owner[y * size + x];
+      const joint = id !== owner[y * size + (x + size - 1) % size] ||
+        id !== owner[((y + size - 1) % size) * size + x];
+      const shade = slabs[id].shade + rng() * 6 - 3;
+      ctx.fillStyle = joint ? rgbCss(179 + shade, 155 + shade, 121 + shade)
+        : rgbCss(223 + shade, 202 + shade, 165 + shade);
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+  return configureRetroTexture(canvas);
+}
+
 export function getPixelTexture(key: PixelTextureKey): THREE.CanvasTexture {
   const cached = textureCache.get(key);
   if (cached) return cached;
 
   let created: THREE.CanvasTexture;
   switch (key) {
+    case 'sandstonePaving':
+      created = generateSandstonePaving();
+      break;
     case 'sandstoneBlock':
       created = generateSandstoneBlock();
       break;

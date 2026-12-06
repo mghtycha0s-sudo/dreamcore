@@ -9,4 +9,4 @@ npm run dev
 npm run build
 ```
 
-Controls: click to build, `R`/right-click rotate building, `Q`/`E` rotate camera, `Esc` selection/move mode, Shift+drag to dig canals.
+Controls: click to build, `R`/right-click rotate building, `W`/`A`/`S`/`D` pan camera, `Q`/`E` rotate camera, `Esc` selection/move mode, Shift+drag to dig canals.

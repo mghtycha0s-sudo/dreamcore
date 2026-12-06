@@ -38,6 +38,7 @@ const props = defineProps<{
   canRedo: boolean;
   isMuted: boolean;
   drawCalls?: number;
+  fps: number | null;
   hoverInfo: HoverInfo;
   floatingTooltip?: FloatingTooltipState;
 }>();
@@ -310,6 +311,10 @@ function selectOrToggle(id: ToolId) {
         </button>
       </div>
 
+      <div class="perf-meta-row">
+        <span>FPS</span>
+        <strong>{{ fps ?? '–' }}</strong>
+      </div>
       <div v-if="drawCalls !== undefined && drawCalls > 0" class="perf-meta-row">
         <span>Draw-Calls (inkl. Outline-Pass)</span>
         <strong>{{ drawCalls }}</strong>
