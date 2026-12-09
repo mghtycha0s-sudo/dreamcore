@@ -23,3 +23,5 @@ npm run build
 **Signaturen:** Der Bach stürzt an der Inselkante als Wasserfall ins Nichts; das Wasser spiegelt den Himmel einen halben Traumtag entfernt (nachts goldenes Licht, am Tag die Dämmerung); die *Tür ins Nichts* zeigt einen fremden Himmel.
 
 Im Reiter **Vergnügungspark** kannst du einen *Rutschenturm* und ein *Auslaufbecken* setzen und dazwischen offene *Rutschenrinnen* und geschlossene *Rutschenröhren* ziehen. Übermale einen Abschnitt mit der jeweils anderen Bauform, um ihn zu öffnen oder zu schließen. Die Teile verbinden sich auch über Wasser, Kurven und unterschiedliche Terrassenhöhen. Mit vollständig verbundener Strecke fließt Wasser. Ein Zug mit der Rutschenbürste lässt sich in einem Schritt rückgängig machen. Fertige Fahrgeschäfte findest du im selben Reiter.
+
+Der [Plan für den Godot-Pilot](docs/godot-plan.md) beschreibt das erste Testviertel mit Bewohnern, den Vergleich der Optik und die Kriterien für einen späteren Engine-Wechsel.
