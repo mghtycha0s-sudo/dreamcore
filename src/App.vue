@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref } from 'vue';
 import { ToolId, WorldStateManager } from './state/worldState';
-import { type GridMode, HoverInfo, SceneManager } from './engine/SceneManager';
+import { DEFAULT_GRAPHICS_OPTIONS, type GraphicsOption, type GridMode, HoverInfo, SceneManager } from './engine/SceneManager';
 import { AudioManager } from './engine/AudioManager';
 import HudOverlay, { FloatingTooltipState } from './components/HudOverlay.vue';
 
@@ -19,6 +19,7 @@ const timeOfDay = ref(0.5);
 const windStrength = ref(0.4);
 const gridMode = ref<GridMode>('auto');
 const bloomEnabled = ref(true);
+const graphicsOptions = ref({ ...DEFAULT_GRAPHICS_OPTIONS });
 const cloudsEnabled = ref(false);
 const moodCycle = ref(false);
 const canUndo = ref(false);
@@ -169,6 +170,11 @@ function handleUpdateBloom(val: boolean) {
   audioManager?.playAction('rotate');
 }
 
+function handleGraphicsOption(option: GraphicsOption, enabled: boolean) {
+  graphicsOptions.value[option] = enabled;
+  sceneManager?.setGraphicsOption(option, enabled);
+}
+
 function startAudio() {
   audioManager?.start();
 }
@@ -247,6 +253,7 @@ onBeforeUnmount(() => {
       :wind-strength="windStrength"
       :grid-mode="gridMode"
       :bloom-enabled="bloomEnabled"
+      :graphics-options="graphicsOptions"
       :clouds-enabled="cloudsEnabled"
       :mood-cycle="moodCycle"
       :can-undo="canUndo"
@@ -268,6 +275,7 @@ onBeforeUnmount(() => {
       @update-wind="handleUpdateWind"
       @update-grid-mode="handleGridMode"
       @update-bloom="handleUpdateBloom"
+      @update-graphics="handleGraphicsOption"
       @update-clouds="handleUpdateClouds"
       @update-mood-cycle="handleUpdateMoodCycle"
     />

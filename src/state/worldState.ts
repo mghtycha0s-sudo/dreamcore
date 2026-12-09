@@ -37,6 +37,8 @@ export interface PlacedBuilding {
   seed: number;
   /** Mixed modules list their floor types from bottom to top. */
   storeys?: readonly string[];
+  /** Path tiles hidden under a park entrance until the gate is moved or removed. */
+  coveredPaths?: readonly PlacedBuilding[];
 }
 
 export function storeyType(building: PlacedBuilding, floor: number): string {
@@ -550,9 +552,11 @@ export class WorldStateManager {
     }
 
     this.pushHistory();
+    if (target.coveredPaths) this.state.buildings.push(...target.coveredPaths);
     target.gridX = newGridX;
     target.gridZ = newGridZ;
     target.rotation = finalRot;
+    this.coverGatePaths(target);
 
     const def = getBuildingDefinition(target.type);
     this.state.autoFlora = this.computeAutoFlora(this.state.waterMask, this.state.buildings);
@@ -618,7 +622,8 @@ export class WorldStateManager {
         if (!isInsideGrid(tx, tz)) {
           return { valid: false, reason: 'Außerhalb des Baurasters' };
         }
-        if (occ.has(cellIndex(tx, tz))) {
+        const existing = occ.get(cellIndex(tx, tz));
+        if (existing && !(type === 'park_gate' && existing.type === 'dream_path')) {
           return { valid: false, reason: 'Bereits bebaut' };
         }
         if (levelMask[cellIndex(tx, tz)] !== levelMask[cellIndex(gridX, gridZ)]) {
@@ -627,7 +632,7 @@ export class WorldStateManager {
       }
     }
 
-    const slideProblem = slidePlacementProblem(type, gridX, gridZ, occ, { cellIndex, isInsideGrid });
+    const slideProblem = slidePlacementProblem(type, gridX, gridZ, ((rotation % 4) + 4) % 4, occ, { cellIndex, isInsideGrid });
     if (slideProblem) return { valid: false, reason: slideProblem };
 
     if (def.placementRule === 'land') {
@@ -829,6 +834,7 @@ export class WorldStateManager {
         return 'building';
       }
       this.state.buildings = this.state.buildings.filter((b) => b.id !== existing.id);
+      if (stored?.coveredPaths) this.state.buildings.push(...stored.coveredPaths);
       this.finishTileEdit(true);
       return 'building';
     }
@@ -913,9 +919,19 @@ export class WorldStateManager {
       seed
     };
 
+    this.coverGatePaths(newBuilding);
     this.state.buildings.push(newBuilding);
     this.finishTileEdit(Boolean(def.providesMoisture), [newBuilding.id]);
     return { action: 'placed', building: { ...newBuilding } };
+  }
+
+  private coverGatePaths(gate: PlacedBuilding): void {
+    if (gate.type !== 'park_gate') return;
+    const { w, d } = getEffectiveFootprint(getBuildingDefinition(gate.type)!, gate.rotation);
+    const paths = this.state.buildings.filter(b => b.type === 'dream_path' &&
+      b.gridX >= gate.gridX && b.gridX < gate.gridX + w && b.gridZ >= gate.gridZ && b.gridZ < gate.gridZ + d);
+    gate.coveredPaths = paths.length ? paths : undefined;
+    if (paths.length) this.state.buildings = this.state.buildings.filter(b => !paths.includes(b));
   }
 
   private computeAutoFlora(
@@ -1030,6 +1046,14 @@ export class WorldStateManager {
         ) {
           const def = getBuildingDefinition(b.type)!;
           const level = Math.max(1, Math.min(def.maxLevel, Math.floor(b.level || 1)));
+          const rotation = ((Math.floor(b.rotation || 0) % 4) + 4) % 4;
+          const { w, d } = getEffectiveFootprint(def, rotation);
+          const gridX = Math.floor(b.gridX), gridZ = Math.floor(b.gridZ);
+          const coveredPaths = b.type === 'park_gate' && Array.isArray(b.coveredPaths)
+            ? b.coveredPaths.filter(path => path?.type === 'dream_path' && typeof path.id === 'string' &&
+              Number.isInteger(path.gridX) && Number.isInteger(path.gridZ) &&
+              path.gridX >= gridX && path.gridX < gridX + w && path.gridZ >= gridZ && path.gridZ < gridZ + d)
+            : undefined;
           const storeys = def.stackable && Array.isArray(b.storeys)
             ? Array.from({ length: level }, (_, index) => {
               const type = b.storeys?.[index];
@@ -1039,12 +1063,13 @@ export class WorldStateManager {
           validBuildings.push({
             id: b.id,
             type: b.type,
-            gridX: Math.floor(b.gridX),
-            gridZ: Math.floor(b.gridZ),
-            rotation: ((Math.floor(b.rotation || 0) % 4) + 4) % 4,
+            gridX,
+            gridZ,
+            rotation,
             level,
             seed: typeof b.seed === 'number' ? b.seed : 12345,
-            storeys: storeys?.some(type => type !== b.type) ? storeys : undefined
+            storeys: storeys?.some(type => type !== b.type) ? storeys : undefined,
+            coveredPaths: coveredPaths?.length ? coveredPaths : undefined
           });
         }
       }

@@ -6,6 +6,7 @@ import { buildDreamPathMesh } from './builders/dreamPathBuilder';
 import { buildDreamGroveMesh } from './builders/natureBuilder';
 import {
   buildFerrisWheel,
+  buildLargeSlidePool,
   buildParkCarousel,
   buildParkGate,
   buildRollerCoaster,
@@ -16,7 +17,7 @@ import {
   buildSpiralSlide,
   buildWaveSlides
 } from './builders/parkBuilders';
-import { SLIDE_CHANNEL, SLIDE_POOL, SLIDE_TOWER, SLIDE_TUBE } from './slideNetwork';
+import { SLIDE_CHANNEL, SLIDE_LARGE_POOL, SLIDE_POOL, SLIDE_TOWER, SLIDE_TUBE } from './slideNetwork';
 import {
   buildDreamBridgeMesh,
   buildDreamDoorMesh,
@@ -327,6 +328,18 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     previewHeight: 0.36,
     buildMesh: buildSlidePool
   },
+  [SLIDE_LARGE_POOL]: {
+    id: SLIDE_LARGE_POOL,
+    label: 'Großes Auslaufbecken',
+    description: 'Tiefblaues Becken mit markiertem Einlauf. Mit R drehen und die Rutsche am Einlauf anschließen.',
+    iconSvg: ICON('M2 12c0-3 5-6 10-6s10 3 10 6-5 6-10 6S2 15 2 12zm3 1c2-3 3-3 5 0s3 3 5 0 3-3 5 0M6 4l3 4'),
+    category: 'park',
+    footprint: { w: 2, d: 2 },
+    placementRule: 'land',
+    maxLevel: 1,
+    previewHeight: 0.39,
+    buildMesh: buildLargeSlidePool
+  },
   park_spiral_slide: {
     id: 'park_spiral_slide',
     label: 'Spiralrutsche',
@@ -395,7 +408,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   park_gate: {
     id: 'park_gate',
     label: 'Parktor',
-    description: 'Ein Eingang aus lackierten Säulen. Im runden Oberlicht hängt ein fremder Himmel. Traumpfade können an beiden Seiten anschließen.',
+    description: 'Gepflasterter Eingang mit einem fremden Himmel im Oberlicht. Kann direkt auf Traumpfaden stehen und verbindet Wege vor und hinter dem Bogen.',
     iconSvg: ICON('M3 21h18M5 21V10m14 11V10M5 10c3-4 11-4 14 0M3 7l2-4 2 4H3zm14 0l2-4 2 4h-4z'),
     category: 'park',
     footprint: { w: 2, d: 1 },

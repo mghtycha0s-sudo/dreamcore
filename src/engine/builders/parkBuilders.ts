@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import { StaticGeometryBatcher, dreamFxUniforms, elsewhereMaterial, pastelMaterial, sharedLampMaterial } from './buildingBuilders';
+import { PAVING_HEIGHT, StaticGeometryBatcher, dreamFxUniforms, elsewhereMaterial, pastelMaterial, pavingMaterial, sharedLampMaterial } from './buildingBuilders';
 import { poolWaterMaterial } from './liminalBuilders';
 import type { AdjacencyContext } from '../AdjacencyResolver';
-import { SLIDE_SIDES, type SlidePort } from '../slideNetwork';
+import { SLIDE_LARGE_POOL, SLIDE_SIDES, slideInlet, type SlidePort } from '../slideNetwork';
 
 type Point = [number, number, number];
 
@@ -69,7 +69,7 @@ function basin(root: THREE.Group, batch: StaticGeometryBatcher, x: number, z: nu
   batch.add(lacquer(CREAM), new THREE.TorusGeometry(1, 0.035, 8, 56).scale(w, d, 1), {
     pos: [x, 0.148, z], rot: [-Math.PI / 2, 0, 0]
   });
-  const water = new THREE.Mesh(new THREE.CircleGeometry(1, 56).scale(w * 0.975, d * 0.975, 1), poolWaterMaterial());
+  const water = new THREE.Mesh(new THREE.CircleGeometry(1, 56).scale(w * 0.975, d * 0.975, 1), poolWaterMaterial(true));
   water.rotation.x = -Math.PI / 2;
   water.position.set(x, 0.134, z);
   water.userData.noAO = true;
@@ -119,7 +119,7 @@ function flowingWater(): THREE.ShaderMaterial {
   });
 }
 
-function slideChannel(root: THREE.Group, batch: StaticGeometryBatcher, path: THREE.CatmullRomCurve3, width: number, color: number,
+function slideChannel(root: THREE.Group, batch: StaticGeometryBatcher, path: THREE.Curve<THREE.Vector3>, width: number, color: number,
   flowing = true, supports = [0.26, 0.53, 0.79], closed = false
 ): void {
   const steps = Math.max(16, Math.min(72, Math.ceil(path.getLength() * 17)));
@@ -189,6 +189,10 @@ function portPoint(port: SlidePort, distance = 0.5, height = port.height): THREE
   return new THREE.Vector3(dx * distance, height, dz * distance);
 }
 
+function portHandle(port: SlidePort, distance: number, upstream: boolean): THREE.Vector3 {
+  return portPoint(port, 0.5 - distance, port.height + (upstream ? 1 : -1) * port.grade * distance);
+}
+
 function slidePart(ctx?: AdjacencyContext): THREE.Group {
   const root = new THREE.Group();
   root.rotation.y = (ctx?.rotation ?? 0) * Math.PI / 2;
@@ -203,15 +207,14 @@ export function buildSlideTrack(seed: number, _level: number, ctx?: AdjacencyCon
   const batch = new StaticGeometryBatcher();
   const route = ctx?.slideRoute;
   const height = route?.height ?? 0.38;
-  const entry = route?.entry ?? { side: ((route?.exit?.side ?? (2 + (ctx?.rotation ?? 0)) % 4) + 2) % 4, height: height + 0.08 };
-  const exit = route?.exit ?? { side: (entry.side + 2) % 4, height: Math.max(0.13, height - 0.08) };
-  const before = portPoint(entry, 0.25, height + (entry.height - height) * 0.4);
-  const after = portPoint(exit, 0.25, height + (exit.height - height) * 0.4);
-  const center = before.clone().lerp(after, 0.5);
-  center.y = height;
-  const path = new THREE.CatmullRomCurve3([
-    portPoint(entry, route?.entry ? 0.5 : 0.42), before, center, after, portPoint(exit, route?.exit ? 0.5 : 0.42)
-  ]);
+  const entry = route?.entry ?? { side: ((route?.exit?.side ?? (2 + (ctx?.rotation ?? 0)) % 4) + 2) % 4, height: height + 0.08, grade: 0.16 };
+  const exit = route?.exit ?? { side: (entry.side + 2) % 4, height: Math.max(0.13, height - 0.08), grade: 0.16 };
+  const p1 = portHandle(entry, 0.276, false), p2 = portHandle(exit, 0.276, true);
+  p1.y = Math.max(exit.height, p1.y);
+  p2.y = Math.min(entry.height, p2.y);
+  const path = new THREE.CubicBezierCurve3(
+    portPoint(entry, route?.entry ? 0.5 : 0.42), p1, p2, portPoint(exit, route?.exit ? 0.5 : 0.42)
+  );
   slideChannel(root, batch, path, 0.128, PALETTES[(route?.seed ?? seed) % PALETTES.length][0], route?.flowing ?? false, [0.5], closed);
   batch.flushInto(root);
   return group;
@@ -228,7 +231,7 @@ export function buildSlideTower(seed: number, _level: number, ctx?: AdjacencyCon
   const route = ctx?.slideRoute;
   const height = route?.height ?? 1.52;
   const [color, counter] = PALETTES[(route?.seed ?? seed) % PALETTES.length];
-  const exit = route?.exit ?? { side: (2 + (ctx?.rotation ?? 0)) % 4, height: height - 0.07 };
+  const exit = route?.exit ?? { side: (2 + (ctx?.rotation ?? 0)) % 4, height: height - 0.07, grade: 0.16 };
   const face = new THREE.Group();
   face.rotation.y = (2 - exit.side) * Math.PI / 2;
   root.add(face);
@@ -236,10 +239,10 @@ export function buildSlideTower(seed: number, _level: number, ctx?: AdjacencyCon
   launchDeck(deck, 0, -0.07, height, counter);
   cylinder(deck, pastelMaterial(NAVY), 0.27, 0.29, 0.085, [0, 0.042, -0.06]);
   deck.flushInto(face);
-  const path = new THREE.CatmullRomCurve3([
-    portPoint(exit, 0.10, height), portPoint(exit, 0.28, (height + exit.height) / 2),
+  const path = new THREE.CubicBezierCurve3(
+    portPoint(exit, 0.10, height), portPoint(exit, 0.24, height), portHandle(exit, 0.12, true),
     portPoint(exit, route?.exit ? 0.5 : 0.42)
-  ]);
+  );
   slideChannel(root, batch, path, 0.128, color, route?.flowing ?? false, []);
   batch.flushInto(root);
   return group;
@@ -253,11 +256,35 @@ export function buildSlidePool(seed: number, _level: number, ctx?: AdjacencyCont
   basin(root, batch, 0, 0, 0.425, 0.425);
   group.userData.bubbleEmitter = root.userData.bubbleEmitter;
   if (route?.entry) {
-    const path = new THREE.CatmullRomCurve3([
-      portPoint(route.entry), portPoint(route.entry, 0.27, (route.entry.height + 0.14) / 2),
+    const path = new THREE.CubicBezierCurve3(
+      portPoint(route.entry), portHandle(route.entry, 0.12, false), portPoint(route.entry, 0.20, 0.14),
       portPoint(route.entry, 0.10, 0.14)
-    ]);
+    );
     slideChannel(root, batch, path, 0.128, PALETTES[(route.seed ?? seed) % PALETTES.length][0], route.flowing, []);
+  }
+  batch.flushInto(root);
+  return group;
+}
+
+export function buildLargeSlidePool(seed: number, _level: number, ctx?: AdjacencyContext): THREE.Group {
+  const group = slidePart(ctx);
+  const root = group.children[0] as THREE.Group;
+  const batch = new StaticGeometryBatcher();
+  const route = ctx?.slideRoute;
+  const inlet = slideInlet({ type: SLIDE_LARGE_POOL, gridX: 0, gridZ: 0, rotation: ctx?.rotation ?? 0 });
+  const origin = new THREE.Vector3(inlet.x - 0.5, 0, inlet.z - 0.5);
+  const port = route?.entry ?? { side: inlet.side!, height: 0.27, grade: 0.25 };
+  basin(root, batch, 0, 0, 0.89, 0.89);
+  group.userData.bubbleEmitter = root.userData.bubbleEmitter;
+  const [color] = PALETTES[(route?.seed ?? seed) % PALETTES.length];
+  const end = portPoint(port, 0.08, 0.14).addScaledVector(origin, 0.72);
+  const path = new THREE.CubicBezierCurve3(
+    portPoint(port).add(origin), portHandle(port, 0.15, false).add(origin),
+    portPoint(port, 0.20, 0.14).addScaledVector(origin, 0.83), end
+  );
+  slideChannel(root, batch, path, 0.128, color, route?.flowing ?? false, []);
+  for (const [x, z] of [[-0.44, 0.29], [0.26, 0.46], [0.43, -0.22]]) {
+    batch.add(lacquer(CREAM), new THREE.SphereGeometry(0.067, 14, 8), { pos: [x, 0.131, z], scale: [1, 1.22, 1] });
   }
   batch.flushInto(root);
   return group;
@@ -502,6 +529,10 @@ export function buildParkGate(seed: number): THREE.Group {
   const batch = new StaticGeometryBatcher();
   const [vivid, dark, stripe] = PALETTES[seed % PALETTES.length];
   const trim = lacquer(CREAM);
+  box(batch, pavingMaterial(), [2, PAVING_HEIGHT, 1], [0, PAVING_HEIGHT / 2, 0]);
+  for (const x of [-0.97, 0.97]) {
+    box(batch, pavingMaterial(2), [0.045, 0.028, 1], [x, PAVING_HEIGHT + 0.014, 0]);
+  }
   for (const x of [-0.75, 0.75]) {
     cylinder(batch, pastelMaterial(NAVY), 0.225, 0.24, 0.147, [x, 0.074, 0]);
     cylinder(batch, lacquer(vivid), 0.164, 0.205, 0.79, [x, 0.52, 0]);

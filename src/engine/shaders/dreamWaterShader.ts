@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CLOUD_SHADOW_GLSL, cloudFx } from './cloudShadow';
 
 export interface DreamWaterUniforms {
+  uContactShade: { value: number };
   [uniform: string]: THREE.IUniform;
   uTime: { value: number };
   uMoistureMap: { value: THREE.DataTexture };
@@ -38,6 +39,7 @@ const WATER_VERT = /* glsl */ `
 const WATER_FRAG = /* glsl */ `
   uniform float uTime;
   uniform sampler2D uMoistureMap;
+  uniform float uContactShade;
   uniform float uTerrainSpan;
   uniform float uElevated; // 1 = stream on a raised terrace (not in the moisture map)
   uniform vec3 uSunDir;
@@ -131,7 +133,7 @@ const WATER_FRAG = /* glsl */ `
 
     float alpha = mix(0.82, 1.0, smoothstep(0.52, 0.83, waterDepth));
     waterCol *= mix(vec3(1.0), vec3(0.6, 0.6, 0.76), cloudShadowAt(vWorldPos));
-    gl_FragColor = vec4(waterCol * mix(0.8, 1.0, mData.a), alpha);
+    gl_FragColor = vec4(waterCol * mix(1.0, mix(0.8, 1.0, mData.a), uContactShade), alpha);
     #include <fog_fragment>
   }
 `;
@@ -141,6 +143,7 @@ export function createDreamWaterMaterial(
   terrainSpan: number
 ): { material: THREE.ShaderMaterial; uniforms: DreamWaterUniforms } {
   const uniforms: DreamWaterUniforms = {
+    uContactShade: { value: 1 },
     ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
     ...cloudFx,
     uTime: { value: 0 },

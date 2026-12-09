@@ -5,7 +5,7 @@ import {
   PlacementRule,
   getAllBuildingDefinitions
 } from '../engine/buildingRegistry';
-import type { GridMode, HoverInfo } from '../engine/SceneManager';
+import type { GraphicsOption, GridMode, HoverInfo } from '../engine/SceneManager';
 import type { ToolId } from '../state/worldState';
 import { MOOD_PRESETS, describeMood } from '../engine/dreamMoods';
 
@@ -34,6 +34,7 @@ const props = defineProps<{
   windStrength: number;
   gridMode: GridMode;
   bloomEnabled: boolean;
+  graphicsOptions: Record<GraphicsOption, boolean>;
   cloudsEnabled: boolean;
   moodCycle: boolean;
   canUndo: boolean;
@@ -58,11 +59,18 @@ const emit = defineEmits<{
   (e: 'update-wind', val: number): void;
   (e: 'update-grid-mode', mode: GridMode): void;
   (e: 'update-bloom', val: boolean): void;
+  (e: 'update-graphics', option: GraphicsOption, enabled: boolean): void;
   (e: 'update-clouds', val: boolean): void;
   (e: 'update-mood-cycle', val: boolean): void;
 }>();
 
 const gridModes = { auto: 'Auto', on: 'An', off: 'Aus' } as const;
+const graphicsControls: { id: GraphicsOption; label: string; hint: string }[] = [
+  { id: 'dayGlow', label: 'Tagesglühen', hint: 'Warmes, weiches Glühen auf hellen Flächen bei Tag' },
+  { id: 'antialias', label: 'Kantenglättung', hint: 'Glättet gezackte Bildkanten mit FXAA' },
+  { id: 'contactShadows', label: 'Kontaktschatten', hint: 'Weiche Schatten an Gebäudefüßen und in Ecken' },
+  { id: 'vignette', label: 'Vignette', hint: 'Dunkelt die Bildränder sanft ab' }
+];
 
 const ruleLabels: Record<PlacementRule, string> = {
   land: 'Land',
@@ -355,6 +363,13 @@ function selectOrToggle(id: ToolId) {
         </button>
       </div>
 
+      <div class="graphics-options" role="group" aria-label="Grafikeffekte">
+        <button v-for="effect in graphicsControls" :key="effect.id" type="button"
+          class="pill-toggle" :class="{ on: graphicsOptions[effect.id] }"
+          :aria-pressed="graphicsOptions[effect.id]" :title="effect.hint"
+          @click="emit('update-graphics', effect.id, !graphicsOptions[effect.id])">{{ effect.label }}</button>
+      </div>
+
       <div class="perf-meta-row">
         <span>FPS</span>
         <strong>{{ fps ?? '–' }}</strong>
@@ -383,7 +398,7 @@ function selectOrToggle(id: ToolId) {
         </div>
       </transition>
 
-      <div class="toolbar-glass">
+      <div class="toolbar-glass" :class="{ 'toolbar-park': activeCategory === 'park' }">
         <!-- Terrain tools: compact 2×2 grid -->
         <div class="terrain-tools">
           <button

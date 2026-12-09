@@ -46,14 +46,17 @@ function shaderMesh(geo: THREE.BufferGeometry, mat: THREE.Material): THREE.Mesh 
 // Poolcore-Becken (2×2): tiled pool with caustics, or eerily drained
 // ---------------------------------------------------------------------------
 
-let poolWaterMat: THREE.ShaderMaterial | undefined;
-export function poolWaterMaterial(): THREE.ShaderMaterial {
-  return poolWaterMat ??= new THREE.ShaderMaterial({
-    uniforms: { uTime: dreamFxUniforms.uTime, uGlow: dreamFxUniforms.uGlow },
+const poolWaterMaterials = new Map<boolean, THREE.ShaderMaterial>();
+export function poolWaterMaterial(park = false): THREE.ShaderMaterial {
+  const cached = poolWaterMaterials.get(park);
+  if (cached) return cached;
+  const material = new THREE.ShaderMaterial({
+    uniforms: { uTime: dreamFxUniforms.uTime, uGlow: dreamFxUniforms.uGlow, uParkPool: { value: park ? 1 : 0 } },
     vertexShader: SIMPLE_VERT,
     fragmentShader: /* glsl */ `
       uniform float uTime;
       uniform float uGlow;
+      uniform float uParkPool;
       varying vec2 vUv;
       ${NOISE_GLSL}
       float caustic(vec2 p, float t) {
@@ -74,11 +77,14 @@ export function poolWaterMaterial(): THREE.ShaderMaterial {
         col += vec3(0.75, 0.98, 1.0) * caustic(p * 0.7, uTime * 0.8) * 0.45;
         // Underwater lamps switch on at dusk and make the pool glow from within
         float lamps = exp(-pow(length((vUv - vec2(0.5, 0.18)) * vec2(1.6, 3.0)), 2.0) * 3.0);
-        col += vec3(0.4, 1.1, 1.3) * (0.35 + lamps * 1.4) * uGlow;
+        col *= mix(vec3(1.0), vec3(0.31, 0.53, 0.87), uParkPool);
+        col += vec3(0.4, 1.1, 1.3) * (0.35 + lamps * 1.4) * uGlow * mix(1.0, 0.22, uParkPool);
         gl_FragColor = vec4(col, 1.0);
       }
     `
   });
+  poolWaterMaterials.set(park, material);
+  return material;
 }
 
 let chromeMat: THREE.MeshStandardMaterial | undefined;

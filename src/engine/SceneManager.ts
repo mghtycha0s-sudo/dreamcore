@@ -5,6 +5,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { WebGLRenderer, WebGLRenderTarget } from 'three';
 
@@ -57,7 +58,7 @@ import {
   sharedWindowMaterial
 } from './builders/buildingBuilders';
 import { crossedTiles, type BrushPoint } from './gridBrush';
-import { isSlideModule, isSlideTrack } from './slideNetwork';
+import { isSlideModule, isSlideTrack, slideInlet } from './slideNetwork';
 import { BuildingBatches } from './BuildingBatches';
 import { InstancedPropManager } from './InstancedPropManager';
 import { AtmosphereParticles } from './AtmosphereParticles';
@@ -125,6 +126,13 @@ export interface HoverInfo {
 }
 
 export type GridMode = 'auto' | 'on' | 'off';
+export const DEFAULT_GRAPHICS_OPTIONS = {
+  dayGlow: false,
+  antialias: true,
+  contactShadows: true,
+  vignette: true
+};
+export type GraphicsOption = keyof typeof DEFAULT_GRAPHICS_OPTIONS;
 
 export interface FloatingTooltipData {
   visible: boolean;
@@ -176,10 +184,13 @@ export class SceneManager {
   private bloomPass: UnrealBloomPass;
   private gtaoPass: DreamGTAOPass;
   private gradePass: ShaderPass;
+  private readonly fxaaPass = new ShaderPass(FXAAShader);
   private gradeUniforms: DreamGradeUniforms;
 
   private bloomEnabled = true;
   private bloomStrength = 0.5;
+  private dayGlowStrength = 0;
+  private graphicsOptions = { ...DEFAULT_GRAPHICS_OPTIONS };
   private lastRenderStats: RenderStats = { fps: null, calls: 0, triangles: 0, bloomActive: false };
   private perfSampleStart: number | null = null;
   private perfFrameCount = 0;
@@ -308,7 +319,7 @@ export class SceneManager {
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
 
-    // 1. Renderer setup (anti-aliasing happens in the multisampled composer target)
+    // The composer applies antialiasing only when the FXAA pass is enabled.
     this.renderer = new THREE.WebGLRenderer({
       antialias: false,
       powerPreference: 'high-performance',
@@ -529,12 +540,11 @@ export class SceneManager {
     this.burstSizeAttr = burstSetup.sizeAttr;
     this.scene.add(this.burstPoints);
 
-    // 13. Post-processing: HDR, multisampled for clean miniature edges
+    // HDR scene effects followed by optional screen-space antialiasing.
     const composerTarget = new THREE.WebGLRenderTarget(width, height, {
       type: THREE.HalfFloatType,
       minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      samples: 4
+      magFilter: THREE.LinearFilter
     });
     this.composer = new EffectComposer(this.renderer, composerTarget);
     this.composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -572,6 +582,7 @@ export class SceneManager {
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(this.gradePass);
     this.composer.addPass(new OutputPass());
+    this.composer.addPass(this.fxaaPass);
 
     // 14. Initial world sync, then the diorama frame (its rim never changes)
     this.rebuildTerrain();
@@ -639,9 +650,39 @@ export class SceneManager {
     return { ...this.lastRenderStats };
   }
 
+  public setGraphicsOption(option: GraphicsOption, enabled: boolean): void {
+    this.graphicsOptions[option] = enabled;
+    switch (option) {
+      case 'dayGlow':
+        this.updateBloomActivation();
+        break;
+      case 'antialias':
+        this.fxaaPass.enabled = enabled;
+        break;
+      case 'contactShadows':
+        this.gtaoPass.enabled = enabled;
+        this.terrainUniforms.uContactShade.value = Number(enabled);
+        this.waterUniforms.uContactShade.value = Number(enabled);
+        break;
+      case 'vignette':
+        this.gradeUniforms.uVignette.value = enabled ? 0.35 : 0;
+        break;
+    }
+  }
+
   private updateBloomActivation(): void {
-    this.bloomPass.enabled = this.bloomEnabled;
-    this.bloomPass.strength = this.bloomStrength;
+    const day = this.graphicsOptions.dayGlow ? this.dayGlowStrength : 0;
+    const normal = this.bloomEnabled ? this.bloomStrength : 0;
+    this.bloomPass.enabled = this.bloomEnabled || day > 0.01;
+    this.bloomPass.strength = THREE.MathUtils.lerp(normal, 0.31, day);
+    this.bloomPass.threshold = THREE.MathUtils.lerp(1.05, 0.43, day);
+    this.bloomPass.radius = THREE.MathUtils.lerp(0.65, 0.85, day);
+    const highPass = this.bloomPass.highPassUniforms as { smoothWidth: THREE.IUniform<number> };
+    highPass.smoothWidth.value = THREE.MathUtils.lerp(0.01, 0.39, day);
+    this.bloomPass.bloomTintColors.forEach((tint, i, colors) => {
+      const warm = day * (i + 1) / colors.length;
+      tint.set(1, 1 - warm * 0.15, 1 - warm * 0.32);
+    });
   }
 
   public setGridMode(mode: GridMode): void {
@@ -1186,7 +1227,8 @@ export class SceneManager {
     if (!stroke.last && isSlideTrack(stroke.tool)) {
       const start = this.pickPlacedBuildingUnderCursor();
       if (start && isSlideModule(start.type)) {
-        const center = gridToWorldCenter(start.gridX, start.gridZ);
+        const inlet = slideInlet(start);
+        const center = gridToWorldCenter(inlet.x, inlet.z);
         stroke.slideOffset = { x: center.x - hit.x, z: center.z - hit.z };
       }
     }
@@ -1729,6 +1771,15 @@ export class SceneManager {
 
     const check = this.world.validatePlacement(def.id, gx, gz, this.previewRotation);
 
+    if (def.id === 'dream_path' && this.world.getBuildingAt(gx, gz)?.type === 'park_gate') {
+      this.ghostRoot.visible = false;
+      this.selectionBoxGroup.visible = false;
+      this.callbacks.onHoverChange?.({
+        visible: true, valid: true, label: 'Parktor', hint: 'Der gepflasterte Durchgang verbindet die Wege vor und hinter dem Tor'
+      });
+      return;
+    }
+
     if (check.replaceBuildingId) {
       const target = this.world.getBuildingAt(gx, gz)!;
       const ctx = this.lastResolver?.contexts.get(target.id);
@@ -2079,6 +2130,7 @@ export class SceneManager {
     this.ambient.setLook({ night: Math.min(1, look.night * 1.25), wind: windStrength });
 
     this.bloomStrength = look.bloomStrength;
+    this.dayGlowStrength = 1 - THREE.MathUtils.smoothstep(look.night, 0.05, 0.55);
     this.updateBloomActivation();
     this.updateNightPointLights(this.clock.elapsedTime);
   }
@@ -2303,6 +2355,7 @@ export class SceneManager {
     this.skyUniforms.uResolution.value.set(w, h);
     this.gradeUniforms.uAspect.value = aspect;
     this.gradeUniforms.uTexel.value.set(1 / (w * pr), 1 / (h * pr));
+    this.fxaaPass.uniforms.resolution.value.set(1 / Math.round(w * pr), 1 / Math.round(h * pr));
     fallFxUniforms.uViewportHeight.value = h * pr;
   };
 
@@ -2328,6 +2381,7 @@ export class SceneManager {
     this.atmosphere.dispose();
     this.ambient.dispose();
     this.controls.dispose();
+    this.fxaaPass.dispose();
     this.composer.dispose();
     this.renderer.dispose();
   }

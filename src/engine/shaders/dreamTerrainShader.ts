@@ -12,6 +12,7 @@ export interface DreamTerrainUniforms {
   uTime: { value: number };
   uVolcano: { value: THREE.Vector3 };
   uNightTint: { value: number };
+  uContactShade: { value: number };
 }
 
 const GLSL_HELPERS = /* glsl */ `
@@ -25,6 +26,7 @@ const GLSL_HELPERS = /* glsl */ `
   uniform float uTime;
   uniform vec3 uVolcano;
   uniform float uNightTint;
+  uniform float uContactShade;
 
   float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -63,7 +65,8 @@ export function createDreamTerrainMaterial(
     uHoverActive: { value: 0.0 },
     uTime: { value: 0.0 },
     uVolcano: { value: new THREE.Vector3(volcano.x, volcano.z, volcano.radius) },
-    uNightTint: { value: 0 }
+    uNightTint: { value: 0 },
+    uContactShade: { value: 1 }
   };
 
   const material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0 });
@@ -148,7 +151,7 @@ export function createDreamTerrainMaterial(
           surfaceCol = mix(surfaceCol, vec3(0.96, 0.90, 1.0), clamp(gridAlpha, 0.0, 0.42));
         }
 
-        diffuseColor.rgb *= surfaceCol * mix(vec3(0.6, 0.62, 0.66), vec3(1.0), mData.a);
+        diffuseColor.rgb *= surfaceCol * mix(vec3(1.0), mix(vec3(0.6, 0.62, 0.66), vec3(1.0), mData.a), uContactShade);
         // Drifting cloud shadows, tinted slightly violet like the reference dioramas
         diffuseColor.rgb *= mix(vec3(1.0), vec3(0.62, 0.6, 0.74), cloudShadowAt(vWorldPos));
         `)
