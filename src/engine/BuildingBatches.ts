@@ -13,7 +13,7 @@ export class BuildingBatches {
   readonly root = new THREE.Group();
   private groups = new Map<string, DrawGroup>();
 
-  sync(buildings: THREE.Group, boats: THREE.Group): void {
+  sync(buildings: THREE.Group): void {
     const next = new Map<string, Part[]>();
     const gather = (owner: THREE.Object3D, area: string) => {
       owner.traverse(node => {
@@ -31,7 +31,6 @@ export class BuildingBatches {
     for (const owner of buildings.children) {
       gather(owner, `${Math.floor(owner.position.x / 16)},${Math.floor(owner.position.z / 16)}`);
     }
-    for (const boat of boats.children) gather(boat, 'boats');
 
     for (const [key, group] of this.groups) {
       const sources = next.get(key);

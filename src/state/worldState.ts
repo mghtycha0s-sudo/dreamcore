@@ -4,15 +4,24 @@ import {
   isKnownBuildingType
 } from '../engine/buildingRegistry';
 import { hashCoords } from '../utils/prng';
+import { SLIDE_CHANNEL, SLIDE_TUBE, isSlideTrack, slidePlacementProblem } from '../engine/slideNetwork';
 
 export const GRID_SIZE = 40;
 export const HALF_GRID = GRID_SIZE / 2; // 20 -> playable world spans [-20, +20]
-export const STORAGE_KEY = 'nile_haven_save_v1';
+export const STORAGE_KEY = 'dreamcore_haven_state_v1';
 
-export type WaterCellType = 0 | 1 | 2; // 0 = dry, 1 = natural Nile, 2 = dug canal
+/** Buildable terraces: every level lifts a tile by TERRACE_STEP world units. */
+export const TERRACE_STEP = 0.5;
+export const MAX_TERRACE_LEVEL = 3;
+/** Ground height of a dry tile on the given terrace level (meadow plateau = 0.22). */
+export function terraceTopY(level: number): number {
+  return 0.22 + level * TERRACE_STEP;
+}
+
+export type WaterCellType = 0 | 1 | 2; // 0 = dry, 1 = natural dream stream/basin, 2 = dug channel
 export type ToolId = 'dig_canal' | 'demolish' | string;
 
-export const BRUSH_TOOLS = ['sandstone_path', 'dig_canal', 'oasis_farm', 'demolish'] as const;
+export const BRUSH_TOOLS = ['dream_path', SLIDE_CHANNEL, SLIDE_TUBE, 'dig_canal', 'dream_grove', 'demolish', 'raise_terrace', 'lower_terrace'] as const;
 export type BrushTool = typeof BRUSH_TOOLS[number];
 export function isBrushTool(tool: ToolId | null): tool is BrushTool {
   return BRUSH_TOOLS.some(id => id === tool);
@@ -26,9 +35,15 @@ export interface PlacedBuilding {
   rotation: number; // 0, 1, 2, 3 (multiples of 90 deg)
   level: number;
   seed: number;
+  /** Mixed modules list their floor types from bottom to top. */
+  storeys?: readonly string[];
 }
 
-export interface AutoPalmData {
+export function storeyType(building: PlacedBuilding, floor: number): string {
+  return building.storeys?.[floor] ?? building.type;
+}
+
+export interface AutoFloraData {
   id: string;
   gridX: number;
   gridZ: number;
@@ -36,18 +51,20 @@ export interface AutoPalmData {
   offsetZ: number;
   seed: number;
   scale: number;
-  kind: 'palm' | 'reed';
+  kind: 'pine' | 'reed';
 }
 
 export interface AtmosphereState {
-  timeOfDay: number; // 0..1 (0.25 = warm Golden Hour morning/afternoon)
-  windStrength: number; // 0..1
+  timeOfDay: number; // Mood 0..1: 0 = Pastell-Morgen, 0.5 = Dämmerung, 1 = Tiefe Nacht
+  windStrength: number; // 0..1 dream drift of fog & orbs
 }
 
 export interface WorldSnapshot {
   waterMask: WaterCellType[];
+  /** Terrace level per tile (0 = meadow, up to MAX_TERRACE_LEVEL). Water is always 0. */
+  levelMask: number[];
   buildings: PlacedBuilding[];
-  autoPalms: AutoPalmData[];
+  autoFlora: AutoFloraData[];
 }
 
 export interface WorldData extends WorldSnapshot {
@@ -58,44 +75,29 @@ export interface PlacementCheckResult {
   valid: boolean;
   reason?: string;
   upgradeBuildingId?: string;
+  replaceBuildingId?: string;
   suggestedRotation?: number;
 }
 
-export function getNileCenterWorldX(worldZ: number): number {
-  return -3.2 + 0.64 * worldZ + 1.35 * Math.sin(worldZ * 0.19 + 0.3)
-    + 0.7 * Math.cos(worldZ * 0.10);
+// Calm, deep dream stream winding from the volcano ridge to the front cliff.
+export function getRiverCenterWorldX(worldZ: number): number {
+  return 1.5 + 4.6 * Math.sin(worldZ * 0.12 + 0.2) + 1.3 * Math.sin(worldZ * 0.29 - 0.4);
 }
 
-function legacyNileCenter(worldZ: number): number {
-  return (
-    -5.2 +
-    Math.sin(worldZ * 0.105 + 0.3) * 3.6 +
-    Math.cos(worldZ * 0.052 - 0.6) * 1.65
-  );
+export function getRiverHalfWidth(worldZ: number): number {
+  return 1.35 + 0.3 * Math.sin(worldZ * 0.21 + 1.0);
 }
 
-// The v1 format already records the full natural river. Match its course for
-// off-map banks and boats; dug canals never affect this choice.
-export function getNileCourse(mask: WaterCellType[]): (z: number) => number {
-  let modernError = 0, legacyError = 0;
-  for (let gz = 0; gz < GRID_SIZE; gz++) {
-    let count = 0, sum = 0;
-    for (let gx = 0; gx < GRID_SIZE; gx++) {
-      if (mask[cellIndex(gx, gz)] === 1) {
-        sum += gx - HALF_GRID + 0.5;
-        count++;
-      }
-    }
-    if (!count) continue;
-    const z = gz - HALF_GRID + 0.5;
-    modernError += Math.abs(sum / count - getNileCenterWorldX(z));
-    legacyError += Math.abs(sum / count - legacyNileCenter(z));
-  }
-  return legacyError < modernError ? legacyNileCenter : getNileCenterWorldX;
-}
+// Still reflecting basin in the front-left valley, fed by a short side channel.
+const BASIN = { x: -10.5, z: 10.0, rx: 5.6, rz: 4.3 };
 
-export function getNileHalfWidth(worldZ: number): number {
-  return 2.65 + Math.sin(worldZ * 0.14 + 1.2) * 0.35;
+export function isNaturalWaterAt(worldX: number, worldZ: number): boolean {
+  if (Math.abs(worldX - getRiverCenterWorldX(worldZ)) <= getRiverHalfWidth(worldZ)) return true;
+  const bx = (worldX - BASIN.x) / BASIN.rx, bz = (worldZ - BASIN.z) / BASIN.rz;
+  const wobble = 0.08 * Math.sin(Math.atan2(bz, bx) * 3 + 0.7);
+  if (bx * bx + bz * bz <= 1 + wobble) return true;
+  const channelZ = 12.6 + 0.7 * Math.sin(worldX * 0.45);
+  return worldX > -6 && worldX < getRiverCenterWorldX(worldZ) && Math.abs(worldZ - channelZ) <= 0.62;
 }
 
 export function gridToWorldCenter(
@@ -132,7 +134,7 @@ type WorldChangeListener = (event: {
   addedBuildingIds?: string[];
   upgradedBuildingIds?: string[];
   cycledBuildingId?: string;
-  addedPalmIds?: string[];
+  addedFloraIds?: string[];
 }) => void;
 
 export class WorldStateManager {
@@ -169,33 +171,30 @@ export class WorldStateManager {
     }
   }
 
-  private createNaturalNileWaterMask(): WaterCellType[] {
+  private createNaturalWaterMask(): WaterCellType[] {
     const mask = new Array<WaterCellType>(GRID_SIZE * GRID_SIZE).fill(0);
     for (let gz = 0; gz < GRID_SIZE; gz++) {
       for (let gx = 0; gx < GRID_SIZE; gx++) {
         const { x, z } = gridToWorldCenter(gx, gz, 1, 1);
-        const cx = getNileCenterWorldX(z);
-        const hw = getNileHalfWidth(z);
-        if (Math.abs(x - cx) <= hw) {
-          mask[cellIndex(gx, gz)] = 1;
-        }
+        if (isNaturalWaterAt(x, z)) mask[cellIndex(gx, gz)] = 1;
       }
     }
     return mask;
   }
 
   public createEmptyWorld(): WorldData {
-    const waterMask = this.createNaturalNileWaterMask();
+    const waterMask = this.createNaturalWaterMask();
     const world: WorldData = {
       waterMask,
+      levelMask: new Array(GRID_SIZE * GRID_SIZE).fill(0),
       buildings: [],
-      autoPalms: [],
+      autoFlora: [],
       atmosphere: {
-        timeOfDay: 0.25,
-        windStrength: 0.45
+        timeOfDay: 0.5,
+        windStrength: 0.4
       }
     };
-    world.autoPalms = this.computeAutoPalms(world.waterMask, world.buildings);
+    world.autoFlora = this.computeAutoFlora(world.waterMask, world.buildings);
     return world;
   }
 
@@ -211,119 +210,165 @@ export class WorldStateManager {
   public createStarterDiorama(): WorldData {
     const world = this.createEmptyWorld();
 
-    // Place the starter settlement along the northern sandstone escarpment.
-    const canalZ = 9;
-    let riverEdgeX = 18;
-    for (let gx = 0; gx < GRID_SIZE; gx++) {
-      if (world.waterMask[cellIndex(gx, canalZ)] === 1) {
-        riverEdgeX = gx;
+    // Terraces first, so every placement below is checked on its own level.
+    const terrace = (x0: number, z0: number, x1: number, z1: number, level: number) => {
+      for (let z = z0; z <= z1; z++) {
+        for (let x = x0; x <= x1; x++) {
+          const i = cellIndex(x, z);
+          if (isInsideGrid(x, z) && !world.waterMask[i]) world.levelMask[i] = Math.max(world.levelMask[i], level);
+        }
       }
-    }
+    };
+    terrace(2, 1, 15, 10, 1); terrace(3, 1, 10, 7, 2); terrace(3, 1, 6, 4, 3);   // spire highlands
+    terrace(3, 14, 8, 24, 1);                                                  // west village terrace
+    terrace(31, 9, 38, 16, 1); terrace(34, 9, 38, 12, 2);                      // east pool terrace
+    terrace(30, 26, 37, 34, 1); terrace(33, 28, 36, 32, 2);                    // south-east hill
+    terrace(21, 0, 29, 6, 1); terrace(24, 0, 28, 4, 2);                        // north-east bluff
 
-    // Horizontal main canal + gentle bend south-east into an oasis basin
-    for (let dx = 1; dx <= 8; dx++) {
-      const cx = riverEdgeX + dx;
-      if (isInsideGrid(cx, canalZ)) {
-        world.waterMask[cellIndex(cx, canalZ)] = 2;
-      }
-    }
-    for (let dz = 1; dz <= 4; dz++) {
-      const cx = riverEdgeX + 8;
-      const cz = canalZ + dz;
-      if (isInsideGrid(cx, cz)) {
-        world.waterMask[cellIndex(cx, cz)] = 2;
-      }
-    }
-    // Small oasis pool at end of canal
-    if (isInsideGrid(riverEdgeX + 9, canalZ + 4)) {
-      world.waterMask[cellIndex(riverEdgeX + 9, canalZ + 4)] = 2;
-    }
+    // A stream springs on the highest terrace and falls level by level into the river.
+    for (let x = 5; x <= 16; x++) world.waterMask[cellIndex(x, 2)] = 2;
 
     // Starter placements (only placed if building type is currently registered and valid)
-    const tryStarterPlace = (
-      type: string,
-      gx: number,
-      gz: number,
-      rotation = 0,
-      level = 1,
-      seed = 1001
-    ) => {
+    const tryStarterPlace = (type: string, gx: number, gz: number, rotation = 0, level = 1, seed = 1001) => {
       if (!isKnownBuildingType(type)) return;
-      const check = this.validatePlacementInternal(
-        world.waterMask,
-        world.buildings,
-        type,
-        gx,
-        gz,
-        rotation
-      );
+      const check = this.validatePlacementInternal(world.waterMask, world.buildings, type, gx, gz, rotation, false, world.levelMask);
       if (check.valid && !check.upgradeBuildingId) {
-        const finalRot = check.suggestedRotation ?? rotation;
         world.buildings.push({
           id: `starter_${type}_${gx}_${gz}`,
           type,
           gridX: gx,
           gridZ: gz,
-          rotation: finalRot,
+          rotation: check.suggestedRotation ?? rotation,
           level,
           seed
         });
       }
     };
-
-    // Nile dock on the east bank north of canal
-    let dockPlaced = false;
-    for (let gz = canalZ - 6; gz <= canalZ - 2 && !dockPlaced; gz++) {
-      for (let gx = 0; gx < GRID_SIZE; gx++) {
-        const check = this.validatePlacementInternal(
-          world.waterMask,
-          world.buildings,
-          'nile_dock',
-          gx,
-          gz,
-          0
-        );
-        if (check.valid && check.suggestedRotation === 0) {
-          tryStarterPlace('nile_dock', gx, gz, 0, 1, 4101);
-          dockPlaced = true;
-          break;
+    const pathRun = (x0: number, z0: number, x1: number, z1: number) => {
+      for (let z = Math.min(z0, z1); z <= Math.max(z0, z1); z++) {
+        for (let x = Math.min(x0, x1); x <= Math.max(x0, x1); x++) {
+          tryStarterPlace('dream_path', x, z, 0, 1, 5100 + x * 41 + z);
         }
       }
+    };
+
+    // Spire quarter in the back-left: a fused 2×2 mega spire framed by slender singles.
+    for (const [x, z] of [[8, 5], [9, 5], [8, 6], [9, 6]]) tryStarterPlace('pink_spire', x, z, 0, 1, 7300 + x + z);
+    tryStarterPlace('pink_spire', 5, 3, 0, 2, 7411);
+    tryStarterPlace('pink_spire', 12, 3, 0, 1, 7422);
+    tryStarterPlace('pink_spire', 4, 8, 0, 1, 7433);
+    tryStarterPlace('pink_spire', 13, 8, 0, 2, 7444);
+    tryStarterPlace('pink_spire', 26, 3, 0, 2, 7455);
+    tryStarterPlace('pink_spire', 35, 11, 0, 1, 7466);
+
+    // Monolith portals: one in the spire quarter, one against the eastern crags.
+    tryStarterPlace('monolith_arch', 30, 7, 0, 1, 8101);
+    tryStarterPlace('monolith_arch', 6, 12, 0, 1, 8102);
+
+    // Pastel village: house modules fuse into stepped ensembles. Levels are storeys,
+    // and one storey equals one terrace step, so the west block climbs the terrace.
+    const houses: [number, number, number][] = [
+      // West hillside block (x ≤ 8 stands on terrace level 1)
+      [7, 15, 2], [8, 15, 2], [9, 15, 3], [10, 15, 2], [11, 15, 1],
+      [7, 16, 1], [9, 16, 2], [10, 16, 1],
+      // East villa stepping down towards the pool terrace
+      [31, 19, 2], [32, 19, 3], [31, 20, 1], [32, 20, 2],
+      // Row with a ground-floor arcade
+      [21, 13, 1], [22, 13, 2], [23, 13, 1], [24, 13, 2], [25, 13, 1], [26, 13, 1],
+      // Courtyard house around an empty court with a fountain (11, 22)
+      [10, 21, 2], [11, 21, 2], [12, 21, 2], [10, 22, 1], [12, 22, 2], [10, 23, 1], [11, 23, 1], [12, 23, 1],
+      // Town villa with a roof garden
+      [19, 9, 2], [20, 9, 2], [19, 10, 2], [20, 10, 2],
+      // Loose modules
+      [12, 19, 2], [7, 19, 1], [9, 20, 1], [5, 17, 2], [14, 16, 1],
+      [29, 22, 1], [34, 22, 2], [33, 17, 1], [28, 18, 1], [24, 9, 2]
+    ];
+    for (const [x, z, floors] of houses) tryStarterPlace('pastel_house', x, z, 0, floors, 6400 + x * 7 + z * 13);
+    // A lone four-storey tower whose top floor hovers above a glowing seam
+    tryStarterPlace('pastel_house', 18, 21, 0, 4, 9302);
+
+    // Lilac paths and bridges across the stream.
+    pathRun(11, 9, 11, 14);
+    pathRun(6, 18, 18, 18);
+    pathRun(14, 11, 15, 12);
+    pathRun(22, 18, 30, 18);
+    pathRun(30, 8, 30, 17);
+    pathRun(19, 8, 29, 8);
+    pathRun(12, 8, 16, 8);
+    // Paths climbing the terraces (stairs appear where levels differ by one)
+    pathRun(10, 4, 10, 8);
+    pathRun(11, 8, 11, 8);
+    pathRun(25, 3, 25, 7);
+    pathRun(31, 15, 33, 15);
+    for (const x of [19, 20, 21]) tryStarterPlace('dream_bridge', x, 18, 1, 1, 5900 + x);
+    for (const x of [17, 18]) tryStarterPlace('dream_bridge', x, 8, 1, 1, 5950 + x);
+
+    // Doors into elsewhere, standing alone in the meadow.
+    tryStarterPlace('dream_door', 16, 21, 0, 1, 9201);
+    tryStarterPlace('dream_door', 35, 26, 3, 1, 9202);
+    tryStarterPlace('dream_door', 3, 5, 1, 1, 9203);
+
+    // Floating orbs over land and water.
+    for (const [x, z, seed] of [[10, 29, 9101], [14, 31, 9102], [24, 23, 9103], [28, 7, 9104],
+      [11, 11, 9105], [36, 16, 9106], [6, 23, 9107], [18, 4, 9108], [16, 14, 9109]]) {
+      tryStarterPlace('floating_orb', x, z, 0, 1, seed);
     }
 
-    // Canal bridge across the dug canal
-    tryStarterPlace('canal_bridge', riverEdgeX + 4, canalZ, 0, 1, 4202);
+    // Cypress groves as dark accents along the rim and the basin.
+    for (const [x, z] of [[2, 2], [3, 2], [2, 3], [1, 12], [2, 13], [1, 14], [3, 22], [2, 24], [36, 3], [37, 4],
+      [37, 5], [37, 29], [36, 30], [37, 31], [30, 35], [31, 36], [15, 36], [16, 37], [3, 26], [17, 27],
+      [16, 24], [38, 14], [27, 13], [26, 28], [7, 36]]) {
+      tryStarterPlace('dream_grove', x, z, 0, 1, 9500 + x * 37 + z);
+    }
 
-    // Cozy mud houses around the canal
-    tryStarterPlace('mud_house', riverEdgeX + 3, canalZ - 2, 0, 1, 4301);
-    tryStarterPlace('mud_house', riverEdgeX + 5, canalZ - 2, 1, 1, 4302);
-    tryStarterPlace('mud_house', riverEdgeX + 3, canalZ + 2, 2, 1, 4303);
-    tryStarterPlace('mud_house', riverEdgeX + 6, canalZ + 2, 3, 1, 4304);
+    // Liminal corners: a pool court, vending machines by the paths, stairs to nowhere,
+    // a sunken pearl, blossom trees, floating rocks, a water column and piers.
+    tryStarterPlace('dream_pool', 33, 13, 0, 1, 9701);
+    tryStarterPlace('vending_machine', 17, 17, 0, 1, 9711);
+    tryStarterPlace('vending_machine', 25, 17, 0, 1, 9712);
+    tryStarterPlace('stair_tower', 21, 3, 0, 2, 9721);
+    tryStarterPlace('stair_tower', 33, 30, 0, 1, 9722);
+    tryStarterPlace('pearl_sphere', 21, 29, 0, 1, 9731);
+    for (const [x, z, seed] of [[15, 15, 9741], [6, 16, 9742], [8, 21, 9743], [27, 20, 9744], [35, 19, 9745], [20, 24, 9746]]) {
+      tryStarterPlace('blossom_tree', x, z, 0, 1, seed);
+    }
+    for (const [x, z, seed] of [[13, 30, 9751], [34, 33, 9752], [6, 6, 9753], [21, 35, 9754]]) {
+      tryStarterPlace('floating_rock', x, z, 0, 1, seed);
+    }
+    tryStarterPlace('water_column', 8, 28, 0, 1, 9761);
+    tryStarterPlace('water_column', 27, 26, 0, 1, 9762);
+    tryStarterPlace('wooden_pier', 13, 27, 1, 1, 9771);
+    tryStarterPlace('wooden_pier', 14, 28, 1, 1, 9772);
 
-    // Marketplace, Obelisk, Sphinx, Temple & Oasis Farms in the starter oasis
-    tryStarterPlace('marketplace', riverEdgeX + 5, canalZ - 4, 0, 1, 4401);
-    tryStarterPlace('obelisk', riverEdgeX + 7, canalZ - 2, 0, 1, 4501);
-    tryStarterPlace('sphinx', riverEdgeX + 8, canalZ - 3, 2, 1, 4555);
-    tryStarterPlace('column_temple', riverEdgeX + 10, canalZ - 2, 0, 1, 4588);
-    tryStarterPlace('oasis_farm', riverEdgeX + 6, canalZ + 1, 0, 1, 4611);
-    tryStarterPlace('oasis_farm', riverEdgeX + 7, canalZ + 1, 1, 1, 4612);
-    tryStarterPlace('oasis_farm', riverEdgeX + 7, canalZ + 2, 0, 1, 4613);
-    tryStarterPlace('palm_grove', riverEdgeX + 10, canalZ + 3, 0, 1, 4601);
+    // Liminal corners: a pool court, vending machines by the paths, stairs to nowhere,
+    // a sunken pearl, blossom trees, floating rocks, a water column and piers.
+    tryStarterPlace('dream_pool', 33, 13, 0, 1, 9701);
+    tryStarterPlace('vending_machine', 17, 17, 0, 1, 9711);
+    tryStarterPlace('vending_machine', 25, 17, 0, 1, 9712);
+    tryStarterPlace('stair_tower', 21, 3, 0, 2, 9721);
+    tryStarterPlace('stair_tower', 33, 30, 0, 1, 9722);
+    tryStarterPlace('pearl_sphere', 21, 29, 0, 1, 9731);
+    for (const [x, z, seed] of [[15, 15, 9741], [6, 16, 9742], [8, 21, 9743], [27, 20, 9744], [35, 19, 9745], [20, 24, 9746]]) {
+      tryStarterPlace('blossom_tree', x, z, 0, 1, seed);
+    }
+    for (const [x, z, seed] of [[13, 30, 9751], [34, 33, 9752], [6, 6, 9753], [21, 35, 9754]]) {
+      tryStarterPlace('floating_rock', x, z, 0, 1, seed);
+    }
+    tryStarterPlace('water_column', 8, 28, 0, 1, 9761);
+    tryStarterPlace('water_column', 27, 26, 0, 1, 9762);
+    tryStarterPlace('wooden_pier', 13, 27, 1, 1, 9771);
+    tryStarterPlace('wooden_pier', 14, 28, 1, 1, 9772);
 
-    tryStarterPlace('pyramid', riverEdgeX + 9, canalZ - 8, 0, 3, 4801);
-    tryStarterPlace('sandstone_path', riverEdgeX + 4, canalZ - 2, 0, 1, 4811);
-    tryStarterPlace('sandstone_path', riverEdgeX + 4, canalZ - 1, 0, 1, 4812);
-    tryStarterPlace('sandstone_path', riverEdgeX + 4, canalZ + 1, 0, 1, 4813);
-
-    world.autoPalms = this.computeAutoPalms(world.waterMask, world.buildings);
+    world.autoFlora = this.computeAutoFlora(world.waterMask, world.buildings);
     return world;
   }
 
   private pushHistory(): void {
     const snap: WorldSnapshot = {
       waterMask: [...this.state.waterMask],
+      levelMask: [...this.state.levelMask],
       buildings: this.state.buildings.map((b) => ({ ...b })),
-      autoPalms: this.state.autoPalms.map((p) => ({ ...p }))
+      autoFlora: this.state.autoFlora.map((p) => ({ ...p }))
     };
     this.undoStack.push(JSON.stringify(snap));
     if (this.undoStack.length > this.maxHistory) {
@@ -338,15 +383,17 @@ export class WorldStateManager {
 
     const currentSnap: WorldSnapshot = {
       waterMask: [...this.state.waterMask],
+      levelMask: [...this.state.levelMask],
       buildings: this.state.buildings.map((b) => ({ ...b })),
-      autoPalms: this.state.autoPalms.map((p) => ({ ...p }))
+      autoFlora: this.state.autoFlora.map((p) => ({ ...p }))
     };
     this.redoStack.push(JSON.stringify(currentSnap));
 
     const parsed = JSON.parse(prev) as WorldSnapshot;
     this.state.waterMask = parsed.waterMask;
+    this.state.levelMask = parsed.levelMask ?? new Array(GRID_SIZE * GRID_SIZE).fill(0);
     this.state.buildings = parsed.buildings.filter((b) => isKnownBuildingType(b.type));
-    this.state.autoPalms = parsed.autoPalms;
+    this.state.autoFlora = parsed.autoFlora;
     this.saveToStorage();
     this.emit({
       terrainChanged: true,
@@ -362,15 +409,17 @@ export class WorldStateManager {
 
     const currentSnap: WorldSnapshot = {
       waterMask: [...this.state.waterMask],
+      levelMask: [...this.state.levelMask],
       buildings: this.state.buildings.map((b) => ({ ...b })),
-      autoPalms: this.state.autoPalms.map((p) => ({ ...p }))
+      autoFlora: this.state.autoFlora.map((p) => ({ ...p }))
     };
     this.undoStack.push(JSON.stringify(currentSnap));
 
     const parsed = JSON.parse(next) as WorldSnapshot;
     this.state.waterMask = parsed.waterMask;
+    this.state.levelMask = parsed.levelMask ?? new Array(GRID_SIZE * GRID_SIZE).fill(0);
     this.state.buildings = parsed.buildings.filter((b) => isKnownBuildingType(b.type));
-    this.state.autoPalms = parsed.autoPalms;
+    this.state.autoFlora = parsed.autoFlora;
     this.saveToStorage();
     this.emit({
       terrainChanged: true,
@@ -385,8 +434,9 @@ export class WorldStateManager {
     const currentAtmo = { ...this.state.atmosphere };
     const fresh = this.createStarterDiorama();
     this.state.waterMask = fresh.waterMask;
+    this.state.levelMask = fresh.levelMask;
     this.state.buildings = fresh.buildings;
-    this.state.autoPalms = fresh.autoPalms;
+    this.state.autoFlora = fresh.autoFlora;
     this.state.atmosphere = currentAtmo;
     this.saveToStorage();
     this.emit({
@@ -396,14 +446,15 @@ export class WorldStateManager {
     });
   }
 
-  public setAtmosphere(partial: Partial<AtmosphereState>): void {
+  /** persist = false for continuous animation (the mood cycle); save once when it stops. */
+  public setAtmosphere(partial: Partial<AtmosphereState>, persist = true): void {
     if (partial.timeOfDay !== undefined) {
       this.state.atmosphere.timeOfDay = Math.max(0, Math.min(1, partial.timeOfDay));
     }
     if (partial.windStrength !== undefined) {
       this.state.atmosphere.windStrength = Math.max(0, Math.min(1, partial.windStrength));
     }
-    this.saveToStorage();
+    if (persist) this.saveToStorage();
     this.emit({
       terrainChanged: false,
       buildingsChanged: false,
@@ -504,7 +555,7 @@ export class WorldStateManager {
     target.rotation = finalRot;
 
     const def = getBuildingDefinition(target.type);
-    this.state.autoPalms = this.computeAutoPalms(this.state.waterMask, this.state.buildings);
+    this.state.autoFlora = this.computeAutoFlora(this.state.waterMask, this.state.buildings);
     this.saveToStorage();
     this.emit({
       terrainChanged: Boolean(def?.providesMoisture),
@@ -523,7 +574,8 @@ export class WorldStateManager {
     gridX: number,
     gridZ: number,
     rotation: number,
-    skipUpgradeCheck = false
+    skipUpgradeCheck = false,
+    levelMask: number[] = this.state.levelMask
   ): PlacementCheckResult {
     const def = getBuildingDefinition(type);
     if (!def) {
@@ -534,7 +586,7 @@ export class WorldStateManager {
 
     const fp = getEffectiveFootprint(def, rotation);
 
-    // Check if footprint overlaps an upgradable building of the exact same type
+    // Compatible modules share a footprint, while other upgrades require the same type.
     if (!skipUpgradeCheck) {
       for (let dz = 0; dz < fp.d; dz++) {
         for (let dx = 0; dx < fp.w; dx++) {
@@ -542,7 +594,12 @@ export class WorldStateManager {
           const tz = gridZ + dz;
           if (isInsideGrid(tx, tz)) {
             const existing = occ.get(cellIndex(tx, tz));
-            if (existing && existing.type === type && existing.level < def.maxLevel) {
+            if (existing && existing.type !== type && isSlideTrack(existing.type) && isSlideTrack(type)) {
+              return { valid: true, replaceBuildingId: existing.id };
+            }
+            const base = existing && getBuildingDefinition(existing.type);
+            if (existing && base && (existing.type === type || (def.stackable && base.stackable)) &&
+              existing.level < Math.min(base.maxLevel, def.maxLevel)) {
               return {
                 valid: true,
                 upgradeBuildingId: existing.id
@@ -564,8 +621,14 @@ export class WorldStateManager {
         if (occ.has(cellIndex(tx, tz))) {
           return { valid: false, reason: 'Bereits bebaut' };
         }
+        if (levelMask[cellIndex(tx, tz)] !== levelMask[cellIndex(gridX, gridZ)]) {
+          return { valid: false, reason: 'Muss ganz auf einer Terrassen-Ebene stehen' };
+        }
       }
     }
+
+    const slideProblem = slidePlacementProblem(type, gridX, gridZ, occ, { cellIndex, isInsideGrid });
+    if (slideProblem) return { valid: false, reason: slideProblem };
 
     if (def.placementRule === 'land') {
       for (let dz = 0; dz < fp.d; dz++) {
@@ -606,6 +669,11 @@ export class WorldStateManager {
       return { valid: true, suggestedRotation };
     }
 
+    if (def.placementRule === 'any') {
+      // Floating structures hover equally above meadows and still water.
+      return { valid: true };
+    }
+
     if (def.placementRule === 'shore') {
       // All footprint tiles must be dry land
       for (let dz = 0; dz < fp.d; dz++) {
@@ -617,7 +685,7 @@ export class WorldStateManager {
       }
 
       // At least one orthogonal neighbor of the footprint must be water
-      // Direction indices match buildNileDockMesh pier (-X at r=0):
+      // Direction indices match a pier pointing to -X at r=0:
       // 0: -X, 1: -Z, 2: +X, 3: +Z
       let touchesWater = false;
       const waterDirVotes = [0, 0, 0, 0];
@@ -668,6 +736,27 @@ export class WorldStateManager {
     return true;
   }
 
+  public getLevelAt(gridX: number, gridZ: number): number {
+    return isInsideGrid(gridX, gridZ) ? this.state.levelMask[cellIndex(gridX, gridZ)] : 0;
+  }
+
+  /** Terraces can only be shaped on free, dry tiles. */
+  public canShapeTerrace(gridX: number, gridZ: number, dir: 1 | -1): boolean {
+    if (!isInsideGrid(gridX, gridZ)) return false;
+    const idx = cellIndex(gridX, gridZ);
+    if (this.state.waterMask[idx] > 0 || this.getBuildingAt(gridX, gridZ)) return false;
+    const next = this.state.levelMask[idx] + dir;
+    return next >= 0 && next <= MAX_TERRACE_LEVEL;
+  }
+
+  public shapeTerrace(gridX: number, gridZ: number, dir: 1 | -1, recordHistory = true): boolean {
+    if (!this.canShapeTerrace(gridX, gridZ, dir)) return false;
+    if (recordHistory) this.pushHistory();
+    this.state.levelMask[cellIndex(gridX, gridZ)] += dir;
+    this.finishTileEdit(true);
+    return true;
+  }
+
   public canDemolish(gridX: number, gridZ: number): boolean {
     if (!isInsideGrid(gridX, gridZ)) return false;
     if (this.getBuildingAt(gridX, gridZ)) return true;
@@ -689,6 +778,8 @@ export class WorldStateManager {
         const record = recordHistory && painted.length === 0;
         const result = tool === 'dig_canal' ? this.digCanal(gx, gz, record)
           : tool === 'demolish' ? this.demolishAt(gx, gz, record)
+          : tool === 'raise_terrace' ? this.shapeTerrace(gx, gz, 1, record)
+          : tool === 'lower_terrace' ? this.shapeTerrace(gx, gz, -1, record)
           : this.placeOrUpgradeBuilding(tool, gx, gz, rotation, record);
         if (result) painted.push(cell);
       }
@@ -705,11 +796,11 @@ export class WorldStateManager {
       this.pendingPaint.added.push(...addedBuildingIds);
       return;
     }
-    const previous = new Set(this.state.autoPalms.map(p => p.id));
-    this.state.autoPalms = this.computeAutoPalms(this.state.waterMask, this.state.buildings);
-    const addedPalmIds = this.state.autoPalms.filter(p => !previous.has(p.id)).map(p => p.id);
+    const previous = new Set(this.state.autoFlora.map(p => p.id));
+    this.state.autoFlora = this.computeAutoFlora(this.state.waterMask, this.state.buildings);
+    const addedFloraIds = this.state.autoFlora.filter(p => !previous.has(p.id)).map(p => p.id);
     this.saveToStorage();
-    this.emit({ terrainChanged, buildingsChanged: true, atmosphereChanged: false, addedBuildingIds, addedPalmIds });
+    this.emit({ terrainChanged, buildingsChanged: true, atmosphereChanged: false, addedBuildingIds, addedFloraIds });
   }
 
   public digCanal(gridX: number, gridZ: number, recordHistory = true): boolean {
@@ -726,6 +817,17 @@ export class WorldStateManager {
     const existing = this.getBuildingAt(gridX, gridZ);
     if (existing) {
       if (recordHistory) this.pushHistory();
+      const stored = this.state.buildings.find(b => b.id === existing.id);
+      if (stored && stored.level > 1 && getBuildingDefinition(stored.type)?.stackable) {
+        // Stacked modules lose their top storey first.
+        stored.level -= 1;
+        if (stored.storeys) {
+          const remaining = stored.storeys.slice(0, stored.level);
+          stored.storeys = remaining.some(type => type !== stored.type) ? remaining : undefined;
+        }
+        this.finishTileEdit(false);
+        return 'building';
+      }
       this.state.buildings = this.state.buildings.filter((b) => b.id !== existing.id);
       this.finishTileEdit(true);
       return 'building';
@@ -773,17 +875,29 @@ export class WorldStateManager {
 
     if (recordHistory) this.pushHistory();
 
-    if (check.upgradeBuildingId) {
-      const target = this.state.buildings.find((b) => b.id === check.upgradeBuildingId);
+    const changedId = check.replaceBuildingId ?? check.upgradeBuildingId;
+    if (changedId) {
+      const target = this.state.buildings.find((b) => b.id === changedId);
       if (!target) return null;
-      target.level = Math.min(def.maxLevel, target.level + 1);
-      this.saveToStorage();
-      this.emit({
-        terrainChanged: Boolean(def.providesMoisture),
-        buildingsChanged: true,
-        atmosphereChanged: false,
-        upgradedBuildingIds: [target.id]
-      });
+      if (check.replaceBuildingId) {
+        target.type = type;
+      } else {
+        if (def.stackable && (target.storeys || type !== target.type)) {
+          target.storeys = [...Array.from({ length: target.level }, (_, i) => storeyType(target, i)), type];
+        }
+        target.level = Math.min(def.maxLevel, target.level + 1);
+      }
+      if (this.pendingPaint) {
+        this.finishTileEdit(Boolean(def.providesMoisture));
+      } else {
+        this.saveToStorage();
+        this.emit({
+          terrainChanged: Boolean(def.providesMoisture),
+          buildingsChanged: true,
+          atmosphereChanged: false,
+          upgradedBuildingIds: [target.id]
+        });
+      }
       return { action: 'upgraded', building: { ...target } };
     }
 
@@ -804,12 +918,12 @@ export class WorldStateManager {
     return { action: 'placed', building: { ...newBuilding } };
   }
 
-  private computeAutoPalms(
+  private computeAutoFlora(
     waterMask: WaterCellType[],
     buildings: PlacedBuilding[]
-  ): AutoPalmData[] {
+  ): AutoFloraData[] {
     const occ = this.buildOccupancySet(buildings);
-    const result: AutoPalmData[] = [];
+    const result: AutoFloraData[] = [];
 
     for (let gz = 1; gz < GRID_SIZE - 1; gz++) {
       for (let gx = 1; gx < GRID_SIZE - 1; gx++) {
@@ -835,7 +949,7 @@ export class WorldStateManager {
         const h = hashCoords(gx, gz, 7717);
         const chance = (h & 0xffff) / 0xffff;
 
-        // Lush shoreline reed belt right on the immediate water edge
+        // Soft shoreline grass belt right on the immediate water edge
         if (minDistSq === 1 && chance < 0.58) {
           const ox = (((h >>> 8) & 0xff) / 255 - 0.5) * 0.42;
           const oz = (((h >>> 16) & 0xff) / 255 - 0.5) * 0.42;
@@ -850,18 +964,18 @@ export class WorldStateManager {
             kind: 'reed'
           });
         } else if (minDistSq <= 5 && chance > 0.72 && chance < 0.92) {
-          // Sparse natural shore date palms
+          // Sparse dark shore pines
           const ox = (((h >>> 8) & 0xff) / 255 - 0.5) * 0.38;
           const oz = (((h >>> 16) & 0xff) / 255 - 0.5) * 0.38;
           result.push({
-            id: `palm_${gx}_${gz}`,
+            id: `pine_${gx}_${gz}`,
             gridX: gx,
             gridZ: gz,
             offsetX: ox,
             offsetZ: oz,
             seed: h ^ 0x55aa,
             scale: 0.68 + ((h & 0xff) / 255) * 0.36,
-            kind: 'palm'
+            kind: 'pine'
           });
         }
       }
@@ -874,8 +988,9 @@ export class WorldStateManager {
     try {
       const payload: WorldData = {
         waterMask: this.state.waterMask,
+        levelMask: this.state.levelMask,
         buildings: this.state.buildings,
-        autoPalms: this.state.autoPalms,
+        autoFlora: this.state.autoFlora,
         atmosphere: this.state.atmosphere
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
@@ -914,14 +1029,22 @@ export class WorldStateManager {
           typeof b.gridZ === 'number'
         ) {
           const def = getBuildingDefinition(b.type)!;
+          const level = Math.max(1, Math.min(def.maxLevel, Math.floor(b.level || 1)));
+          const storeys = def.stackable && Array.isArray(b.storeys)
+            ? Array.from({ length: level }, (_, index) => {
+              const type = b.storeys?.[index];
+              return index > 0 && typeof type === 'string' && getBuildingDefinition(type)?.stackable ? type : b.type;
+            })
+            : undefined;
           validBuildings.push({
             id: b.id,
             type: b.type,
             gridX: Math.floor(b.gridX),
             gridZ: Math.floor(b.gridZ),
             rotation: ((Math.floor(b.rotation || 0) % 4) + 4) % 4,
-            level: Math.max(1, Math.min(def.maxLevel, Math.floor(b.level || 1))),
-            seed: typeof b.seed === 'number' ? b.seed : 12345
+            level,
+            seed: typeof b.seed === 'number' ? b.seed : 12345,
+            storeys: storeys?.some(type => type !== b.type) ? storeys : undefined
           });
         }
       }
@@ -930,18 +1053,23 @@ export class WorldStateManager {
         timeOfDay:
           typeof parsed.atmosphere?.timeOfDay === 'number'
             ? Math.max(0, Math.min(1, parsed.atmosphere.timeOfDay))
-            : 0.25,
+            : 0.5,
         windStrength:
           typeof parsed.atmosphere?.windStrength === 'number'
             ? Math.max(0, Math.min(1, parsed.atmosphere.windStrength))
-            : 0.45
+            : 0.4
       };
 
-      const autoPalms = this.computeAutoPalms(waterMask, validBuildings);
+      const levelMask = Array.isArray(parsed.levelMask) && parsed.levelMask.length === GRID_SIZE * GRID_SIZE
+        ? parsed.levelMask.map((v) => Math.max(0, Math.min(MAX_TERRACE_LEVEL, Math.floor(Number(v) || 0))))
+        : new Array(GRID_SIZE * GRID_SIZE).fill(0);
+
+      const autoFlora = this.computeAutoFlora(waterMask, validBuildings);
       return {
         waterMask,
+        levelMask,
         buildings: validBuildings,
-        autoPalms,
+        autoFlora,
         atmosphere
       };
     } catch {

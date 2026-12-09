@@ -15,12 +15,12 @@ let unsubscribeWorld: (() => void) | null = null;
 let toastTimer: number | null = null;
 
 const activeTool = ref<ToolId | null>(null);
-const timeOfDay = ref(0.25);
-const windStrength = ref(0.45);
+const timeOfDay = ref(0.5);
+const windStrength = ref(0.4);
 const gridMode = ref<GridMode>('auto');
-const retroEnabled = ref(false);
-const pixelSize = ref(2);
-const nightBloomEnabled = ref(true);
+const bloomEnabled = ref(true);
+const cloudsEnabled = ref(false);
+const moodCycle = ref(false);
 const canUndo = ref(false);
 const canRedo = ref(false);
 const isMuted = ref(false);
@@ -60,7 +60,7 @@ function syncHistoryFlags() {
 function handleSelectTool(tool: ToolId | null) {
   activeTool.value = tool;
   sceneManager?.setActiveTool(tool);
-  audioManager?.playRotate();
+  audioManager?.playAction('rotate');
 }
 
 function handleRotate() {
@@ -73,23 +73,23 @@ function handleCamRotate(dir: 1 | -1) {
 
 function handleUndo() {
   if (worldState?.undo()) {
-    audioManager?.playRotate();
+    audioManager?.playAction('rotate');
     syncHistoryFlags();
   }
 }
 
 function handleRedo() {
   if (worldState?.redo()) {
-    audioManager?.playRotate();
+    audioManager?.playAction('rotate');
     syncHistoryFlags();
   }
 }
 
 function handleReset() {
   worldState?.resetToStarter();
-  audioManager?.playCanal();
+  audioManager?.playAction('canal');
   syncHistoryFlags();
-  showToast('Start-Oase am Nil wiederhergestellt');
+  showToast('Traum-Diorama wiederhergestellt');
 }
 
 function handleScreenshot() {
@@ -97,9 +97,9 @@ function handleScreenshot() {
   const dataUrl = sceneManager.captureScreenshot();
   const a = document.createElement('a');
   a.href = dataUrl;
-  a.download = `nile-haven-${Date.now()}.png`;
+  a.download = `dreamcore-haven-${Date.now()}.png`;
   a.click();
-  audioManager?.playUpgrade();
+  audioManager?.playAction('upgrade');
   showToast('Screenshot gespeichert');
 }
 
@@ -123,21 +123,54 @@ function handleGridMode(mode: GridMode) {
   sceneManager?.setGridMode(mode);
 }
 
-function handleUpdateRetro(val: boolean) {
-  retroEnabled.value = val;
-  sceneManager?.setRetroEnabled(val);
-  audioManager?.playRotate();
+function handleUpdateClouds(val: boolean) {
+  cloudsEnabled.value = val;
+  sceneManager?.setCloudsEnabled(val);
+  audioManager?.playAction('rotate');
 }
 
-function handleUpdatePixelSize(val: number) {
-  pixelSize.value = val;
-  sceneManager?.setPixelSize(val);
+// "Traumzeit läuft": the mood drifts morning → night and back by itself.
+const MOOD_SWEEP_SECONDS = 360;
+let cycleFrame: number | null = null;
+let cycleDir = 1;
+let cycleLast = 0;
+let cyclePushed = 0;
+
+function cycleStep(now: number) {
+  const dt = Math.min(0.1, (now - cycleLast) / 1000);
+  cycleLast = now;
+  let t = timeOfDay.value + cycleDir * dt / MOOD_SWEEP_SECONDS;
+  if (t >= 1) { t = 1; cycleDir = -1; }
+  if (t <= 0) { t = 0; cycleDir = 1; }
+  timeOfDay.value = t;
+  if (now - cyclePushed > 66) {
+    cyclePushed = now;
+    worldState?.setAtmosphere({ timeOfDay: t }, false);
+  }
+  cycleFrame = requestAnimationFrame(cycleStep);
 }
 
-function handleUpdateNightBloom(val: boolean) {
-  nightBloomEnabled.value = val;
-  sceneManager?.setNightBloomEnabled(val);
-  audioManager?.playRotate();
+function handleUpdateMoodCycle(val: boolean) {
+  moodCycle.value = val;
+  audioManager?.playAction('rotate');
+  if (val && cycleFrame === null) {
+    cycleLast = performance.now();
+    cycleFrame = requestAnimationFrame(cycleStep);
+  } else if (!val && cycleFrame !== null) {
+    cancelAnimationFrame(cycleFrame);
+    cycleFrame = null;
+    worldState?.setAtmosphere({ timeOfDay: timeOfDay.value });
+  }
+}
+
+function handleUpdateBloom(val: boolean) {
+  bloomEnabled.value = val;
+  sceneManager?.setBloomEnabled(val);
+  audioManager?.playAction('rotate');
+}
+
+function startAudio() {
+  audioManager?.start();
 }
 
 onMounted(() => {
@@ -148,6 +181,7 @@ onMounted(() => {
   const atmo = worldState.getData().atmosphere;
   timeOfDay.value = atmo.timeOfDay;
   windStrength.value = atmo.windStrength;
+  audioManager.setMood(atmo.timeOfDay);
   syncHistoryFlags();
 
   sceneManager = new SceneManager(canvasContainer.value, worldState, {
@@ -164,38 +198,30 @@ onMounted(() => {
       drawCalls.value = stats.calls;
       fps.value = stats.fps;
     },
-    onActionSound(kind) {
-      if (!audioManager) return;
-      switch (kind) {
-        case 'build':
-          audioManager.playBuild();
-          break;
-        case 'upgrade':
-          audioManager.playUpgrade();
-          break;
-        case 'canal':
-          audioManager.playCanal();
-          break;
-        case 'demolish':
-          audioManager.playDemolish();
-          break;
-        case 'rotate':
-          audioManager.playRotate();
-          break;
-        case 'invalid':
-          audioManager.playInvalid();
-          break;
-      }
+    onActionSound(kind, details) {
+      audioManager?.playAction(kind, details);
+    },
+    onVendingProximity(level, pan) {
+      audioManager?.setVendingProximity(level, pan);
     }
   });
 
-  unsubscribeWorld = worldState.subscribe(() => {
+  unsubscribeWorld = worldState.subscribe((event) => {
+    if (event.atmosphereChanged && worldState) {
+      timeOfDay.value = worldState.getData().atmosphere.timeOfDay;
+      audioManager?.setMood(timeOfDay.value);
+    }
     syncHistoryFlags();
   });
+  window.addEventListener('pointerup', startAudio);
+  window.addEventListener('keydown', startAudio);
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('pointerup', startAudio);
+  window.removeEventListener('keydown', startAudio);
   if (toastTimer !== null) clearTimeout(toastTimer);
+  if (cycleFrame !== null) cancelAnimationFrame(cycleFrame);
   unsubscribeWorld?.();
   sceneManager?.dispose();
   audioManager?.dispose();
@@ -220,9 +246,9 @@ onBeforeUnmount(() => {
       :time-of-day="timeOfDay"
       :wind-strength="windStrength"
       :grid-mode="gridMode"
-      :retro-enabled="retroEnabled"
-      :pixel-size="pixelSize"
-      :night-bloom-enabled="nightBloomEnabled"
+      :bloom-enabled="bloomEnabled"
+      :clouds-enabled="cloudsEnabled"
+      :mood-cycle="moodCycle"
       :can-undo="canUndo"
       :can-redo="canRedo"
       :is-muted="isMuted"
@@ -241,9 +267,9 @@ onBeforeUnmount(() => {
       @update-time="handleUpdateTime"
       @update-wind="handleUpdateWind"
       @update-grid-mode="handleGridMode"
-      @update-retro="handleUpdateRetro"
-      @update-pixel-size="handleUpdatePixelSize"
-      @update-night-bloom="handleUpdateNightBloom"
+      @update-bloom="handleUpdateBloom"
+      @update-clouds="handleUpdateClouds"
+      @update-mood-cycle="handleUpdateMoodCycle"
     />
   </div>
 </template>

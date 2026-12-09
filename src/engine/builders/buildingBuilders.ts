@@ -2,177 +2,289 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { N, E, S, W, type AdjacencyContext } from '../AdjacencyResolver';
 import { createRng } from '../../utils/prng';
-import {
-  applyWorldProportionalUVs,
-  getPixelTexture
-} from '../textures/pixelTextureFactory';
+import { applyWorldProportionalUVs, getDreamTexture } from '../textures/pixelTextureFactory';
+import { withCloudShadow } from '../shaders/cloudShadow';
 
-// Consistent world-space texel density (~0.95 repeats per world unit = ~30 crisp pixel texels per tile)
-const STONE_UV_SCALE = 0.95;
-const WOOD_UV_SCALE = 1.35;
-const CLOTH_UV_SCALE = 1.5;
+const STUCCO_UV_SCALE = 1.1;
+// Land structures stand on the meadow plateau (DRY_LAND_HEIGHT); hovering water
+// structures reach down to the water plane from there.
+export const LAND_TO_WATER = -0.22;
 
-// Lazily initialized shared pixel-textured materials (created once, shared across all buildings)
-let matsInitialized = false;
-let matSandstone!: THREE.MeshStandardMaterial;
-let matSandstoneDark!: THREE.MeshStandardMaterial;
-let matTuraLimestone!: THREE.MeshStandardMaterial;
-let matLimestoneCap!: THREE.MeshStandardMaterial;
-let matMudbrick!: THREE.MeshStandardMaterial;
-let matMudbrickWarm!: THREE.MeshStandardMaterial;
-let matWoodPlanks!: THREE.MeshStandardMaterial;
-let matWoodDark!: THREE.MeshStandardMaterial;
-let matStripedCloth!: THREE.MeshStandardMaterial;
-let matTerracottaCloth!: THREE.MeshStandardMaterial;
-let matOchreCloth!: THREE.MeshStandardMaterial;
-let matTealCloth!: THREE.MeshStandardMaterial;
-let matBrazierFire!: THREE.MeshStandardMaterial;
+// ---------------------------------------------------------------------------
+// Shared dream materials & animated FX uniforms
+// ---------------------------------------------------------------------------
 
+/** Updated once per frame by the SceneManager; shared by all dream shaders. */
+export const dreamFxUniforms = {
+  uTime: { value: 0 },
+  uGlow: { value: 0.8 }, // 0 = pale morning, 1 = deep night
+  uMood: { value: 0.5 }
+};
+
+export const PASTEL = {
+  mint: 0xa9dcc0,
+  mustard: 0xeccb6a,
+  peach: 0xf5ad84,
+  pink: 0xf3a7bb,
+  lilac: 0xc9b6e4,
+  coral: 0xf1907e,
+  cream: 0xf6ead6,
+  rose: 0xe98fae,
+  salmon: 0xf7b49d,
+  apricot: 0xf8a467
+} as const;
+
+const pastelCache = new Map<number, THREE.MeshStandardMaterial>();
+
+/** Matte pastel plaster with a fine stucco grain; one material per tint. */
+export function pastelMaterial(color: number): THREE.MeshStandardMaterial {
+  let mat = pastelCache.get(color);
+  if (!mat) {
+    mat = withCloudShadow(new THREE.MeshStandardMaterial({
+      map: getDreamTexture('pastelStucco'),
+      color,
+      roughness: 0.86,
+      metalness: 0.0
+    }));
+    pastelCache.set(color, mat);
+  }
+  return mat;
+}
+
+/** Window glass: dark by morning, warm and blooming at dusk and night. */
 export const sharedWindowMaterial = new THREE.MeshStandardMaterial({
-  color: 0x352316,
-  emissive: 0xffa84c,
+  color: 0x3a3350,
+  emissive: 0xffb27a,
   emissiveIntensity: 0.0,
-  roughness: 0.65,
-  flatShading: true
+  roughness: 0.35
 });
 
-export function getSharedBuildingMaterials() {
-  if (!matsInitialized) {
-    const texSandstone = getPixelTexture('sandstoneBlock');
-    const texLimestone = getPixelTexture('turaLimestone');
-    const texMudbrick = getPixelTexture('mudbrickPlaster');
-    const texWood = getPixelTexture('woodPlanks');
-    const texFabric = getPixelTexture('stripedFabric');
+/*
+ * Living windows: every window pane carries its own id in its UVs (written by
+ * the StaticGeometryBatcher). Lights come on one by one as dusk deepens, now
+ * and then a room switches on or off, and a few rooms flicker blue from a TV.
+ */
+sharedWindowMaterial.onBeforeCompile = (shader) => {
+  shader.uniforms.uTime = dreamFxUniforms.uTime;
+  shader.uniforms.uGlow = dreamFxUniforms.uGlow;
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>
+varying vec2 vWinId;`)
+    .replace('#include <uv_vertex>', `#include <uv_vertex>
+vWinId = uv;`);
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>
+      varying vec2 vWinId;
+      uniform float uTime;
+      uniform float uGlow;
+      float winHash(float n) { return fract(sin(n) * 43758.5453); }`)
+    .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      {
+        float h = fract(sin(dot(vWinId, vec2(12.9898, 78.233))) * 43758.5453);
+        float h2 = fract(h * 17.31 + 0.13);
+        // Each room has its own bedtime: lights appear gradually with the glow
+        float threshold = 0.18 + h * 0.55;
+        float on = smoothstep(threshold, threshold + 0.06, uGlow);
+        // Every half minute or so a room may change its mind
+        float slot = floor(uTime / (18.0 + h2 * 30.0) + h * 13.0);
+        on *= step(0.2, winHash(slot * 91.7 + h * 311.0));
+        vec3 warm = totalEmissiveRadiance * mix(vec3(1.0, 0.86, 0.72), vec3(1.0, 0.82, 1.0), step(0.7, h2));
+        // A few rooms: the blue flicker of a television
+        float tv = step(0.86, h2);
+        float cut = 0.45 + 0.55 * winHash(floor(uTime * 3.0 + h * 50.0));
+        float flick = cut * (0.8 + 0.2 * sin(uTime * 23.0 + h * 40.0));
+        vec3 tvCol = vec3(0.45, 0.66, 1.0) * dot(totalEmissiveRadiance, vec3(0.33)) * 1.2 * flick;
+        totalEmissiveRadiance = mix(warm, tvCol, tv) * on;
+      }`);
+};
+sharedWindowMaterial.customProgramCacheKey = () => 'dreamcore-living-windows-v1';
 
-    matSandstone = new THREE.MeshStandardMaterial({
-      map: texSandstone,
-      color: 0xf4e8d4,
-      roughness: 0.88,
-      metalness: 0.02,
-      flatShading: true
-    });
+/** Small lantern heads, bollards and lamp posts. */
+export const sharedLampMaterial = new THREE.MeshStandardMaterial({
+  color: 0xfff1e0,
+  emissive: 0xffc08a,
+  emissiveIntensity: 2.0,
+  roughness: 0.4
+});
 
-    matSandstoneDark = new THREE.MeshStandardMaterial({
-      map: texSandstone,
-      color: 0xd1b894,
-      roughness: 0.9,
-      metalness: 0.02,
-      flatShading: true
-    });
+let mossRockMat: THREE.MeshStandardMaterial | undefined;
+export function mossRockMaterial(): THREE.MeshStandardMaterial {
+  return mossRockMat ??= withCloudShadow(new THREE.MeshStandardMaterial({
+    map: getDreamTexture('mossRock'), color: 0x8a8796, roughness: 0.95, flatShading: true
+  }));
+}
 
-    matTuraLimestone = new THREE.MeshStandardMaterial({
-      map: texLimestone,
-      color: 0xfaf3e4,
-      roughness: 0.78,
-      metalness: 0.02,
-      flatShading: true
-    });
+let pavingMats: THREE.MeshStandardMaterial[] = [];
+const pavingTints = [0xd8d0e4, 0xcbc2da, 0xd2cade, 0xc4bcd6];
+export const PAVING_HEIGHT = 0.035;
 
-    // Subtle weathered stone capstone material (no bright yellow gold or bloom!)
-    matLimestoneCap = new THREE.MeshStandardMaterial({
-      map: texLimestone,
-      color: 0xe6d6b8,
-      roughness: 0.74,
-      metalness: 0.04,
-      flatShading: true
-    });
+export function pavingMaterial(variant = 0): THREE.MeshStandardMaterial {
+  return pavingMats[variant] ??= withCloudShadow(new THREE.MeshStandardMaterial({
+    map: getDreamTexture('dreamPaving'), color: pavingTints[variant], roughness: 0.82
+  }));
+}
 
-    matMudbrick = new THREE.MeshStandardMaterial({
-      map: texMudbrick,
-      color: 0xf5ead8,
-      roughness: 0.92,
-      metalness: 0.01,
-      flatShading: true
-    });
-
-    matMudbrickWarm = new THREE.MeshStandardMaterial({
-      map: texMudbrick,
-      color: 0xe6d2b5,
-      roughness: 0.92,
-      metalness: 0.01,
-      flatShading: true
-    });
-
-    matWoodPlanks = new THREE.MeshStandardMaterial({
-      map: texWood,
-      color: 0xf2e4d0,
-      roughness: 0.88,
-      metalness: 0.02,
-      flatShading: true
-    });
-
-    matWoodDark = new THREE.MeshStandardMaterial({
-      map: texWood,
-      color: 0xb89672,
-      roughness: 0.9,
-      metalness: 0.02,
-      flatShading: true
-    });
-
-    matStripedCloth = new THREE.MeshStandardMaterial({
-      map: texFabric,
+const orbMats = new Map<number, THREE.MeshStandardMaterial>();
+/** Self-lit orb glass; emissive far above the bloom threshold. */
+export function orbMaterial(color: number): THREE.MeshStandardMaterial {
+  let mat = orbMats.get(color);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.84,
-      side: THREE.DoubleSide,
-      flatShading: true
+      emissive: color,
+      emissiveIntensity: 3.2,
+      roughness: 0.25
     });
-
-    matTerracottaCloth = new THREE.MeshStandardMaterial({
-      map: texFabric,
-      color: 0xe28f79,
-      roughness: 0.84,
-      side: THREE.DoubleSide,
-      flatShading: true
-    });
-
-    matOchreCloth = new THREE.MeshStandardMaterial({
-      map: texFabric,
-      color: 0xf0ca86,
-      roughness: 0.84,
-      side: THREE.DoubleSide,
-      flatShading: true
-    });
-
-    matTealCloth = new THREE.MeshStandardMaterial({
-      map: texFabric,
-      color: 0x8bc2ba,
-      roughness: 0.84,
-      side: THREE.DoubleSide,
-      flatShading: true
-    });
-
-    matBrazierFire = new THREE.MeshStandardMaterial({
-      map: texLimestone,
-      color: 0xff8533,
-      emissive: 0xff6e1a,
-      emissiveIntensity: 1.5,
-      roughness: 0.4,
-      flatShading: true
-    });
-
-    matsInitialized = true;
+    mat.userData.baseEmissive = 3.2;
+    orbMats.set(color, mat);
   }
+  return mat;
+}
+export function allOrbMaterials(): THREE.MeshStandardMaterial[] {
+  return [...orbMats.values()];
+}
 
-  return {
-    matSandstone,
-    matSandstoneDark,
-    matTuraLimestone,
-    matLimestoneCap,
-    matMudbrick,
-    matMudbrickWarm,
-    matWoodPlanks,
-    matWoodDark,
-    matStripedCloth,
-    matTerracottaCloth,
-    matOchreCloth,
-    matTealCloth,
-    matBrazierFire
-  };
+// Warm light filling the monolith arches.
+const PORTAL_VERT = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vLocal;
+  void main() {
+    vUv = uv;
+    vLocal = position;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+const PORTAL_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uGlow;
+  uniform vec3 uCore;
+  uniform vec3 uEdge;
+  varying vec3 vLocal;
+  float h(float n) { return fract(sin(n) * 43758.5453); }
+  void main() {
+    // vLocal: x in [-0.5, 0.5], y in [0, 1.8]
+    float centre = 1.0 - smoothstep(0.0, 0.62, length(vec2(vLocal.x * 1.25, (vLocal.y - 0.55) * 0.62)));
+    float streaks = 0.0;
+    for (int i = 0; i < 5; i++) {
+      float fi = float(i);
+      float x = (h(fi * 7.1) - 0.5) * 0.8;
+      float w = 0.025 + h(fi * 3.3) * 0.05;
+      float drift = sin(uTime * (0.25 + h(fi) * 0.3) + fi * 2.0) * 0.06;
+      streaks += (1.0 - smoothstep(0.0, w, abs(vLocal.x - x - drift))) * (0.35 + 0.65 * h(fi * 5.7));
+    }
+    float rise = 0.75 + 0.25 * sin(vLocal.y * 6.0 - uTime * 0.9);
+    float shimmer = centre * (0.85 + 0.15 * sin(uTime * 1.3)) + streaks * 0.18 * rise;
+    vec3 col = mix(uEdge, uCore, clamp(centre * 1.3, 0.0, 1.0)) * (0.65 + 1.6 * shimmer);
+    col *= mix(0.75, 1.35, uGlow);
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+let portalMat: THREE.ShaderMaterial | undefined;
+function portalMaterial(): THREE.ShaderMaterial {
+  return portalMat ??= new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: dreamFxUniforms.uTime,
+      uGlow: dreamFxUniforms.uGlow,
+      uCore: { value: new THREE.Color(2.6, 1.35, 0.55) },
+      uEdge: { value: new THREE.Color(1.1, 0.32, 0.36) }
+    },
+    vertexShader: PORTAL_VERT,
+    fragmentShader: PORTAL_FRAG,
+    side: THREE.DoubleSide
+  });
+}
+
+// Soft additive light spilling out of a portal onto the ground.
+let spillMat: THREE.ShaderMaterial | undefined;
+export function spillMaterial(): THREE.ShaderMaterial {
+  return spillMat ??= new THREE.ShaderMaterial({
+    uniforms: { uGlow: dreamFxUniforms.uGlow, uColor: { value: new THREE.Color(1.0, 0.5, 0.25) } },
+    vertexShader: PORTAL_VERT,
+    fragmentShader: /* glsl */ `
+      uniform float uGlow;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      void main() {
+        float d = length((vUv - 0.5) * vec2(1.0, 1.6));
+        float a = pow(1.0 - smoothstep(0.0, 0.5, d), 2.0) * mix(0.25, 0.6, uGlow);
+        gl_FragColor = vec4(uColor * a, 1.0);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
 }
 
 /**
- * Helper that collects static primitives per material, applies local transform first,
- * generates exact world-proportional UVs, and merges into one low-draw-call Mesh per material.
+ * „Tür ins Nichts“: the door frame shows a different sky than the world around it.
+ * Sampled in screen space so it feels like looking through, not at, a picture.
+ */
+const ELSEWHERE_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uMood;
+  uniform float uKind;
+  varying vec2 vUv;
+  float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+  float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+  }
+  void main() {
+    vec2 sp = gl_FragCoord.xy / 420.0;
+    // The world outside is the opposite mood: night doors in daylight, day doors at night.
+    float other = 1.0 - uMood;
+    vec3 dayTop = vec3(0.36, 0.62, 1.0), dayBot = vec3(1.0, 0.86, 0.80);
+    vec3 nightTop = vec3(0.02, 0.02, 0.10), nightBot = vec3(0.16, 0.07, 0.30);
+    float k = clamp(other * 1.4 - 0.2, 0.0, 1.0);
+    vec3 col = mix(mix(dayBot, nightBot, k), mix(dayTop, nightTop, k), vUv.y);
+    if (uKind < 0.5) {
+      // Drifting pastel clouds
+      float c = noise(sp * 3.0 + vec2(uTime * 0.03, 0.0)) * 0.6 + noise(sp * 7.0 - vec2(uTime * 0.05, 0.0)) * 0.4;
+      col = mix(col, vec3(1.0, 0.95, 0.98) * mix(1.0, 0.35, k), smoothstep(0.55, 0.8, c) * 0.85);
+    } else if (uKind < 1.5) {
+      // Huge low planet
+      vec2 pc = vUv - vec2(0.55, 0.28);
+      float pl = length(pc * vec2(1.0, 0.7));
+      float body = 1.0 - smoothstep(0.30, 0.31, pl);
+      vec3 planet = mix(vec3(1.0, 0.55, 0.55), vec3(1.0, 0.85, 0.6), smoothstep(-0.2, 0.3, pc.y + sin(pc.x * 30.0) * 0.01));
+      col = mix(col, planet, body);
+      col += vec3(1.0, 0.6, 0.7) * (1.0 - smoothstep(0.3, 0.55, pl)) * 0.3;
+    } else {
+      // Setting sun on a mirror horizon
+      vec2 sc = vUv - vec2(0.5, 0.36);
+      float sun = 1.0 - smoothstep(0.17, 0.18, length(sc));
+      float bands = step(0.5, fract(vUv.y * 22.0)) * step(vUv.y, 0.36);
+      col = mix(col, vec3(1.6, 0.8, 0.45), sun * (1.0 - bands));
+      col = mix(col, vec3(0.30, 0.18, 0.45), step(vUv.y, 0.22));
+    }
+    vec2 sg = floor(sp * 60.0);
+    float star = step(0.985, hash(sg)) * (0.6 + 0.4 * sin(uTime * 2.0 + hash(sg) * 40.0));
+    col += vec3(star) * k * 1.4;
+    gl_FragColor = vec4(col * 1.15, 1.0);
+  }
+`;
+const elsewhereMats: THREE.ShaderMaterial[] = [];
+export function elsewhereMaterial(kind: number): THREE.ShaderMaterial {
+  return elsewhereMats[kind] ??= new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: dreamFxUniforms.uTime,
+      uMood: dreamFxUniforms.uMood,
+      uKind: { value: kind }
+    },
+    vertexShader: PORTAL_VERT,
+    fragmentShader: ELSEWHERE_FRAG,
+    side: THREE.DoubleSide
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Geometry batching
+// ---------------------------------------------------------------------------
+
+/**
+ * Collects static primitives per material, applies local transforms, generates
+ * world-proportional UVs and merges into one low-draw-call mesh per material.
  */
 export class StaticGeometryBatcher {
   private repeated: THREE.Mesh[] = [];
@@ -196,7 +308,7 @@ export class StaticGeometryBatcher {
     const pos = opts.pos ?? [0, 0, 0];
     const rot = opts.rot ?? [0, 0, 0];
     const scale = opts.scale ?? [1, 1, 1];
-    const uvScale = opts.uvScale ?? STONE_UV_SCALE;
+    const uvScale = opts.uvScale ?? STUCCO_UV_SCALE;
 
     this.tmpPos.set(pos[0], pos[1], pos[2]);
     this.tmpEuler.set(rot[0], rot[1], rot[2]);
@@ -207,19 +319,22 @@ export class StaticGeometryBatcher {
     const baked = applyWorldProportionalUVs(geometry.clone().applyMatrix4(this.tmpMat), uvScale);
     geometry.dispose();
 
-    // Strip any extra attributes (like tangent) so mergeGeometries always has identical [position, normal, uv]
     for (const key of Object.keys(baked.attributes)) {
-      if (key !== 'position' && key !== 'normal' && key !== 'uv') {
-        baked.deleteAttribute(key);
+      if (key !== 'position' && key !== 'normal' && key !== 'uv') baked.deleteAttribute(key);
+    }
+    // Window panes: one constant id per pane so the living-window shader can
+    // switch each room on its own (windows have no texture map)
+    if (material === sharedWindowMaterial) {
+      const uv = baked.getAttribute('uv') as THREE.BufferAttribute | undefined;
+      if (uv) {
+        const a = Math.random() * 97.0, b = Math.random() * 89.0;
+        for (let i = 0; i < uv.count; i++) uv.setXY(i, a, b);
       }
     }
 
     const list = this.buckets.get(material);
-    if (list) {
-      list.push(baked);
-    } else {
-      this.buckets.set(material, [baked]);
-    }
+    if (list) list.push(baked);
+    else this.buckets.set(material, [baked]);
   }
 
   // Keep a pickable local mesh for previews and moving buildings. The scene
@@ -228,7 +343,7 @@ export class StaticGeometryBatcher {
     pos: [number, number, number]; rot?: [number, number, number]; uvScale?: number;
   }): void {
     const primitive = geometry as THREE.BufferGeometry & { parameters: object };
-    const density = opts.uvScale ?? STONE_UV_SCALE;
+    const density = opts.uvScale ?? STUCCO_UV_SCALE;
     const mesh = new THREE.Mesh(applyWorldProportionalUVs(geometry, density), material);
     mesh.userData.instanceKind = JSON.stringify([geometry.type, primitive.parameters, density]);
     mesh.position.set(...opts.pos);
@@ -243,9 +358,7 @@ export class StaticGeometryBatcher {
     for (const [mat, geos] of this.buckets.entries()) {
       if (geos.length === 0) continue;
       const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
-      if (geos.length > 1) {
-        for (const g of geos) g.dispose();
-      }
+      if (geos.length > 1) for (const g of geos) g.dispose();
       if (merged) {
         const mesh = new THREE.Mesh(merged, mat);
         mesh.userData.batchStatic = true;
@@ -258,1086 +371,398 @@ export class StaticGeometryBatcher {
   }
 }
 
-export const PAVING_HEIGHT = 0.035;
-const pavingMaterials: THREE.MeshStandardMaterial[] = [];
-const pavingTints = [0xfff6e5, 0xf1dfc7, 0xffe6c6, 0xf4eee2];
-
-export function pavingMaterial(variant = 0): THREE.MeshStandardMaterial {
-  return pavingMaterials[variant] ??= new THREE.MeshStandardMaterial({
-    map: getPixelTexture('sandstonePaving'), color: pavingTints[variant], roughness: 0.94
-  });
-}
-
-function addMonumentApron(group: THREE.Group, size: number, adjacency?: AdjacencyContext): void {
-  if (!adjacency?.pavedNeighborMask) return;
-  const geo = applyWorldProportionalUVs(new THREE.BoxGeometry(size, PAVING_HEIGHT, size), 1);
-  // Even footprints are centered on a grid corner; paths are centered on a tile.
-  if (size % 2 === 0) {
-    const uv = geo.attributes.uv;
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) + 0.5, uv.getY(i) + 0.5);
-  }
-  const apron = new THREE.Mesh(geo, pavingMaterial());
-  apron.position.y = PAVING_HEIGHT / 2;
-  apron.rotation.y = adjacency.rotation * Math.PI / 2;
-  apron.receiveShadow = true;
-  apron.userData.batchStatic = true;
-  group.add(apron);
-}
-
-function makeClothMesh(
-  geo: THREE.BufferGeometry,
-  mat: THREE.Material
-): THREE.Mesh {
-  const uvGeo = applyWorldProportionalUVs(geo, CLOTH_UV_SCALE);
-  const m = new THREE.Mesh(uvGeo, mat);
-  m.castShadow = true;
-  m.receiveShadow = true;
-  return m;
-}
-
 type Point3 = [number, number, number];
-
-function addBeam(batch: StaticGeometryBatcher, material: THREE.Material,
-  from: Point3, to: Point3, width: number, depth = width): void {
-  const start = new THREE.Vector3(...from);
-  const delta = new THREE.Vector3(...to).sub(start);
-  const geometry = new THREE.BoxGeometry(width, delta.length(), depth);
-  geometry.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(
-    new THREE.Vector3(0, 1, 0), delta.normalize()
-  ));
-  batch.add(material, geometry, {
-    pos: [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2, (from[2] + to[2]) / 2],
-    uvScale: WOOD_UV_SCALE
-  });
-}
 
 function edgeDirection(side: number) {
   return { dx: Number(side === E) - Number(side === W), dz: Number(side === S) - Number(side === N) };
 }
 
+export function pick<T>(rng: () => number, items: readonly T[]): T {
+  return items[Math.floor(rng() * items.length) % items.length];
+}
+
+/** Rounded arch outline (U-shape) in the XY plane, opening at the bottom. */
+function archShape(outerHalf: number, innerHalf: number, springY: number): THREE.Shape {
+  const s = new THREE.Shape();
+  s.moveTo(-outerHalf, 0);
+  s.lineTo(-innerHalf, 0);
+  s.lineTo(-innerHalf, springY);
+  s.absarc(0, springY, innerHalf, Math.PI, 0, true);
+  s.lineTo(innerHalf, 0);
+  s.lineTo(outerHalf, 0);
+  s.lineTo(outerHalf, springY);
+  s.absarc(0, springY, outerHalf, 0, Math.PI, false);
+  s.lineTo(-outerHalf, 0);
+  return s;
+}
+
+function archOpeningGeometry(half: number, springY: number): THREE.BufferGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(-half, 0);
+  s.lineTo(half, 0);
+  s.lineTo(half, springY);
+  s.absarc(0, springY, half, 0, Math.PI, false);
+  s.lineTo(-half, 0);
+  return new THREE.ShapeGeometry(s, 24);
+}
+
+export function addLampPost(batch: StaticGeometryBatcher, x: number, z: number, height: number, base = 0): void {
+  batch.addRepeated(pastelMaterial(PASTEL.cream), new THREE.CylinderGeometry(0.018, 0.024, height, 6), {
+    pos: [x, base + height / 2, z]
+  });
+  batch.addRepeated(sharedLampMaterial, new THREE.SphereGeometry(0.045, 10, 8), { pos: [x, base + height + 0.03, z] });
+}
+
+// ---------------------------------------------------------------------------
+// 2. Spire-Turm
+// ---------------------------------------------------------------------------
+
+const SPIRE_COLORS = [PASTEL.pink, PASTEL.coral, PASTEL.salmon, PASTEL.rose, PASTEL.pink, PASTEL.apricot];
+
+function addRibbedShaft(
+  batch: StaticGeometryBatcher, mat: THREE.Material, ribMat: THREE.Material,
+  shape: number, x: number, z: number, y0: number, height: number, radius: number, taper: number
+): number {
+  const floors = Math.max(4, Math.round(height / 0.11));
+  const fh = height / floors;
+  for (let i = 0; i < floors; i++) {
+    const t = i / floors;
+    const r = radius * (1 - taper * t);
+    const y = y0 + i * fh;
+    if (shape === 0) {
+      batch.add(mat, new THREE.BoxGeometry(r * 2, fh * 0.78, r * 2), { pos: [x, y + fh * 0.39, z] });
+      batch.add(ribMat, new THREE.BoxGeometry(r * 2.24, fh * 0.22, r * 2.24), { pos: [x, y + fh * 0.89, z] });
+    } else {
+      const sides = shape === 1 ? 20 : 8;
+      batch.add(mat, new THREE.CylinderGeometry(r, r, fh * 0.78, sides), { pos: [x, y + fh * 0.39, z] });
+      batch.add(ribMat, new THREE.CylinderGeometry(r * 1.13, r * 1.13, fh * 0.22, sides), { pos: [x, y + fh * 0.89, z] });
+    }
+  }
+  return y0 + height;
+}
+
 /**
- * Lehmhaus (1x1, land):
- * Warm granular mudbrick plaster walls, rooftop parapet, exterior staircase/ladder, striped awning & night windows.
+ * Slender, finely ribbed 1980s retro-futurist tower. Level 2 adds height and
+ * a second setback. Four spires in a 2×2 fuse into one mega spire.
  */
-export function buildMudHouseMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
+export function buildPinkSpireMesh(seed: number, level = 1, adjacency?: AdjacencyContext): THREE.Group {
   const rng = createRng(seed);
-  const m = getSharedBuildingMaterials();
-  const clothChoices = [m.matStripedCloth, m.matTerracottaCloth, m.matOchreCloth, m.matTealCloth];
-  const wallMat = rng() > 0.45 ? m.matMudbrick : m.matMudbrickWarm;
-  const clothMat = clothChoices[Math.floor(rng() * clothChoices.length)];
-
   const group = new THREE.Group();
   const batch = new StaticGeometryBatcher();
+  const color = pick(rng, SPIRE_COLORS);
+  const body = pastelMaterial(color);
+  const rib = pastelMaterial(new THREE.Color(color).lerp(new THREE.Color(0xffffff), 0.35).getHex());
+  const podium = pastelMaterial(PASTEL.cream);
+  const cluster = adjacency?.cluster2x2;
 
-  const h = 0.56 + rng() * 0.2;
-  const w = 0.70 + rng() * 0.06;
-  const d = 0.68 + rng() * 0.06;
-
-  // Sandstone plinth
-  batch.add(m.matSandstoneDark, new THREE.BoxGeometry(w + 0.08, 0.08, d + 0.08), {
-    pos: [0, 0.04, 0]
-  });
-
-  // Slightly battered mudbrick main block
-  const rBot = Math.max(w, d) * 0.72;
-  const rTop = rBot * 0.92;
-  batch.add(wallMat, new THREE.CylinderGeometry(rTop, rBot, h, 4), {
-    pos: [0, 0.08 + h * 0.5, 0],
-    rot: [0, Math.PI * 0.25, 0],
-    scale: [w / Math.max(w, d), 1, d / Math.max(w, d)]
-  });
-
-  // Optional upper mudbrick tower room or mud dome (inspired by reference oasis houses!)
-  const variant = rng();
-  const roofY = 0.08 + h;
-  if (adjacency?.isLocalSeedPeak) {
-    // Set-back upper storey and open wind scoop on its roof.
-    const top = roofY + 0.42;
-    batch.add(wallMat, new THREE.BoxGeometry(0.52, 0.42, 0.47), {
-      pos: [-0.06, roofY + 0.21, -0.07]
-    });
-    batch.add(m.matSandstone, new THREE.BoxGeometry(0.56, 0.046, 0.5), {
-      pos: [-0.06, top, -0.07]
-    });
-    for (const x of [-0.14, 0.02]) {
-      batch.add(wallMat, new THREE.BoxGeometry(0.03, 0.16, 0.17), { pos: [x, top + 0.08, -0.13] });
-    }
-    batch.add(m.matWoodDark, new THREE.BoxGeometry(0.14, 0.12, 0.03), { pos: [-0.06, top + 0.07, -0.20] });
-    batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.23, 0.035, 0.23), {
-      pos: [-0.06, top + 0.16, -0.13], rot: [-0.38, 0, 0]
-    });
-    for (const x of [0.085, 0.19]) {
-      addBeam(batch, m.matWoodDark, [x, roofY, 0.26], [x, top + 0.05, 0.16], 0.018);
-    }
-    for (let i = 1; i < 6; i++) {
-      const t = i / 6;
-      batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.12, 0.016, 0.016), {
-        pos: [0.137, roofY + 0.47 * t, 0.26 - 0.1 * t]
+  if (cluster?.isPartOf2x2) {
+    // Shared podium terrace across all four tiles.
+    batch.add(podium, new THREE.BoxGeometry(1.0, 0.16, 1.0), { pos: [0, 0.08, 0] });
+    batch.add(rib, new THREE.BoxGeometry(1.0, 0.04, 1.0), { pos: [0, 0.18, 0] });
+    // Outer corner pinnacle
+    const px = -cluster.centerX * 0.7, pz = -cluster.centerZ * 0.7;
+    batch.add(body, new THREE.CylinderGeometry(0.06, 0.08, 0.9, 6), { pos: [px, 0.65, pz] });
+    batch.add(rib, new THREE.ConeGeometry(0.07, 0.35, 6), { pos: [px, 1.27, pz] });
+    if (cluster.isAnchor) {
+      const cx = cluster.centerX, cz = cluster.centerZ;
+      const shape = Math.floor(rng() * 3);
+      let top = addRibbedShaft(batch, body, rib, shape, cx, cz, 0.2, 2.4 * (level > 1 ? 1.2 : 1), 0.52, 0.25);
+      top = addRibbedShaft(batch, body, rib, shape, cx, cz, top, 1.4, 0.32, 0.35);
+      top = addRibbedShaft(batch, rib, body, shape, cx, cz, top, 0.8, 0.19, 0.3);
+      batch.add(rib, new THREE.ConeGeometry(0.16, 1.6, shape === 0 ? 4 : 12), {
+        pos: [cx, top + 0.8, cz], rot: [0, shape === 0 ? Math.PI / 4 : 0, 0]
       });
+      batch.add(rib, new THREE.CylinderGeometry(0.008, 0.012, 0.6, 4), { pos: [cx, top + 1.85, cz] });
+      for (const [sx, sz] of [[1, 0], [0, 1]]) {
+        batch.add(sharedWindowMaterial, new THREE.BoxGeometry(sx ? 0.04 : 0.02, 1.8, sz ? 0.04 : 0.02), {
+          pos: [cx + sx * 0.54, 1.3, cz + sz * 0.54]
+        });
+      }
+      group.userData.nightLightOffset = new THREE.Vector3(cx, 2.4, cz + 0.8);
+      group.userData.nightLightColor = 0xff9fb5;
+      group.userData.nightLightPriority = 2;
     }
-  } else if (variant > 0.48) {
-    const h2 = 0.28 + rng() * 0.1;
-    batch.add(wallMat, new THREE.BoxGeometry(w * 0.52, h2, d * 0.52), {
-      pos: [-w * 0.14, 0.08 + h + h2 * 0.5 - 0.02, -d * 0.12]
-    });
-    batch.add(sharedWindowMaterial, new THREE.BoxGeometry(0.09, 0.1, 0.03), {
-      pos: [-w * 0.14, 0.08 + h + h2 * 0.52, -d * 0.12 + d * 0.26 + 0.01]
-    });
-  } else if (variant < 0.22) {
-    // Traditional low mudbrick bread/storage dome on roof
-    batch.add(m.matMudbrickWarm, new THREE.SphereGeometry(0.17, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.5), {
-      pos: [-0.1, 0.08 + h, -0.08]
-    });
+    batch.flushInto(group);
+    return group;
   }
 
-  // Rooftop parapet walls
-  const rw = w * 0.92;
-  const rd = d * 0.92;
-  const pt = 0.055;
-  const ph = 0.075;
+  const shape = Math.floor(rng() * 3); // 0 square ribs, 1 round ribs, 2 octagon setbacks
+  const lv = Math.max(1, Math.min(2, level));
+  const height = (1.5 + rng() * 0.7) * (lv === 2 ? 1.45 : 1);
+  const radius = 0.2 + rng() * 0.05;
 
-  batch.add(m.matSandstone, new THREE.BoxGeometry(rw, ph, pt), {
-    pos: [0, roofY + ph * 0.4, rd * 0.5 - pt * 0.5]
-  });
-  batch.add(m.matSandstone, new THREE.BoxGeometry(rw, ph, pt), {
-    pos: [0, roofY + ph * 0.4, -rd * 0.5 + pt * 0.5]
-  });
-  batch.add(m.matSandstone, new THREE.BoxGeometry(pt, ph, rd), {
-    pos: [-rw * 0.5 + pt * 0.5, roofY + ph * 0.4, 0]
-  });
-  batch.add(m.matSandstone, new THREE.BoxGeometry(pt, ph, rd), {
-    pos: [rw * 0.5 - pt * 0.5, roofY + ph * 0.4, 0]
-  });
+  batch.add(podium, new THREE.BoxGeometry(0.74, 0.1, 0.74), { pos: [0, 0.05, 0] });
+  batch.add(rib, new THREE.BoxGeometry(0.6, 0.06, 0.6), { pos: [0, 0.13, 0] });
+  let top = addRibbedShaft(batch, body, rib, shape, 0, 0, 0.16, height * 0.7, radius, 0.18);
+  top = addRibbedShaft(batch, body, rib, shape, 0, 0, top, height * 0.3, radius * 0.72, 0.25);
+  if (lv === 2) top = addRibbedShaft(batch, rib, body, shape, 0, 0, top, 0.35, radius * 0.5, 0.2);
 
-  // Projecting roof timber beams
-  for (let i = -1; i <= 1; i++) {
-    batch.add(m.matWoodDark, new THREE.BoxGeometry(0.038, 0.038, rd + 0.12), {
-      pos: [i * 0.2, roofY - 0.04, 0],
-      uvScale: WOOD_UV_SCALE
+  const crown = rng();
+  if (crown < 0.45) {
+    batch.add(rib, new THREE.ConeGeometry(radius * 0.8, 0.9 + rng() * 0.5, shape === 0 ? 4 : 10), {
+      pos: [0, top + 0.55, 0], rot: [0, shape === 0 ? Math.PI / 4 : 0, 0]
     });
-  }
-
-  // Doorway & wooden door
-  batch.add(m.matSandstone, new THREE.BoxGeometry(0.21, 0.31, 0.06), {
-    pos: [-0.08, 0.23, d * 0.48]
-  });
-  batch.add(m.matWoodDark, new THREE.BoxGeometry(0.14, 0.25, 0.07), {
-    pos: [-0.08, 0.21, d * 0.49],
-    uvScale: WOOD_UV_SCALE
-  });
-
-  // Night windows
-  batch.add(sharedWindowMaterial, new THREE.BoxGeometry(0.11, 0.13, 0.05), {
-    pos: [0.16, 0.34, d * 0.47]
-  });
-  batch.add(sharedWindowMaterial, new THREE.BoxGeometry(0.05, 0.12, 0.11), {
-    pos: [w * 0.47, 0.36, -0.05]
-  });
-
-  // Awning support poles + wooden roof ladder
-  for (const sx of [-0.11, 0.23]) {
-    batch.add(m.matWoodPlanks, new THREE.CylinderGeometry(0.014, 0.016, 0.38, 5), {
-      pos: [sx, 0.22, d * 0.65],
-      uvScale: WOOD_UV_SCALE
-    });
-  }
-
-  const ladderH = h + 0.14;
-  for (const rz of [-0.055, 0.055]) {
-    batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.025, ladderH, 0.025), {
-      pos: [-w * 0.5 - 0.03, 0.06 + ladderH * 0.5, 0.08 + rz],
-      rot: [0, 0, -0.13],
-      uvScale: WOOD_UV_SCALE
-    });
-  }
-  for (let r = 1; r <= 5; r++) {
-    const ry = (r / 6) * ladderH;
-    batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.024, 0.02, 0.11), {
-      pos: [-w * 0.5 - 0.05 + ry * 0.13, 0.06 + ry, 0.08],
-      uvScale: WOOD_UV_SCALE
-    });
-  }
-
-  for (const { side, ownsEdge } of adjacency?.contacts ?? []) {
-    const { dx, dz } = edgeDirection(side);
-    // Each half-bridge rises from its own roof to the same landing height on the seam.
-    for (let i = 0; i < 4; i++) {
-      const t = (i + 0.5) / 4;
-      const distance = 0.31 + 0.19 * t;
-      batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.16, 0.033, 0.046), {
-        pos: [dx * distance, THREE.MathUtils.lerp(roofY + ph, 0.83, t), dz * distance],
-        rot: [0, dx ? Math.PI / 2 : 0, 0], uvScale: WOOD_UV_SCALE
-      });
-    }
-    if (ownsEdge) {
-      batch.add(wallMat, new THREE.BoxGeometry(0.055, 0.18, 0.40), {
-        pos: [dx * 0.5 + dz * 0.26, 0.09, dz * 0.5 - dx * 0.26],
-        rot: [0, dx ? 0 : Math.PI / 2, 0]
-      });
-    }
-  }
-
-  batch.flushInto(group);
-
-  // Wind-animated striped fabric awning
-  const awning = new THREE.Group();
-  awning.userData.isWindCrown = true;
-  awning.userData.windPhase = rng() * Math.PI * 2;
-  const sail = makeClothMesh(new THREE.PlaneGeometry(0.38, 0.26, 2, 2), clothMat);
-  sail.rotation.x = -Math.PI * 0.38;
-  awning.position.set(0.06, 0.44, d * 0.56);
-  awning.add(sail);
-  group.add(awning);
-
-  group.userData.nightLightOffset = new THREE.Vector3(0, 0.45, 0.45);
-  group.userData.nightLightColor = 0xffa447;
-  group.userData.nightLightPriority = 1;
-
-  return group;
-}
-
-/**
- * Kanalbrücke (1x1, water, isWalkable: true):
- * Sandstone block arch bridge with weathered wooden plank deck & side rails.
- */
-export function buildCanalBridgeMesh(_seed: number, _level = 1): THREE.Group {
-  const m = getSharedBuildingMaterials();
-  const group = new THREE.Group();
-  const batch = new StaticGeometryBatcher();
-
-  for (const sz of [-0.46, 0.46]) {
-    batch.add(m.matSandstoneDark, new THREE.BoxGeometry(0.66, 0.56, 0.22), {
-      pos: [0, 0.04, sz]
-    });
-  }
-
-  const segs = 7;
-  const span = 1.18;
-  for (let i = 0; i < segs; i++) {
-    const t = i / (segs - 1);
-    const z = (t - 0.5) * span;
-    const archY = 0.22 + Math.sin(t * Math.PI) * 0.19;
-    const pitch = -Math.cos(t * Math.PI) * 0.32;
-
-    batch.add(m.matSandstone, new THREE.BoxGeometry(0.64, 0.08, span / segs + 0.03), {
-      pos: [0, archY - 0.03, z],
-      rot: [pitch, 0, 0]
-    });
-    batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.54, 0.03, span / segs + 0.02), {
-      pos: [0, archY + 0.02, z],
-      rot: [pitch, 0, 0],
-      uvScale: WOOD_UV_SCALE
-    });
-
-    for (const sx of [-0.28, 0.28]) {
-      batch.add(m.matWoodDark, new THREE.BoxGeometry(0.045, 0.14, span / segs + 0.02), {
-        pos: [sx, archY + 0.09, z],
-        rot: [pitch, 0, 0],
-        uvScale: WOOD_UV_SCALE
-      });
-    }
-  }
-
-  for (const sx of [-0.28, 0.28]) {
-    for (const sz of [-0.52, 0.52]) {
-      batch.add(m.matSandstoneDark, new THREE.BoxGeometry(0.1, 0.24, 0.1), {
-        pos: [sx, 0.31, sz]
-      });
-    }
-  }
-
-  batch.flushInto(group);
-  return group;
-}
-
-/**
- * Nil-Anlegestelle (1x2, shore, autoOrientToWater: true):
- * Sandstone stepped quay + weathered woodPlanks pier jutting over water + striped canopy.
- */
-export function buildNileDockMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
-  const rng = createRng(seed);
-  const m = getSharedBuildingMaterials();
-  const clothChoices = [m.matStripedCloth, m.matTerracottaCloth, m.matOchreCloth];
-  const clothMat = clothChoices[Math.floor(rng() * clothChoices.length)];
-
-  const group = new THREE.Group();
-  const batch = new StaticGeometryBatcher();
-
-  // Stepped sandstone embankment & stairs descending to pier (-X)
-  batch.add(m.matSandstone, new THREE.BoxGeometry(0.86, 0.14, 1.82), {
-    pos: [0.03, 0.06, 0]
-  });
-  batch.add(m.matSandstoneDark, new THREE.BoxGeometry(0.24, 0.1, 0.78), {
-    pos: [-0.42, 0.01, -0.15]
-  });
-  batch.add(m.matSandstone, new THREE.BoxGeometry(0.2, 0.08, 0.74), {
-    pos: [-0.54, -0.04, -0.15]
-  });
-
-  const mask = adjacency?.localSameTypeMask ?? 0;
-  const connected = mask !== 0;
-  const pierY = -0.05;
-  const north = mask & N ? -1 : -0.53;
-  const south = mask & S ? 1 : 0.23;
-  for (let i = 0; i < 9; i++) {
-    batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.098, 0.045, south - north), {
-      pos: [-0.44 - i * 0.115, pierY, (north + south) / 2], uvScale: WOOD_UV_SCALE
-    });
-  }
-
-  for (const [side, z] of [[N, north + 0.04], [S, south - 0.04]]) {
-    if (mask & side) continue;
-    batch.add(m.matWoodDark, new THREE.BoxGeometry(1.12, 0.05, 0.06), {
-      pos: [-0.9, pierY - 0.04, z], uvScale: WOOD_UV_SCALE
-    });
-    for (const x of [-0.56, -0.96, -1.34]) {
-      batch.add(m.matWoodDark, new THREE.CylinderGeometry(0.042, 0.046, 0.82, 6), {
-        pos: [x, pierY - 0.22, z], uvScale: WOOD_UV_SCALE
-      });
-    }
-  }
-
-  if (connected) {
-    // Split the landward deck into unit lengths to meet even a half-covered long edge.
-    for (const z of [-0.5, 0.5]) {
-      const joins = (side: number) => adjacency!.contacts.some(c => c.side === side && c.z === z);
-      const left = joins(W) ? -0.5 : -0.45;
-      const right = joins(E) ? 0.5 : 0.46;
-      const lo = z < 0 && !(mask & N) ? -0.94 : z - 0.5;
-      const hi = z > 0 && !(mask & S) ? 0.94 : z + 0.5;
-      batch.add(m.matWoodPlanks, new THREE.BoxGeometry(right - left, 0.055, hi - lo), {
-        pos: [(left + right) / 2, 0.15, (lo + hi) / 2], uvScale: WOOD_UV_SCALE
-      });
-    }
-    const mast: Point3 = [-0.13, 0.95, -0.40];
-    const tip: Point3 = [-0.84, 0.87, -0.40];
-    addBeam(batch, m.matWoodDark, [-0.13, 0.16, -0.40], mast, 0.075);
-    addBeam(batch, m.matWoodPlanks, mast, tip, 0.065);
-    addBeam(batch, m.matWoodPlanks, [-0.13, 0.46, -0.40], [-0.61, 0.88, -0.40], 0.045);
-    addBeam(batch, m.matWoodDark, tip, [-0.84, 0.46, -0.40], 0.015);
-    batch.add(m.matOchreCloth, new THREE.BoxGeometry(0.17, 0.12, 0.15), { pos: [-0.84, 0.40, -0.40] });
-    for (const [x, y] of [[0.08, 0.25], [0.26, 0.25], [0.17, 0.39]]) {
-      batch.addRepeated(m.matOchreCloth, new THREE.BoxGeometry(0.17, 0.14, 0.19), { pos: [x, y, -0.68] });
-      batch.addRepeated(m.matWoodDark, new THREE.BoxGeometry(0.026, 0.15, 0.20), { pos: [x, y, -0.68] });
-    }
-    for (const [side, z] of [[N, -0.83], [S, 0.83]]) {
-      if (mask & side) continue;
-      batch.addRepeated(m.matSandstone, new THREE.BoxGeometry(0.18, 0.30, 0.18), { pos: [-0.33, 0.32, z] });
-      batch.addRepeated(m.matSandstoneDark, new THREE.CylinderGeometry(0.135, 0.065, 0.09, 8), { pos: [-0.33, 0.51, z] });
-      batch.addRepeated(m.matBrazierFire, new THREE.ConeGeometry(0.09, 0.16, 6), { pos: [-0.33, 0.61, z] });
-      group.userData.nightLightOffset = new THREE.Vector3(-0.33, 0.64, z);
-      group.userData.nightLightPriority = 3;
-    }
-  }
-
-  // Canopy poles & harbor lantern
-  for (const px of [-0.22, 0.28]) {
-    for (const pz of [0.22, 0.76]) {
-      batch.add(m.matWoodDark, new THREE.CylinderGeometry(0.02, 0.022, 0.56, 5), {
-        pos: [px, 0.36, pz],
-        uvScale: WOOD_UV_SCALE
-      });
-    }
-  }
-
-  if (!(mask & S)) {
-    batch.addRepeated(m.matWoodDark, new THREE.CylinderGeometry(0.018, 0.022, 0.42, 5), {
-      pos: [-1.34, pierY + 0.21, 0.18],
-      uvScale: WOOD_UV_SCALE
-    });
-    batch.addRepeated(sharedWindowMaterial, new THREE.OctahedronGeometry(0.055, 0), {
-      pos: [-1.34, pierY + 0.44, 0.18]
-    });
-  }
-
-  batch.flushInto(group);
-
-  const canopy = new THREE.Group();
-  canopy.userData.isWindCrown = true;
-  canopy.userData.windPhase = rng() * Math.PI * 2;
-  canopy.position.set(0.03, 0.64, 0.49);
-  const roofCloth = makeClothMesh(new THREE.BoxGeometry(0.58, 0.04, 0.62), clothMat);
-  roofCloth.rotation.z = 0.08;
-  canopy.add(roofCloth);
-  group.add(canopy);
-
-  group.userData.nightLightOffset ??= new THREE.Vector3(-1.1, 0.45, 0.1);
-  group.userData.nightLightColor = 0xffaa44;
-  group.userData.nightLightPriority ??= 1;
-
-  return group;
-}
-
-/**
- * Obelisk (1x1, land):
- * Carved sandstoneBlock stepped pedestal + monolithic sandstone shaft & natural stone pyramidion.
- */
-export function buildObeliskMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
-  const rng = createRng(seed);
-  const m = getSharedBuildingMaterials();
-  const group = new THREE.Group();
-  const batch = new StaticGeometryBatcher();
-
-  batch.add(m.matSandstoneDark, new THREE.BoxGeometry(0.72, 0.1, 0.72), {
-    pos: [0, 0.05, 0]
-  });
-  batch.add(m.matSandstone, new THREE.BoxGeometry(0.52, 0.13, 0.52), {
-    pos: [0, 0.165, 0]
-  });
-
-  const shaftH = 1.62 + rng() * 0.2;
-  batch.add(m.matSandstone, new THREE.CylinderGeometry(0.095, 0.175, shaftH, 4), {
-    pos: [0, 0.23 + shaftH * 0.5, 0],
-    rot: [0, Math.PI * 0.25, 0]
-  });
-
-  const tipH = 0.23;
-  batch.add(m.matLimestoneCap, new THREE.ConeGeometry(0.096, tipH, 4), {
-    pos: [0, 0.23 + shaftH + tipH * 0.5, 0],
-    rot: [0, Math.PI * 0.25, 0]
-  });
-
-  addMonumentApron(group, 1, adjacency);
-  batch.flushInto(group);
-  return group;
-}
-
-/**
- * Pyramide (3x3, land, maxLevel: 3) – Authentic Ancient Egyptian materials, ZERO bright yellow gold!
- * Level 1: 6-step sandy-brown Step Pyramid (sandstoneBlock) with wooden ramp scaffolding
- * Level 2: Larger Limestone Pyramid over stepped sandstone courses
- * Level 3: Full majestic smooth Tura Limestone Pyramid (turaLimestone) up to a subtle stone capstone
- */
-export function buildPyramidMesh(_seed: number, level = 1): THREE.Group {
-  const m = getSharedBuildingMaterials();
-  const group = new THREE.Group();
-  const batch = new StaticGeometryBatcher();
-  const clampedLevel = Math.max(1, Math.min(3, level));
-
-  // Low weathered sandstone plinth blending cleanly into the sand
-  batch.add(m.matSandstoneDark, new THREE.BoxGeometry(2.84, 0.08, 2.84), {
-    pos: [0, 0.04, 0]
-  });
-
-  if (clampedLevel === 1) {
-    // Level 1: 6-tier sandy-brown Step Pyramid (Stufenpyramide)
-    const tiers = 6;
-    let curY = 0.08;
-    for (let i = 0; i < tiers; i++) {
-      const size = 2.52 - i * 0.37;
-      const th = 0.27 - i * 0.012;
-      const tierMat = i % 2 === 0 ? m.matSandstone : m.matSandstoneDark;
-      batch.add(tierMat, new THREE.BoxGeometry(size, th, size), {
-        pos: [0, curY + th * 0.5, 0]
-      });
-      curY += th;
-    }
-
-    // Small sandstone entrance shrine + subtle wooden construction timber frame on +Z flank
-    batch.add(m.matSandstone, new THREE.BoxGeometry(0.46, 0.32, 0.26), {
-      pos: [0, 0.24, 1.26]
-    });
-    batch.add(m.matWoodDark, new THREE.BoxGeometry(0.18, 0.22, 0.28), {
-      pos: [0, 0.19, 1.27],
-      uvScale: WOOD_UV_SCALE
-    });
-    // Wooden builder sled/scaffolding accent inspired by reference art
-    for (const sx of [0.58, 0.88]) {
-      batch.add(m.matWoodDark, new THREE.BoxGeometry(0.04, 0.52, 0.04), {
-        pos: [sx, 0.34, 1.18],
-        rot: [-0.28, 0, 0],
-        uvScale: WOOD_UV_SCALE
-      });
-    }
-    batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.36, 0.04, 0.18), {
-      pos: [0.73, 0.44, 1.14],
-      uvScale: WOOD_UV_SCALE
-    });
-  } else if (clampedLevel === 2) {
-    // Level 2: Stepped sandstone lower courses + smooth pale Tura limestone upper pyramid
-    batch.add(m.matSandstone, new THREE.BoxGeometry(2.62, 0.22, 2.62), {
-      pos: [0, 0.19, 0]
-    });
-    batch.add(m.matSandstoneDark, new THREE.BoxGeometry(2.38, 0.2, 2.38), {
-      pos: [0, 0.4, 0]
-    });
-
-    const pyrH = 1.62;
-    const radius = 2.22 * Math.SQRT1_2;
-    batch.add(m.matTuraLimestone, new THREE.ConeGeometry(radius, pyrH, 4), {
-      pos: [0, 0.5 + pyrH * 0.5, 0],
-      rot: [0, Math.PI * 0.25, 0]
-    });
-
-    batch.add(m.matSandstone, new THREE.BoxGeometry(0.62, 0.42, 0.3), {
-      pos: [0, 0.29, 1.28]
-    });
-    batch.add(m.matWoodDark, new THREE.BoxGeometry(0.22, 0.28, 0.32), {
-      pos: [0, 0.22, 1.29],
-      uvScale: WOOD_UV_SCALE
-    });
+  } else if (crown < 0.75) {
+    // Dome with a glowing orb, like the ribbed towers of the reference
+    batch.add(rib, new THREE.SphereGeometry(radius * 0.85, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), { pos: [0, top, 0] });
+    const orb = new THREE.Mesh(new THREE.SphereGeometry(radius * 0.55, 18, 14), orbMaterial(0xffa25a));
+    orb.position.set(0, top + radius * 0.95, 0);
+    orb.castShadow = false;
+    group.add(orb);
   } else {
-    // Level 3: Authentic full Tura Limestone Great Pyramid up to a subtle natural stone capstone!
-    batch.add(m.matSandstone, new THREE.BoxGeometry(2.72, 0.14, 2.72), {
-      pos: [0, 0.15, 0]
-    });
-
-    const bodyH = 2.08;
-    const rBottom = 2.64 * Math.SQRT1_2;
-    const rTop = 0.22 * Math.SQRT1_2;
-    batch.add(m.matTuraLimestone, new THREE.CylinderGeometry(rTop, rBottom, bodyH, 4), {
-      pos: [0, 0.22 + bodyH * 0.5, 0],
-      rot: [0, Math.PI * 0.25, 0]
-    });
-
-    // Tiny unpretentious weathered limestone capstone (zero bright yellow gold, zero bloom!)
-    const capH = 0.19;
-    batch.add(m.matLimestoneCap, new THREE.ConeGeometry(rTop * 1.01, capH, 4), {
-      pos: [0, 0.22 + bodyH + capH * 0.5, 0],
-      rot: [0, Math.PI * 0.25, 0]
-    });
-
-    // Carved limestone mortuary entrance portal on +Z
-    batch.add(m.matTuraLimestone, new THREE.BoxGeometry(0.68, 0.46, 0.28), {
-      pos: [0, 0.31, 1.28]
-    });
-    batch.add(m.matSandstoneDark, new THREE.BoxGeometry(0.52, 0.08, 0.32), {
-      pos: [0, 0.52, 1.28]
-    });
-    batch.add(sharedWindowMaterial, new THREE.BoxGeometry(0.2, 0.28, 0.3), {
-      pos: [0, 0.22, 1.29]
-    });
-
-    // Two subtle sandstone fire bowls flanking the entrance for warm night atmosphere
-    for (const sx of [-0.44, 0.44]) {
-      batch.add(m.matSandstoneDark, new THREE.CylinderGeometry(0.08, 0.05, 0.16, 6), {
-        pos: [sx, 0.16, 1.35]
-      });
-
-      const ember = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.14, 5), m.matBrazierFire);
-      ember.position.set(sx, 0.27, 1.35);
-      ember.castShadow = true;
-      ember.userData.isFireEmber = true;
-      ember.userData.firePhase = sx * 3.1;
-      group.add(ember);
-    }
-
-    group.userData.nightLightOffset = new THREE.Vector3(0, 0.52, 1.34);
-    group.userData.nightLightColor = 0xff8833;
-    group.userData.nightLightPriority = 3;
+    batch.add(rib, new THREE.CylinderGeometry(0.02, radius * 0.5, 1.1, 6), { pos: [0, top + 0.55, 0] });
+    batch.add(body, new THREE.TorusGeometry(radius * 0.55, 0.018, 6, 20), { pos: [0, top + 0.35, 0], rot: [Math.PI / 2, 0, 0] });
   }
 
-  // Exposed, broken sandstone courses carry the monument down into the sand.
-  for (let side = 0; side < 4; side++) {
-    for (let i = -1; i <= 1; i++) {
-      const along = i * 0.83;
-      const out = 1.36 + 0.025 * Math.sin(side + i);
-      const x = side < 2 ? along : (side === 2 ? out : -out);
-      const z = side >= 2 ? along : (side === 0 ? out : -out);
-      batch.add(m.matSandstoneDark, new THREE.CylinderGeometry(0.46, 0.49, 0.18, 6), {
-        pos: [x, 0.045, z], scale: side < 2 ? [1.12, 1, 0.36] : [0.36, 1, 1.12]
-      });
-    }
-  }
+  // Vertical glowing slit on the street side
+  batch.add(sharedWindowMaterial, new THREE.BoxGeometry(0.035, height * 0.55, 0.02), {
+    pos: [0, 0.2 + height * 0.35, radius * (shape === 1 ? 1.0 : 1.0) + 0.012]
+  });
+
   batch.flushInto(group);
+  group.userData.nightLightOffset = new THREE.Vector3(0, 0.9, 0.45);
+  group.userData.nightLightColor = 0xff9fb5;
+  group.userData.nightLightPriority = 1;
   return group;
 }
 
-/**
- * Marktplatz (2x1, land, spawnsResidents: 1):
- * Sandstone plaza with stripedFabric bazaar tents, wooden tables & glowing market lantern.
- */
-export function buildMarketplaceMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
-  const rng = createRng(seed);
-  const m = getSharedBuildingMaterials();
-  const cloths = [m.matStripedCloth, m.matTerracottaCloth, m.matOchreCloth, m.matTealCloth];
-  const idxA = Math.floor(rng() * cloths.length);
-  const tentMatA = cloths[idxA];
-  const tentMatB = cloths[(idxA + 1) % cloths.length];
+// ---------------------------------------------------------------------------
+// 3. Monolith-Bogen
+// ---------------------------------------------------------------------------
 
+const ARCH_COLORS = [PASTEL.pink, PASTEL.coral, PASTEL.rose, PASTEL.salmon];
+
+/** Oversized, softly rounded pink arch filled with warm orange light (2×1). */
+export function buildMonolithArchMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
+  const rng = createRng(seed);
   const group = new THREE.Group();
   const batch = new StaticGeometryBatcher();
+  const mat = pastelMaterial(pick(rng, ARCH_COLORS));
+  const trim = pastelMaterial(PASTEL.cream);
 
-  batch.add(m.matSandstone, new THREE.BoxGeometry(1.88, 0.07, 0.88), {
-    pos: [0, 0.035, 0]
+  const outer = 0.92, inner = 0.48, spring = 1.15 + rng() * 0.2, depth = 0.5;
+  const archGeo = new THREE.ExtrudeGeometry(archShape(outer, inner, spring), {
+    depth, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.05, bevelSegments: 3, curveSegments: 28
   });
-  batch.add(m.matTerracottaCloth, new THREE.BoxGeometry(0.68, 0.018, 0.48), {
-    pos: [0.02, 0.078, 0.1],
-    rot: [0, (rng() - 0.5) * 0.15, 0],
-    uvScale: CLOTH_UV_SCALE
-  });
+  archGeo.translate(0, 0.08, -depth / 2);
+  batch.add(mat, archGeo, { uvScale: 0.9 });
 
-  const addStallStatic = (cx: number, cz: number) => {
-    for (const px of [-0.28, 0.28]) {
-      for (const pz of [-0.22, 0.22]) {
-        batch.add(m.matWoodDark, new THREE.CylinderGeometry(0.018, 0.02, 0.56, 5), {
-          pos: [cx + px, 0.35, cz + pz],
-          uvScale: WOOD_UV_SCALE
-        });
-      }
-    }
-    batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.46, 0.18, 0.22), {
-      pos: [cx, 0.16, cz + 0.06],
-      uvScale: WOOD_UV_SCALE
-    });
-  };
+  // Two-step plinth
+  batch.add(trim, new THREE.BoxGeometry(2.0, 0.05, 0.95), { pos: [0, 0.025, 0] });
+  batch.add(mat, new THREE.BoxGeometry(1.95, 0.04, 0.72), { pos: [0, 0.07, 0] });
 
-  addStallStatic(-0.5, -0.05);
-  addStallStatic(0.5, -0.06);
-
-  // Market lantern post
-  batch.addRepeated(m.matWoodDark, new THREE.CylinderGeometry(0.018, 0.022, 0.66, 5), {
-    pos: [0, 0.38, -0.26],
-    uvScale: WOOD_UV_SCALE
-  });
-  batch.addRepeated(sharedWindowMaterial, new THREE.OctahedronGeometry(0.062, 0), {
-    pos: [0, 0.68, -0.2]
-  });
-
-  for (const edge of adjacency?.contacts ?? []) {
-    if (!edge.ownsEdge) continue;
-    const { dx, dz } = edgeDirection(edge.side);
-    const yaw = dx ? Math.PI / 2 : 0;
-    const x = edge.x, z = edge.z;
-    // One rug and sagging striped sail per occupied unit of shared boundary.
-    batch.add(tentMatB, new THREE.BoxGeometry(0.50, 0.016, 0.48), {
-      pos: [x, 0.089, z], rot: [0, yaw, 0], uvScale: CLOTH_UV_SCALE
-    });
-    const sail = new THREE.PlaneGeometry(0.50, 0.70, 1, 4);
-    sail.rotateX(-Math.PI / 2);
-    const vertices = sail.getAttribute('position');
-    for (let i = 0; i < vertices.count; i++) {
-      const along = vertices.getZ(i) / 0.35;
-      vertices.setY(i, 0.075 * along * along);
-    }
-    batch.add(tentMatA, sail, { pos: [x, 0.61, z], rot: [0, yaw, 0], uvScale: CLOTH_UV_SCALE });
-    for (const along of [-0.34, 0.34]) {
-      for (const across of [-0.24, 0.24]) {
-        const px = x + dx * along + dz * across, pz = z + dz * along - dx * across;
-        addBeam(batch, m.matWoodDark, [px, 0.08, pz], [px, 0.69, pz], 0.024);
-      }
-    }
-    batch.add(m.matWoodPlanks, new THREE.BoxGeometry(0.17, 0.13, 0.45), {
-      pos: [x + 0.17 * dz, 0.16, z - 0.17 * dx], rot: [0, yaw, 0]
+  // Mossy boulders half-swallowing the base, as if the arch grew out of the cliff
+  const rocks = 1 + Math.floor(rng() * 3);
+  for (let i = 0; i < rocks; i++) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const r = 0.16 + rng() * 0.16;
+    batch.add(mossRockMaterial(), new THREE.DodecahedronGeometry(r, 0), {
+      pos: [side * (0.85 + rng() * 0.12), r * 0.55, (rng() - 0.5) * 0.5],
+      rot: [rng() * 3, rng() * 3, rng() * 3],
+      scale: [1.2, 0.9 + rng() * 0.6, 1]
     });
   }
 
-  const courtyard = adjacency?.cluster2x2;
-  if (courtyard?.isAnchor) {
-    const x = courtyard.centerX, z = courtyard.centerZ;
-    batch.add(m.matSandstone, new THREE.CylinderGeometry(0.43, 0.46, 0.07, 8), { pos: [x, 0.092, z] });
-    for (const ox of [-0.27, 0.27]) {
-      for (const oz of [-0.27, 0.27]) {
-        addBeam(batch, m.matWoodDark, [x + ox, 0.12, z + oz], [x + ox, 0.96, z + oz], 0.035);
-      }
-    }
-    batch.add(tentMatB, new THREE.ConeGeometry(0.54, 0.31, 4), {
-      pos: [x, 1.08, z], rot: [0, Math.PI / 4, 0], uvScale: CLOTH_UV_SCALE
-    });
-    for (const side of [-1, 1]) {
-      const lineZ = z + side * 0.27;
-      addBeam(batch, m.matWoodDark, [x - 0.27, 0.85, lineZ], [x + 0.27, 0.85, lineZ], 0.014);
-      for (let i = -1; i <= 1; i++) {
-        const pennant = new THREE.BufferGeometry();
-        pennant.setAttribute('position', new THREE.Float32BufferAttribute([
-          -0.07, 0, 0, 0.07, 0, 0, 0.012, -0.12, 0.02
-        ], 3));
-        batch.add(cloths[(idxA + i + 2) % cloths.length], pennant, {
-          pos: [x + i * 0.17, 0.85, lineZ], uvScale: CLOTH_UV_SCALE
-        });
-      }
-    }
+  // Path joins pave through the opening
+  if (adjacency && adjacency.pathConnectMask) {
+    batch.add(pavingMaterial(1), new THREE.BoxGeometry(0.9, PAVING_HEIGHT, 1.0), { pos: [0, PAVING_HEIGHT / 2, 0], uvScale: 1 });
   }
-
   batch.flushInto(group);
 
-  // Wind-swaying bazaar tent canopies
-  const addStallCanopy = (cx: number, cz: number, mat: THREE.Material, tilt: number) => {
-    const canopyGrp = new THREE.Group();
-    canopyGrp.userData.isWindCrown = true;
-    canopyGrp.userData.windPhase = rng() * Math.PI * 2;
-    canopyGrp.position.set(cx, 0.63, cz);
-    const roof = makeClothMesh(new THREE.ConeGeometry(0.46, 0.21, 4), mat);
-    roof.rotation.y = Math.PI * 0.25;
-    roof.scale.set(1.05, 1, 0.85);
-    roof.rotation.z = tilt;
-    canopyGrp.add(roof);
-    group.add(canopyGrp);
-  };
+  const portal = new THREE.Mesh(archOpeningGeometry(inner + 0.02, spring), portalMaterial());
+  portal.position.set(0, 0.08, 0);
+  group.add(portal);
 
-  addStallCanopy(-0.5, -0.05, tentMatA, 0.04);
-  addStallCanopy(0.5, -0.06, tentMatB, -0.04);
-
-  group.userData.nightLightOffset = new THREE.Vector3(0, 0.65, 0);
-  group.userData.nightLightColor = 0xffa84c;
-  group.userData.nightLightPriority = 2;
-
-  return group;
-}
-
-/**
- * Säulentempel (2x2, land):
- * Sandstone block pylons, colonnade of carved papyrus columns, draped overhead terracotta & ochre
- * shade sails (matching reference art!), inner sanctuary & two flickering fire braziers.
- */
-export function buildColumnTempleMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
-  const rng = createRng(seed);
-  const m = getSharedBuildingMaterials();
-  const group = new THREE.Group();
-  const batch = new StaticGeometryBatcher();
-
-  // Stepped sandstone stylobate
-  batch.add(m.matSandstoneDark, new THREE.BoxGeometry(1.92, 0.1, 1.92), {
-    pos: [0, 0.05, 0]
-  });
-  batch.add(m.matSandstone, new THREE.BoxGeometry(1.78, 0.1, 1.78), {
-    pos: [0, 0.15, 0]
-  });
-
-  const deckY = 0.2;
-
-  // Twin battered Sandstone Entrance Pylons (+Z) & Rear Pylons (-Z) framing open colonnade court
-  for (const sx of [-0.54, 0.54]) {
-    batch.add(m.matSandstone, new THREE.CylinderGeometry(0.26, 0.34, 0.96, 4), {
-      pos: [sx, deckY + 0.48, 0.64],
-      rot: [0, Math.PI * 0.25, 0],
-      scale: [1.15, 1, 0.68]
-    });
-    batch.add(m.matSandstoneDark, new THREE.BoxGeometry(0.46, 0.06, 0.3), {
-      pos: [sx, deckY + 0.98, 0.64]
-    });
+  for (const z of [-0.75, 0.75]) {
+    const spill = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.1), spillMaterial());
+    spill.rotation.x = -Math.PI / 2;
+    spill.position.set(0, 0.05, z);
+    spill.userData.noAO = true;
+    group.add(spill);
   }
 
-  // Central entrance portal lintel
-  batch.add(m.matTuraLimestone, new THREE.BoxGeometry(0.56, 0.14, 0.26), {
-    pos: [0, deckY + 0.66, 0.64]
-  });
-
-  // Double row of carved Papyrus Columns + longitudinal sandstone architrave beams
-  const colPositions: Array<[number, number]> = [
-    [-0.5, 0.18],
-    [0.5, 0.18],
-    [-0.5, -0.22],
-    [0.5, -0.22],
-    [-0.5, -0.62],
-    [0.5, -0.62]
-  ];
-
-  for (const [cx, cz] of colPositions) {
-    batch.add(m.matSandstoneDark, new THREE.CylinderGeometry(0.11, 0.12, 0.06, 8), {
-      pos: [cx, deckY + 0.03, cz]
-    });
-    batch.add(m.matSandstone, new THREE.CylinderGeometry(0.085, 0.1, 0.64, 8), {
-      pos: [cx, deckY + 0.38, cz]
-    });
-    // Painted terracotta/teal papyrus capital
-    batch.add(m.matSandstoneDark, new THREE.CylinderGeometry(0.135, 0.08, 0.13, 8), {
-      pos: [cx, deckY + 0.74, cz]
-    });
+  if (rng() > 0.4) {
+    const orb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 18, 14), orbMaterial(0xff9b6a));
+    orb.position.set(0, spring + outer + 0.42, 0);
+    orb.userData.isFloatingOrb = true;
+    orb.userData.baseY = orb.position.y;
+    orb.userData.orbPhase = rng() * Math.PI * 2;
+    group.add(orb);
   }
 
-  // Architrave beams along left, right & cross-tie
-  for (const sx of [-0.5, 0.5]) {
-    batch.add(m.matSandstone, new THREE.BoxGeometry(0.2, 0.09, 1.24), {
-      pos: [sx, deckY + 0.85, -0.02]
-    });
-  }
-  batch.add(m.matSandstone, new THREE.BoxGeometry(1.18, 0.08, 0.16), {
-    pos: [0, deckY + 0.86, -0.62]
-  });
-
-  // Inner Sanctuary Shrine at rear (-Z)
-  batch.add(m.matSandstone, new THREE.BoxGeometry(0.76, 0.7, 0.42), {
-    pos: [0, deckY + 0.35, -0.64]
-  });
-  batch.add(sharedWindowMaterial, new THREE.BoxGeometry(0.22, 0.36, 0.06), {
-    pos: [0, deckY + 0.22, -0.42]
-  });
-
-  // Fire brazier stone stands
-  for (const sx of [-0.3, 0.3]) {
-    batch.add(m.matSandstoneDark, new THREE.CylinderGeometry(0.05, 0.09, 0.18, 6), {
-      pos: [sx, deckY + 0.09, 0.86]
-    });
-    batch.add(m.matWoodDark, new THREE.CylinderGeometry(0.11, 0.05, 0.09, 7), {
-      pos: [sx, deckY + 0.21, 0.86]
-    });
-  }
-
-  addMonumentApron(group, 2, adjacency);
-  batch.flushInto(group);
-
-  // Draped overhead temple courtyard shade awnings (terracotta & ochre, inspired by reference art!)
-  const sailConfigs: Array<[number, THREE.Material]> = [
-    [0.2, m.matTerracottaCloth],
-    [-0.22, m.matOchreCloth]
-  ];
-  for (const [sz, sMat] of sailConfigs) {
-    const shadeGrp = new THREE.Group();
-    shadeGrp.userData.isWindCrown = true;
-    shadeGrp.userData.windPhase = rng() * Math.PI * 2 + sz * 3;
-    shadeGrp.position.set(0, deckY + 0.83, sz);
-
-    // Gently sagging catenary awning plane
-    const plane = new THREE.PlaneGeometry(0.88, 0.34, 4, 2);
-    plane.rotateX(-Math.PI * 0.5);
-    const pAttr = plane.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < pAttr.count; i++) {
-      const px = pAttr.getX(i);
-      const sag = (1.0 - (px / 0.44) * (px / 0.44)) * 0.065;
-      pAttr.setY(i, -sag);
-    }
-    const sailMesh = makeClothMesh(plane, sMat);
-    shadeGrp.add(sailMesh);
-    group.add(shadeGrp);
-  }
-
-  // Two flickering fire flames
-  for (const sx of [-0.3, 0.3]) {
-    const flame = new THREE.Mesh(new THREE.ConeGeometry(0.072, 0.18, 5), m.matBrazierFire);
-    flame.position.set(sx, deckY + 0.32, 0.86);
-    flame.castShadow = true;
-    flame.userData.isFireEmber = true;
-    flame.userData.firePhase = sx * 5.3 + rng() * 2.0;
-    group.add(flame);
-  }
-
-  group.userData.nightLightOffset = new THREE.Vector3(0, 0.68, 0.86);
-  group.userData.nightLightColor = 0xff822e;
+  group.userData.nightLightOffset = new THREE.Vector3(0, 0.8, 0.7);
+  group.userData.nightLightColor = 0xff9a4a;
   group.userData.nightLightPriority = 3;
-
   return group;
 }
 
-let farmMatsReady = false;
-let matFarmBed!: THREE.MeshStandardMaterial;
-let matCropGreen!: THREE.MeshStandardMaterial;
-let matCropWheat!: THREE.MeshStandardMaterial;
-let matCanalRill!: THREE.MeshStandardMaterial;
+// ---------------------------------------------------------------------------
+// 4. Schwebender Orb
+// ---------------------------------------------------------------------------
 
-function getFarmMaterials() {
-  if (!farmMatsReady) {
-    const texFarm = getPixelTexture('farmRows');
-    matFarmBed = new THREE.MeshStandardMaterial({
-      map: texFarm,
-      color: 0xffffff,
-      roughness: 0.92,
-      metalness: 0.01,
-      flatShading: true
-    });
-    matCropGreen = new THREE.MeshStandardMaterial({
-      map: getPixelTexture('turaLimestone'),
-      color: 0x5c8438,
-      roughness: 0.88,
-      flatShading: true
-    });
-    matCropWheat = new THREE.MeshStandardMaterial({
-      map: getPixelTexture('turaLimestone'),
-      color: 0xd8ad4b,
-      roughness: 0.86,
-      flatShading: true
-    });
-    matCanalRill = new THREE.MeshStandardMaterial({
-      map: getPixelTexture('turaLimestone'),
-      color: 0x3b7884,
-      roughness: 0.35,
-      metalness: 0.08,
-      flatShading: true
-    });
-    farmMatsReady = true;
-  }
-  return { matFarmBed, matCropGreen, matCropWheat, matCanalRill };
+const ORB_COLORS = [0xffa25a, 0xff8fb0, 0xffc08a, 0xff7a6b, 0xe0a8ff];
+const orbGeos = new Map<number, THREE.SphereGeometry>();
+function orbGeometry(radius: number): THREE.SphereGeometry {
+  let geo = orbGeos.get(radius);
+  if (!geo) orbGeos.set(radius, geo = new THREE.SphereGeometry(radius, 24, 18));
+  return geo;
 }
 
-/**
- * Sphinx (2x1, land, monument, isWalkable: false):
- * Stepped sandstone plinth, recumbent lion body with folded haunches & tail, parallel outstretched
- * forepaws with Dream Stele between them, and Pharaoh head with flared trapezoidal Nemes headdress.
- * Static sandstone parts are merged via StaticGeometryBatcher (mergeGeometries).
- */
-export function buildSphinxMesh(_seed: number, _level = 1): THREE.Group {
-  const m = getSharedBuildingMaterials();
-  const group = new THREE.Group();
-  const batch = new StaticGeometryBatcher();
-
-  // 1. Stepped sandstone pedestal (2x1 footprint: X in [-0.94, +0.94], Z in [-0.44, +0.44])
-  batch.add(m.matSandstoneDark, new THREE.BoxGeometry(1.88, 0.08, 0.88), {
-    pos: [0, 0.04, 0]
-  });
-  batch.add(m.matSandstone, new THREE.BoxGeometry(1.74, 0.08, 0.76), {
-    pos: [0, 0.12, 0]
-  });
-
-  const baseY = 0.16;
-
-  // 2. Recumbent lion torso, elevated chest, rounded hind haunches & curled tail
-  batch.add(m.matSandstone, new THREE.BoxGeometry(0.92, 0.34, 0.42), {
-    pos: [-0.24, baseY + 0.17, 0]
-  });
-  // Spine bevel
-  batch.add(m.matSandstone, new THREE.BoxGeometry(0.84, 0.08, 0.32), {
-    pos: [-0.24, baseY + 0.36, 0]
-  });
-  // Elevated proud lion chest
-  batch.add(m.matSandstone, new THREE.CylinderGeometry(0.24, 0.3, 0.44, 4), {
-    pos: [0.18, baseY + 0.22, 0],
-    rot: [0, Math.PI * 0.25, 0],
-    scale: [0.95, 1, 1.08]
-  });
-
-  // Folded hind legs & rear paws on both flanks
-  for (const sz of [-0.23, 0.23]) {
-    batch.add(m.matSandstoneDark, new THREE.BoxGeometry(0.42, 0.26, 0.14), {
-      pos: [-0.52, baseY + 0.13, sz]
-    });
-    batch.add(m.matSandstone, new THREE.BoxGeometry(0.24, 0.13, 0.14), {
-      pos: [-0.28, baseY + 0.065, sz * 1.04]
-    });
-  }
-
-  // Rump & curled lion tail along right flank (+Z)
-  batch.add(m.matSandstoneDark, new THREE.BoxGeometry(0.14, 0.24, 0.36), {
-    pos: [-0.72, baseY + 0.12, 0]
-  });
-  batch.add(m.matSandstoneDark, new THREE.BoxGeometry(0.36, 0.08, 0.07), {
-    pos: [-0.56, baseY + 0.1, 0.27],
-    rot: [0, 0.12, 0.15]
-  });
-
-  // 3. Two parallel outstretched forepaws + articulated toes + Dream Stele between paws
-  for (const sz of [-0.18, 0.18]) {
-    batch.add(m.matSandstone, new THREE.BoxGeometry(0.52, 0.14, 0.14), {
-      pos: [0.54, baseY + 0.07, sz]
-    });
-    // Paw toes block
-    batch.add(m.matSandstoneDark, new THREE.BoxGeometry(0.1, 0.11, 0.15), {
-      pos: [0.81, baseY + 0.055, sz]
-    });
-  }
-
-  // Carved Dream Stele (Opferstele) between the outstretched paws
-  batch.add(m.matSandstoneDark, new THREE.BoxGeometry(0.06, 0.23, 0.14), {
-    pos: [0.52, baseY + 0.115, 0]
-  });
-  batch.add(m.matTuraLimestone, new THREE.BoxGeometry(0.04, 0.05, 0.12), {
-    pos: [0.53, baseY + 0.24, 0]
-  });
-
-  // 4. Pharaoh Head & Characteristic Trapezoidal Nemes Headdress
-  // Flared Nemes headcloth hood (trapezoidal silhouette)
-  batch.add(m.matSandstoneDark, new THREE.CylinderGeometry(0.17, 0.29, 0.32, 4), {
-    pos: [0.2, baseY + 0.61, 0],
-    rot: [0, Math.PI * 0.25, 0],
-    scale: [0.82, 1, 1.32]
-  });
-  // Top crown cap of Nemes
-  batch.add(m.matSandstone, new THREE.BoxGeometry(0.22, 0.06, 0.28), {
-    pos: [0.2, baseY + 0.78, 0]
-  });
-  // Two Nemes lappet flaps resting down onto the chest
-  for (const sz of [-0.15, 0.15]) {
-    batch.add(m.matSandstoneDark, new THREE.BoxGeometry(0.1, 0.22, 0.09), {
-      pos: [0.31, baseY + 0.42, sz],
-      rot: [0, 0, -0.18]
-    });
-  }
-
-  // Clean geometric Pharaoh face (+X) + nose bridge + Uraeus cobra crest + royal beard
-  batch.add(m.matSandstone, new THREE.BoxGeometry(0.2, 0.23, 0.21), {
-    pos: [0.28, baseY + 0.6, 0]
-  });
-  // Brow & nose bridge readable in pixel-art
-  batch.add(m.matSandstone, new THREE.BoxGeometry(0.06, 0.04, 0.19), {
-    pos: [0.38, baseY + 0.67, 0]
-  });
-  batch.add(m.matSandstoneDark, new THREE.BoxGeometry(0.06, 0.1, 0.045), {
-    pos: [0.39, baseY + 0.61, 0]
-  });
-  // Royal Uraeus crest on forehead
-  batch.add(m.matTuraLimestone, new THREE.BoxGeometry(0.05, 0.07, 0.045), {
-    pos: [0.38, baseY + 0.74, 0]
-  });
-  // Ceremonial plaited chin beard
-  batch.add(m.matSandstoneDark, new THREE.BoxGeometry(0.06, 0.14, 0.06), {
-    pos: [0.35, baseY + 0.44, 0],
-    rot: [0, 0, -0.15]
-  });
-
-  batch.flushInto(group);
-  return group;
-}
-
-/**
- * Oasen-Acker (1x1, land, nature):
- * Pixelated grain & vegetable furrows (farmRows), wooden plank border & narrow irrigation rill.
- */
-export function buildOasisFarmMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
+/** Warm glowing sphere breathing slowly above a pedestal or over still water. */
+export function buildFloatingOrbMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
   const rng = createRng(seed);
-  const m = getSharedBuildingMaterials();
-  const fm = getFarmMaterials();
   const group = new THREE.Group();
   const batch = new StaticGeometryBatcher();
+  const color = pick(rng, ORB_COLORS);
+  const radius = [0.17, 0.21, 0.26][Math.floor(rng() * 3)];
+  const onWater = Boolean(adjacency?.onWater);
+  const style = Math.floor(rng() * 3);
+  let hover = 0.95 + rng() * 0.45;
 
-  // Joined fields share a world-space furrow direction, including rotated plots.
-  const mask = adjacency?.sameTypeMask ?? 0;
-  const west = mask & W ? -0.5 : -0.47;
-  const east = mask & E ? 0.5 : 0.47;
-  const north = mask & N ? -0.5 : -0.47;
-  const south = mask & S ? 0.5 : 0.47;
-  batch.add(fm.matFarmBed, new THREE.BoxGeometry(east - west, 0.05, south - north), {
-    pos: [(east + west) / 2, 0.025, (north + south) / 2], uvScale: 1
-  });
-  const channelX = -0.39;
-  batch.add(fm.matCanalRill, new THREE.BoxGeometry(0.09, 0.012, south - north), {
-    pos: [channelX, 0.053, (south + north) / 2]
-  });
-  if (mask & (E | W)) {
-    const left = mask & W ? west : channelX;
-    const right = mask & E ? east : channelX;
-    batch.add(fm.matCanalRill, new THREE.BoxGeometry(right - left, 0.012, 0.06), {
-      pos: [(left + right) / 2, 0.054, -0.40]
+  if (onWater) {
+    // Faint ripple rings on the water surface below
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.32, 32), spillMaterial());
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = LAND_TO_WATER + 0.02;
+    ring.userData.noAO = true;
+    group.add(ring);
+    hover += 0.1;
+  } else if (style === 0) {
+    const plinth = pastelMaterial(pick(rng, [PASTEL.cream, PASTEL.lilac, PASTEL.pink]));
+    batch.add(plinth, new THREE.CylinderGeometry(0.2, 0.24, 0.12, 20), { pos: [0, 0.06, 0] });
+    batch.add(plinth, new THREE.CylinderGeometry(0.1, 0.13, 0.32, 20), { pos: [0, 0.28, 0] });
+    batch.add(pastelMaterial(PASTEL.cream), new THREE.TorusGeometry(0.15, 0.025, 8, 24), { pos: [0, 0.46, 0], rot: [Math.PI / 2, 0, 0] });
+  } else if (style === 1) {
+    const plinth = pastelMaterial(pick(rng, [PASTEL.mint, PASTEL.peach, PASTEL.cream]));
+    batch.add(plinth, new THREE.BoxGeometry(0.42, 0.08, 0.42), { pos: [0, 0.04, 0] });
+    batch.add(plinth, new THREE.BoxGeometry(0.28, 0.22, 0.28), { pos: [0, 0.19, 0] });
+    batch.add(pastelMaterial(PASTEL.cream), new THREE.BoxGeometry(0.34, 0.03, 0.34), { pos: [0, 0.315, 0] });
+  } else {
+    // Bare mossy stone the orb seems to have lifted out of
+    batch.add(mossRockMaterial(), new THREE.DodecahedronGeometry(0.22, 0), {
+      pos: [0, 0.06, 0], rot: [rng() * 3, rng() * 3, rng() * 3], scale: [1.3, 0.55, 1.1]
     });
   }
+  batch.flushInto(group);
 
-  for (const [side, z] of [[N, north], [S, south]]) {
-    if (!(mask & side)) batch.add(m.matWoodDark, new THREE.BoxGeometry(east - west, 0.075, 0.04), {
-      pos: [(east + west) / 2, 0.042, z], uvScale: WOOD_UV_SCALE
-    });
-  }
-  for (const [side, x] of [[W, west], [E, east]]) {
-    if (!(mask & side)) batch.add(m.matWoodDark, new THREE.BoxGeometry(0.04, 0.075, south - north), {
-      pos: [x, 0.042, (south + north) / 2], uvScale: WOOD_UV_SCALE
-    });
-  }
+  const orb = new THREE.Mesh(orbGeometry(radius), orbMaterial(color));
+  orb.position.y = hover + (onWater ? LAND_TO_WATER : 0);
+  orb.castShadow = false;
+  orb.receiveShadow = false;
+  orb.userData.instanceKind = `dream-orb/${radius}`;
+  orb.userData.isFloatingOrb = true;
+  orb.userData.baseY = orb.position.y;
+  orb.userData.orbPhase = rng() * Math.PI * 2;
+  group.add(orb);
 
-  // Deterministic crop rows: golden emmer wheat sheaves & round leafy green cabbages
-  const isMostlyWheat = rng() > 0.48;
-  for (let row = 0; row < 3; row++) {
-    const rz = -0.28 + row * 0.28;
-    const rowWheat = isMostlyWheat ? row !== 2 : row === 0;
+  group.userData.nightLightOffset = new THREE.Vector3(0, orb.position.y, 0);
+  group.userData.nightLightColor = color;
+  group.userData.nightLightPriority = 2;
+  return group;
+}
 
-    for (let col = 0; col < 3; col++) {
-      const cx = -0.2 + col * 0.25 + (rng() - 0.5) * 0.04;
-      if (rowWheat) {
-        const wh = 0.16 + rng() * 0.08;
-        batch.add(fm.matCropWheat, new THREE.CylinderGeometry(0.065, 0.045, wh, 5), {
-          pos: [cx, 0.05 + wh * 0.5, rz],
-          rot: [(rng() - 0.5) * 0.12, rng() * Math.PI, (rng() - 0.5) * 0.12]
-        });
-      } else {
-        const rCab = 0.075 + rng() * 0.02;
-        batch.add(fm.matCropGreen, new THREE.DodecahedronGeometry(rCab, 0), {
-          pos: [cx, 0.05 + rCab * 0.65, rz],
-          scale: [1.15, 0.78, 1.15],
-          rot: [0, rng() * Math.PI, 0]
-        });
-      }
+// ---------------------------------------------------------------------------
+// 5b. Bogenbrücke
+// ---------------------------------------------------------------------------
+
+/** Smooth lilac-grey stone arch bridge spanning local Z, with two lamp posts. */
+export function buildDreamBridgeMesh(seed: number, _level = 1): THREE.Group {
+  const rng = createRng(seed);
+  const group = new THREE.Group();
+  const batch = new StaticGeometryBatcher();
+  const stone = pavingMaterial(1);
+  const trim = pastelMaterial(PASTEL.cream);
+
+  const half = 0.6, ends = 0.25, crown = 0.47;
+  const profile = new THREE.Shape();
+  profile.moveTo(-half, -0.3);
+  profile.lineTo(-half, ends);
+  profile.quadraticCurveTo(0, crown + (crown - ends), half, ends);
+  profile.lineTo(half, -0.3);
+  profile.lineTo(0.4, -0.3);
+  profile.absarc(0, -0.3, 0.4, 0, Math.PI, false);
+  profile.lineTo(-half, -0.3);
+  const body = new THREE.ExtrudeGeometry(profile, { depth: 0.6, bevelEnabled: false, curveSegments: 20 });
+  body.translate(0, 0, -0.3);
+  body.rotateY(Math.PI / 2);
+  batch.add(stone, body, { uvScale: 1 });
+
+  // Parapets following the deck curve
+  const deckY = (t: number) => ends + 2 * t * (1 - t) * (crown - ends) * 2;
+  const segs = 6;
+  for (let i = 0; i < segs; i++) {
+    const t0 = i / segs, t1 = (i + 1) / segs;
+    const z0 = -half + t0 * 2 * half, z1 = -half + t1 * 2 * half;
+    const y0 = deckY(t0), y1 = deckY(t1);
+    const len = Math.hypot(z1 - z0, y1 - y0);
+    const pitch = Math.atan2(y1 - y0, z1 - z0);
+    for (const x of [-0.28, 0.28]) {
+      batch.add(trim, new THREE.BoxGeometry(0.05, 0.07, len + 0.01), {
+        pos: [x, (y0 + y1) / 2 + 0.05, (z0 + z1) / 2], rot: [-pitch, 0, 0]
+      });
     }
   }
-
+  const flip = rng() > 0.5 ? 1 : -1;
+  addLampPost(batch, 0.28 * flip, -0.52, 0.42, ends);
+  addLampPost(batch, -0.28 * flip, 0.52, 0.42, ends);
   batch.flushInto(group);
-  if (mask && adjacency) {
-    for (const mesh of group.children) mesh.rotation.y = adjacency.rotation * Math.PI / 2;
-  }
+
+  group.userData.nightLightOffset = new THREE.Vector3(0.28 * flip, 0.75, -0.52);
+  group.userData.nightLightColor = 0xffc08a;
+  group.userData.nightLightPriority = 1;
+  return group;
+}
+
+// ---------------------------------------------------------------------------
+// Signatur: Tür ins Nichts
+// ---------------------------------------------------------------------------
+
+/**
+ * A freestanding door frame in the meadow. Through it you see another sky:
+ * clouds, a giant planet or a banded sunset – always the opposite mood.
+ */
+export function buildDreamDoorMesh(seed: number, _level = 1): THREE.Group {
+  const rng = createRng(seed);
+  const group = new THREE.Group();
+  const batch = new StaticGeometryBatcher();
+  const frame = pastelMaterial(pick(rng, [PASTEL.cream, PASTEL.mint, PASTEL.lilac, PASTEL.peach]));
+  const leafMat = pastelMaterial(pick(rng, [PASTEL.pink, PASTEL.mustard, PASTEL.coral, PASTEL.mint]));
+
+  const ow = 0.5, oh = 1.05, t = 0.07, depth = 0.12;
+  batch.add(frame, new THREE.BoxGeometry(t, oh, depth), { pos: [-ow / 2, 0.1 + oh / 2, 0] });
+  batch.add(frame, new THREE.BoxGeometry(t, oh, depth), { pos: [ow / 2, 0.1 + oh / 2, 0] });
+  batch.add(frame, new THREE.BoxGeometry(ow + t + 0.06, t, depth + 0.03), { pos: [0, 0.1 + oh + t / 2, 0] });
+  // Two little steps leading up to nowhere
+  batch.add(pastelMaterial(PASTEL.cream), new THREE.BoxGeometry(0.72, 0.05, 0.42), { pos: [0, 0.025, 0.04] });
+  batch.add(pastelMaterial(PASTEL.cream), new THREE.BoxGeometry(0.62, 0.05, 0.28), { pos: [0, 0.075, 0.0] });
+
+  // Door leaf, hinged on the left and left ajar
+  const ajar = -(0.6 + rng() * 0.7);
+  const leafW = ow - t;
+  const leaf = new THREE.BoxGeometry(leafW, oh - 0.02, 0.035);
+  leaf.translate(leafW / 2, 0, 0);
+  leaf.rotateY(ajar);
+  batch.add(leafMat, leaf, { pos: [-ow / 2 + t / 2, 0.1 + oh / 2, 0.05] });
+  batch.add(sharedLampMaterial, new THREE.SphereGeometry(0.018, 8, 6), {
+    pos: [-ow / 2 + t / 2 + Math.cos(ajar) * (leafW - 0.06), 0.62, 0.05 - Math.sin(ajar) * (leafW - 0.06) + 0.025]
+  });
+  batch.flushInto(group);
+
+  const kind = Math.floor(rng() * 3);
+  const view = new THREE.Mesh(new THREE.PlaneGeometry(ow - t, oh - 0.01), elsewhereMaterial(kind));
+  view.position.set(0, 0.1 + oh / 2, 0);
+  group.add(view);
+
+  // A thin sheet of the other world's light falls onto the steps
+  const spill = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.9), spillMaterial());
+  spill.rotation.x = -Math.PI / 2;
+  spill.position.set(0, 0.11, 0.45);
+  spill.scale.setScalar(0.7);
+  spill.userData.noAO = true;
+  group.add(spill);
+
+  group.userData.nightLightOffset = new THREE.Vector3(0, 0.6, 0.4);
+  group.userData.nightLightColor = 0xc9b6ff;
+  group.userData.nightLightPriority = 2;
   return group;
 }

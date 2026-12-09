@@ -1,12 +1,14 @@
-import type { WorldSnapshot } from '../state/worldState';
-import { cellIndex, isInsideGrid } from '../state/worldState';
+import type { PlacedBuilding, WorldSnapshot } from '../state/worldState';
+import { cellIndex, isInsideGrid, storeyType, terraceTopY } from '../state/worldState';
 import { getBuildingDefinition, getEffectiveFootprint } from './buildingRegistry';
+import { resolveSlideRoutes, type SlideRoute } from './slideNetwork';
 
 export const N = 1, E = 2, S = 4, W = 8;
 const sides = [[0, -1, N], [1, 0, E], [0, 1, S], [-1, 0, W]] as const;
 type Role = 'nw' | 'ne' | 'sw' | 'se';
 
 export interface AdjacencyContext {
+  slideRoute?: SlideRoute;
   rotation: number;
   sameTypeMask: number;
   localSameTypeMask: number;
@@ -16,6 +18,38 @@ export interface AdjacencyContext {
   plazaNeighborMask: number;
   pavedNeighborMask?: number;
   waterMask: number;
+  // True when the structure's own anchor tile lies on water (floating orbs).
+  onWater: boolean;
+  /** Grid sides (N=1, E=2, S=4, W=8) where a path continues one terrace level higher. */
+  stairUpMask: number;
+  /**
+   * Stackable modules (houses): for each grid side N, E, S, W the neighbouring
+   * module's [bottom, top] in storeys, relative to this module's own base
+   * (one storey = one terrace step), or null when there is none.
+   */
+  moduleSides?: ([number, number] | null)[];
+  /** The connected house ensemble this module belongs to. */
+  ensemble?: EnsembleInfo;
+  /** Grid sides whose ground floor opens as a column arcade (rows, courtyards). */
+  arcadeMask?: number;
+  /** Grid sides facing an enclosed courtyard. */
+  courtMask?: number;
+  /** This module furnishes the empty courtyard on its south side with a fountain. */
+  courtFountain?: boolean;
+  /** This module carries a roof garden centred on its south-east corner. */
+  roofGarden?: boolean;
+  /** Diagonal offsets of free inner L-corners this module plants a tree in. */
+  cornerGardens?: [number, number][];
+  /** Exposed upper-storey edges that carry a balcony, indexed by storey. */
+  glassBalconies?: number[];
+  /** Both entrances are open, but only one hall supplies the span. */
+  glassBridges?: { side: number; floor: number; ownsSpan: boolean }[];
+  joinedStoreys?: number[];
+  mixedStoreys?: number[];
+  upperSection?: boolean;
+  coveredSection?: boolean;
+  glassRoof?: { axis: 'x' | 'z'; rise: number };
+  sections?: { type: string; offset: number; level: number; context: AdjacencyContext }[];
   // Midpoints of actual shared unit edges, in mesh coordinates.
   contacts: { x: number; z: number; side: number; ownsEdge: boolean }[];
   cluster2x2: {
@@ -41,16 +75,64 @@ function localPoint(x: number, z: number, rotation: number): [number, number] {
   }
 }
 
+// Sides (in local, unrotated space) where a structure opens onto a path.
 const entranceMasks: Record<string, number> = {
-  sandstone_path: 15, canal_bridge: N | S, marketplace: S, column_temple: S,
-  mud_house: S, nile_dock: E
+  dream_path: 15, dream_bridge: N | S, pastel_house: S, pink_spire: S, monolith_arch: N | S, dream_door: S,
+  vending_machine: S, stair_tower: 15, wooden_pier: N | S, glass_hall: S,
+  park_gate: N | S, park_coaster: S, park_ferris_wheel: S, park_carousel: 15,
+  park_spiral_slide: E | W, park_wave_slides: N
+};
+
+// Structures a path tile always pavers up to, regardless of facing.
+const PAVING_JOINERS = new Set([
+  'floating_orb', 'pink_spire', 'dream_bridge', 'monolith_arch', 'dream_door',
+  'vending_machine', 'stair_tower', 'dream_pool', 'wooden_pier'
+]);
+
+export type EnsembleKind = 'pavillon' | 'wohnturm' | 'doppelhaus' | 'zeile' | 'winkel' | 'villa' | 'hofhaus' | 'siedlung' | 'hangsiedlung';
+
+export interface EnsembleInfo {
+  seed: number;
+  size: number;
+  kind: EnsembleKind;
+  label: string;
+  /** Most storeys of any module in the ensemble. */
+  floors: number;
+}
+
+export const ENSEMBLE_LABELS: Record<EnsembleKind, string> = {
+  pavillon: 'Pavillon',
+  wohnturm: 'Wohnturm',
+  doppelhaus: 'Doppelhaus',
+  zeile: 'Zeilenhaus mit Laubengang',
+  winkel: 'Winkelhaus',
+  villa: 'Stadtvilla',
+  hofhaus: 'Hofhaus',
+  siedlung: 'Siedlung',
+  hangsiedlung: 'Hangsiedlung'
+};
+
+/** Structures built from stackable 1×1 modules that fuse with their neighbours. */
+export const MODULE_TYPES = new Set(['pastel_house', 'glass_hall']);
+
+const GLASS_ENSEMBLE_LABELS: Record<EnsembleKind, string> = {
+  pavillon: 'Glaspavillon',
+  wohnturm: 'Glasatrium',
+  doppelhaus: 'Doppelhalle',
+  zeile: 'Glaspassage',
+  winkel: 'Wintergarten',
+  villa: 'Palmenhaus',
+  hofhaus: 'Glashof',
+  siedlung: 'Glasgalerien',
+  hangsiedlung: 'Terrassengalerien'
 };
 
 export class AdjacencyResolver {
   readonly occupancy = new Map<number, string>();
   readonly contexts = new Map<string, AdjacencyContext>();
 
-  constructor(world: Pick<WorldSnapshot, 'buildings' | 'waterMask'>) {
+  constructor(world: Pick<WorldSnapshot, 'buildings' | 'waterMask'> & { levelMask?: number[] }) {
+    const levelOf = (x: number, z: number) => world.levelMask?.[cellIndex(x, z)] ?? 0;
     const tiles = world.buildings.flatMap(b => {
       const def = getBuildingDefinition(b.type);
       if (!def) return [];
@@ -70,6 +152,7 @@ export class AdjacencyResolver {
       const ctx: AdjacencyContext = {
         isLocalSeedPeak: true, rotation: b.rotation, sameTypeMask: 0, localSameTypeMask: 0,
         pathConnectMask: 0, localPathConnectMask: 0, plazaNeighborMask: 0, waterMask: 0, contacts: [],
+        onWater: world.waterMask[cellIndex(b.gridX, b.gridZ)] > 0, stairUpMask: 0,
         cluster2x2: { isPartOf2x2: false, role: null, isAnchor: false, centerX: 0, centerZ: 0, variant: 0 }
       };
       for (const [dx, dz, side] of sides) {
@@ -81,6 +164,16 @@ export class AdjacencyResolver {
           if (world.waterMask[cellIndex(x, z)]) ctx.waterMask |= side;
           const other = at(x, z);
           if (!other || other.b.id === b.id) continue;
+          // Neighbours on another terrace level don't merge – except paths one step apart,
+          // which open towards each other and the lower one builds a stair.
+          const rise = levelOf(x, z) - levelOf(b.gridX, b.gridZ);
+          if (rise !== 0) {
+            if (type === 'dream_path' && other.type === 'dream_path' && Math.abs(rise) === 1) {
+              ctx.pathConnectMask |= side;
+              if (rise === 1) ctx.stairUpMask |= side;
+            }
+            continue;
+          }
           if (other.type === type) {
             ctx.sameTypeMask |= side;
             // Break equal-seed ties in reading order, independent of placement order.
@@ -93,9 +186,8 @@ export class AdjacencyResolver {
             ctx.contacts.push({ x: lx, z: lz, side: localMask(side, b.rotation), ownsEdge: side === E || side === S });
           }
           const facing = localMask(localMask(side, 2), other.b.rotation);
-          if (other.type === 'sandstone_path') ctx.pavedNeighborMask = (ctx.pavedNeighborMask ?? 0) | side;
-          const joinsPaving = type === 'sandstone_path' &&
-            (other.type === 'obelisk' || other.type === 'column_temple' || other.type === 'canal_bridge');
+          if (other.type === 'dream_path') ctx.pavedNeighborMask = (ctx.pavedNeighborMask ?? 0) | side;
+          const joinsPaving = type === 'dream_path' && PAVING_JOINERS.has(other.type);
           if (joinsPaving || (entranceMasks[other.type] & facing)) ctx.pathConnectMask |= side;
         }
       }
@@ -103,6 +195,173 @@ export class AdjacencyResolver {
       ctx.localSameTypeMask = localMask(ctx.sameTypeMask, b.rotation);
       ctx.localPathConnectMask = localMask(ctx.pathConnectMask, b.rotation);
       this.contexts.set(b.id, ctx);
+    }
+
+    for (const [id, route] of resolveSlideRoutes(world, { cellIndex, isInsideGrid }, terraceTopY)) {
+      this.contexts.get(id)!.slideRoute = route;
+    }
+
+    // Stackable modules fuse storey by storey within their own family.
+    const modules = tiles.filter(t => MODULE_TYPES.has(t.type));
+    if (modules.length) {
+      const parent = new Map<string, string>(modules.map(t => [t.b.id, t.b.id]));
+      const find = (id: string): string => {
+        let r = id;
+        while (parent.get(r) !== r) r = parent.get(r)!;
+        parent.set(id, r);
+        return r;
+      };
+      for (const { b, type } of modules) {
+        const ctx = this.contexts.get(b.id)!;
+        const own = levelOf(b.gridX, b.gridZ);
+        ctx.moduleSides = sides.map(([dx, dz]) => {
+          const x = b.gridX + dx, z = b.gridZ + dz;
+          const other = at(x, z);
+          if (other?.type !== type) return null;
+          const bottom = levelOf(x, z) - own;
+          const top = bottom + other.b.level;
+          if (bottom < b.level && top > 0) parent.set(find(b.id), find(other.b.id));
+          return [bottom, top] as [number, number];
+        });
+      }
+      const members = new Map<string, typeof modules>();
+      for (const t of modules) {
+        const root = find(t.b.id);
+        const list = members.get(root) ?? [];
+        list.push(t);
+        members.set(root, list);
+      }
+      for (const group of members.values()) this.classifyEnsemble(group.map(t => t.b), levelOf);
+    }
+
+    const floorType = (tile: (typeof tiles)[number] | undefined, floor: number) => {
+      if (!tile || !MODULE_TYPES.has(tile.type)) return undefined;
+      const localFloor = floor - levelOf(tile.b.gridX, tile.b.gridZ);
+      return localFloor >= 0 && localFloor < tile.b.level ? storeyType(tile.b, localFloor) : undefined;
+    };
+    const halls = modules.filter(t => t.type === 'glass_hall' || t.b.storeys?.includes('glass_hall'))
+      .sort((a, b) => cellIndex(a.b.gridX, a.b.gridZ) - cellIndex(b.b.gridX, b.b.gridZ));
+    const bridgeCells = new Set<number>();
+    for (const { b } of halls) {
+      const ctx = this.contexts.get(b.id)!;
+      const own = levelOf(b.gridX, b.gridZ);
+      for (const [dx, dz, side] of sides) {
+        if (side !== E && side !== S) continue;
+        const x = b.gridX + dx, z = b.gridZ + dz;
+        const end = at(x + dx, z + dz);
+        const gap = cellIndex(x, z);
+        if (!end || at(x, z) || bridgeCells.has(gap)) continue;
+        const endCtx = this.contexts.get(end.b.id)!;
+        const opposite = localMask(side, 2);
+        if (((ctx.courtMask ?? 0) & side) || ((endCtx.courtMask ?? 0) & opposite)) continue;
+        const other = levelOf(end.b.gridX, end.b.gridZ);
+        let floor = Math.min(own + b.level, other + end.b.level) - 1;
+        const hall = at(b.gridX, b.gridZ);
+        while (floor > Math.max(own, other, levelOf(x, z)) &&
+          (floorType(hall, floor) !== 'glass_hall' || floorType(end, floor) !== 'glass_hall')) floor--;
+        if (floor <= Math.max(own, other, levelOf(x, z))) continue;
+        (ctx.glassBridges ??= []).push({ side, floor: floor - own, ownsSpan: true });
+        (endCtx.glassBridges ??= []).push({ side: opposite, floor: floor - other, ownsSpan: false });
+        bridgeCells.add(gap);
+      }
+    }
+
+    for (const { b } of halls) {
+      const ctx = this.contexts.get(b.id)!;
+      const own = levelOf(b.gridX, b.gridZ);
+      const front = localMask(S, 4 - b.rotation);
+      const facadeOrder = [front, localMask(front, 1), localMask(front, 3), localMask(front, 2)];
+      const overhangFits = (x: number, z: number, floor: number) => {
+        const below = at(x, z);
+        return (!below || below.type === 'dream_path') && levelOf(x, z) < floor;
+      };
+      const balconies = new Array<number>(b.level).fill(0);
+      for (let k = 1; k < b.level; k++) {
+        if (storeyType(b, k) !== 'glass_hall') continue;
+        let openSides = 0;
+        for (const [dx, dz, side] of sides) {
+          const x = b.gridX + dx, z = b.gridZ + dz;
+          if (!overhangFits(x, z, own + k)) continue;
+          if (ctx.glassBridges?.some(bridge => bridge.side === side && bridge.floor === k)) continue;
+          openSides |= side;
+          const continuesAlongFacade = [-1, 1].some(step => {
+            const ax = b.gridX - step * dz, az = b.gridZ + step * dx;
+            const neighbour = at(ax, az);
+            return floorType(neighbour, own + k) === 'glass_hall' &&
+              overhangFits(ax + dx, az + dz, own + k);
+          });
+          if (((ctx.courtMask ?? 0) & side) || side === front || continuesAlongFacade) balconies[k] |= side;
+        }
+        balconies[k] ||= facadeOrder.find(side => (openSides & side) !== 0) ?? 0;
+      }
+      if (balconies.some(mask => mask !== 0)) ctx.glassBalconies = balconies;
+    }
+
+    for (const { b } of modules) {
+      const ctx = this.contexts.get(b.id)!;
+      const own = levelOf(b.gridX, b.gridZ);
+      const neighbours = sides.map(([dx, dz]) => at(b.gridX + dx, b.gridZ + dz));
+      const joined = new Array<number>(b.level).fill(0);
+      const mixed = new Array<number>(b.level).fill(0);
+      for (let k = 0; k < b.level; k++) {
+        neighbours.forEach((neighbor, side) => {
+          const type = floorType(neighbor, own + k);
+          if (type === undefined) return;
+          if (type === storeyType(b, k)) joined[k] |= 1 << side;
+          else mixed[k] |= 1 << side;
+        });
+      }
+      const roof = (k: number) => {
+        const acrossX = (joined[k] & (E | W)) !== 0;
+        const acrossZ = (joined[k] & (N | S)) !== 0;
+        if (acrossX === acrossZ) return undefined;
+        const index = acrossX ? b.gridX : b.gridZ;
+        return { axis: acrossX ? 'x' as const : 'z' as const, rise: [0.21, 0.31, 0.24][index % 3] };
+      };
+      ctx.joinedStoreys = joined;
+      if (mixed.some(Boolean)) ctx.mixedStoreys = mixed;
+      if (!b.storeys) {
+        if (b.type === 'glass_hall') ctx.glassRoof = roof(b.level - 1);
+        continue;
+      }
+
+      const sections: NonNullable<AdjacencyContext['sections']> = [];
+      for (let offset = 0; offset < b.level;) {
+        const type = storeyType(b, offset);
+        let end = offset + 1;
+        while (end < b.level && storeyType(b, end) === type) end++;
+        const lower = offset > 0;
+        const covered = end < b.level;
+        sections.push({
+          type, offset, level: end - offset,
+          context: {
+            ...ctx,
+            joinedStoreys: joined.slice(offset, end),
+            mixedStoreys: mixed.slice(offset, end),
+            moduleSides: neighbours.map(neighbor => {
+              if (!neighbor) return null;
+              const bottom = levelOf(neighbor.b.gridX, neighbor.b.gridZ) - own;
+              const top = bottom + neighbor.b.level;
+              if (floorType(neighbor, own + Math.max(bottom, offset)) !== type) return null;
+              let matchingTop = Math.max(bottom, offset);
+              while (matchingTop < top && floorType(neighbor, own + matchingTop) === type) matchingTop++;
+              return [bottom - offset, matchingTop - offset];
+            }),
+            upperSection: lower,
+            coveredSection: covered,
+            arcadeMask: lower ? undefined : ctx.arcadeMask,
+            courtFountain: lower ? undefined : ctx.courtFountain,
+            cornerGardens: lower ? undefined : ctx.cornerGardens,
+            roofGarden: undefined,
+            glassBalconies: ctx.glassBalconies?.slice(offset, end),
+            glassBridges: ctx.glassBridges?.filter(link => link.floor >= offset && link.floor < end)
+              .map(link => ({ ...link, floor: link.floor - offset })),
+            glassRoof: type === 'glass_hall' && !covered ? roof(end - 1) : undefined
+          }
+        });
+        offset = end;
+      }
+      ctx.sections = sections;
     }
 
     // Visit potential intersections in reading order. Four distinct owners also
@@ -114,24 +373,107 @@ export class AdjacencyResolver {
       if (!ne || !sw || !se) continue;
       const members = [nw, ne, sw, se];
       if (new Set(members).size !== 4 || members.some(t => t.type !== nw.type ||
+        levelOf(t.b.gridX, t.b.gridZ) !== levelOf(nw.b.gridX, nw.b.gridZ) ||
         this.contexts.get(t.b.id)!.cluster2x2.isPartOf2x2)) continue;
       const roles: Role[] = ['nw', 'ne', 'sw', 'se'];
       const variant = members.reduce((sum, t) => (sum + t.b.seed) & 3, 0);
       members.forEach(({ b, w, d }, i) => {
         const [centerX, centerZ] = localPoint(x - b.gridX - w / 2, z - b.gridZ - d / 2, b.rotation);
         this.contexts.get(b.id)!.cluster2x2 = { isPartOf2x2: true, isAnchor: i === 0,
-          role: roles[i], centerX, centerZ, variant: i === 0 && nw.type === 'sandstone_path' ? variant : 0 };
+          role: roles[i], centerX, centerZ, variant: i === 0 ? variant : 0 };
       });
     }
 
     // A plaza opens its entire common edge to a neighbouring paved tile.
     for (const { b, type } of tiles) {
       const ctx = this.contexts.get(b.id)!;
-      if (type !== 'sandstone_path' || !ctx.cluster2x2.isPartOf2x2) continue;
+      if (type !== 'dream_path' || !ctx.cluster2x2.isPartOf2x2) continue;
       for (const [dx, dz, side] of sides) {
         const other = at(b.gridX + dx, b.gridZ + dz);
         if (other?.type === type) {
           ctx.plazaNeighborMask |= side;
+        }
+      }
+    }
+  }
+
+  /** Recognises what a connected group of modules forms and assigns its details. */
+  private classifyEnsemble(group: PlacedBuilding[], levelOf: (x: number, z: number) => number): void {
+    const key = (x: number, z: number) => `${x},${z}`;
+    const cells = new Set(group.map(b => key(b.gridX, b.gridZ)));
+    const has = (x: number, z: number) => cells.has(key(x, z));
+    const free = (x: number, z: number) => isInsideGrid(x, z) && !this.occupancy.has(cellIndex(x, z));
+    const floors = Math.max(...group.map(b => b.level));
+    const seed = Math.min(...group.map(b => b.seed));
+
+    // Courtyards: a foreign cell whose eight neighbours all belong to the ensemble
+    const court = new Set<string>();
+    for (const b of group) {
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+        const x = b.gridX + dx, z = b.gridZ + dz;
+        if (has(x, z) || !isInsideGrid(x, z)) continue;
+        let ring = true;
+        for (let rz = -1; rz <= 1 && ring; rz++) for (let rx = -1; rx <= 1; rx++) {
+          if ((rx || rz) && !has(x + rx, z + rz)) { ring = false; break; }
+        }
+        if (ring) court.add(key(x, z));
+      }
+    }
+    const blocks = group.filter(b => has(b.gridX + 1, b.gridZ) && has(b.gridX, b.gridZ + 1) && has(b.gridX + 1, b.gridZ + 1));
+    const rowX = group.every(b => b.gridZ === group[0].gridZ);
+    const rowZ = group.every(b => b.gridX === group[0].gridX);
+    const terraces = new Set(group.map(b => levelOf(b.gridX, b.gridZ)));
+
+    let kind: EnsembleKind;
+    if (court.size) kind = 'hofhaus';
+    else if (group.length === 1) kind = floors >= (group[0].type === 'glass_hall' ? 2 : 3) ? 'wohnturm' : 'pavillon';
+    else if (group.length === 2) kind = 'doppelhaus';
+    else if (rowX || rowZ) kind = 'zeile';
+    else if (group.length === 4 && blocks.length === 1) kind = 'villa';
+    else if (group.length === 3) kind = 'winkel';
+    else kind = terraces.size > 1 ? 'hangsiedlung' : 'siedlung';
+    const labels = group[0].type === 'glass_hall' ? GLASS_ENSEMBLE_LABELS : ENSEMBLE_LABELS;
+    const ensemble: EnsembleInfo = { seed, size: group.length, kind, label: labels[kind], floors };
+
+    // A row opens one long side as an arcade: towards paths, else towards the camera.
+    let rowArcade = 0;
+    if (kind === 'zeile') {
+      const [a, b] = rowX ? [N, S] : [W, E];
+      const towards = (side: number) => group.filter(m => (this.contexts.get(m.id)!.pathConnectMask & side) !== 0).length;
+      rowArcade = towards(a) > towards(b) ? a : b;
+    }
+
+    // Roof gardens on 2×2 blocks whose four roofs are level with each other
+    const gardenUsed = new Set<string>();
+    const top = (b: PlacedBuilding) => levelOf(b.gridX, b.gridZ) + b.level;
+    const byCell = new Map(group.map(b => [key(b.gridX, b.gridZ), b]));
+    const gardens = new Set<string>();
+    for (const b of blocks) {
+      const quad = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([dx, dz]) => byCell.get(key(b.gridX + dx, b.gridZ + dz))!);
+      if (quad.some(q => q.storeys || top(q) !== top(b) || gardenUsed.has(q.id))) continue;
+      quad.forEach(q => gardenUsed.add(q.id));
+      gardens.add(b.id);
+    }
+
+    const cornerUsed = new Set<string>();
+    for (const b of group) {
+      const ctx = this.contexts.get(b.id)!;
+      ctx.ensemble = { ...ensemble };
+      const own = levelOf(b.gridX, b.gridZ);
+      let courtMask = 0;
+      sides.forEach(([dx, dz, side]) => { if (court.has(key(b.gridX + dx, b.gridZ + dz))) courtMask |= side; });
+      if (courtMask) ctx.courtMask = courtMask;
+      const arcade = rowArcade | courtMask;
+      if (arcade) ctx.arcadeMask = arcade;
+      if ((courtMask & S) && free(b.gridX, b.gridZ + 1) && levelOf(b.gridX, b.gridZ + 1) === own) ctx.courtFountain = true;
+      if (gardens.has(b.id)) ctx.roofGarden = true;
+      if (group.length >= 3) {
+        for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const) {
+          const x = b.gridX + dx, z = b.gridZ + dz;
+          if (has(x, z) || court.has(key(x, z)) || cornerUsed.has(key(x, z))) continue;
+          if (!has(x, b.gridZ) || !has(b.gridX, z) || !free(x, z) || levelOf(x, z) !== own) continue;
+          cornerUsed.add(key(x, z));
+          (ctx.cornerGardens ??= []).push([dx, dz]);
         }
       }
     }

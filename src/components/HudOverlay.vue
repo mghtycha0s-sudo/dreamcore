@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import {
   BuildingCategory,
   PlacementRule,
@@ -7,6 +7,7 @@ import {
 } from '../engine/buildingRegistry';
 import type { GridMode, HoverInfo } from '../engine/SceneManager';
 import type { ToolId } from '../state/worldState';
+import { MOOD_PRESETS, describeMood } from '../engine/dreamMoods';
 
 export interface BuildingUiMeta {
   id: string;
@@ -31,10 +32,10 @@ const props = defineProps<{
   activeTool: ToolId | null;
   timeOfDay: number;
   windStrength: number;
-  retroEnabled: boolean;
   gridMode: GridMode;
-  pixelSize: number;
-  nightBloomEnabled: boolean;
+  bloomEnabled: boolean;
+  cloudsEnabled: boolean;
+  moodCycle: boolean;
   canUndo: boolean;
   canRedo: boolean;
   isMuted: boolean;
@@ -56,9 +57,9 @@ const emit = defineEmits<{
   (e: 'update-time', val: number): void;
   (e: 'update-wind', val: number): void;
   (e: 'update-grid-mode', mode: GridMode): void;
-  (e: 'update-retro', val: boolean): void;
-  (e: 'update-pixel-size', val: number): void;
-  (e: 'update-night-bloom', val: boolean): void;
+  (e: 'update-bloom', val: boolean): void;
+  (e: 'update-clouds', val: boolean): void;
+  (e: 'update-mood-cycle', val: boolean): void;
 }>();
 
 const gridModes = { auto: 'Auto', on: 'An', off: 'Aus' } as const;
@@ -66,7 +67,8 @@ const gridModes = { auto: 'Auto', on: 'An', off: 'Aus' } as const;
 const ruleLabels: Record<PlacementRule, string> = {
   land: 'Land',
   water: 'Wasser',
-  shore: 'Ufer'
+  shore: 'Ufer',
+  any: 'Überall'
 };
 
 // Pure plain-object UI projection from BUILDING_REGISTRY (no Three.js instances!)
@@ -83,14 +85,36 @@ const registryItems = computed<BuildingUiMeta[]>(() =>
   }))
 );
 
-const timeLabel = computed(() => {
-  const t = props.timeOfDay;
-  if (t < 0.12 || t >= 0.85) return 'Sternennacht';
-  if (t < 0.21) return 'Morgenrot';
-  if (t < 0.34) return 'Goldene Stunde';
-  if (t < 0.66) return 'Mittagssonne';
-  return 'Goldene Abendstunde';
+const moodLabel = computed(() => describeMood(props.timeOfDay));
+
+// Building dock: one category at a time, so the toolbar never needs to scroll.
+const CATEGORY_TABS: { id: BuildingCategory; label: string }[] = [
+  { id: 'city', label: 'Wohnen & Wege' },
+  { id: 'monument', label: 'Monumente' },
+  { id: 'nature', label: 'Natur' },
+  { id: 'water', label: 'Wasser' },
+  { id: 'park', label: 'Vergnügungspark' }
+];
+const activeCategory = ref<BuildingCategory>('city');
+const visibleItems = computed(() => registryItems.value.filter(i => i.category === activeCategory.value));
+const categoryCount = (c: BuildingCategory) => registryItems.value.filter(i => i.category === c).length;
+// Selecting a building elsewhere (shortcut, eyedropper) opens its tab.
+watch(() => props.activeTool, (tool) => {
+  const item = registryItems.value.find(i => i.id === tool);
+  if (item) activeCategory.value = item.category;
 });
+
+interface TerrainTool { id: ToolId; label: string; title: string; kind: string; path: string }
+const TERRAIN_TOOLS: TerrainTool[] = [
+  { id: 'raise_terrace', label: 'Anheben', kind: 'special-terrace', title: 'Kachel eine Terrassen-Ebene anheben (klicken oder ziehen, bis zu 3 Ebenen)',
+    path: 'M3 20h6v-5h6v-5h6M12 3v6m-3-3l3-3 3 3' },
+  { id: 'lower_terrace', label: 'Absenken', kind: 'special-terrace', title: 'Kachel eine Terrassen-Ebene absenken (klicken oder ziehen)',
+    path: 'M3 20h6v-5h6v-5h6M12 3v6m-3-3l3 3 3-3' },
+  { id: 'dig_canal', label: 'Wasserlauf', kind: 'special-water', title: 'Einen stillen Wasserlauf in die Wiese graben',
+    path: 'M3 15c2.5-2 5-2 7.5 0s5 2 7.5 0 2.5-1.5 3-1M3 19c2.5-2 5-2 7.5 0s5 2 7.5 0 2.5-1.5 3-1M13 4l4 4-6 6H7v-4l6-6z' },
+  { id: 'demolish', label: 'Abriss', kind: 'special-demo', title: 'Bauwerk oder oberstes Geschoss abtragen, Wasserlauf wieder mit Wiese füllen',
+    path: 'M5 7h14M9 7V4h6v3m-7 3v7m4-7v7m4-7v7M6 7l1 13h10l1-13' }
+];
 
 function selectOrToggle(id: ToolId) {
   if (props.activeTool === id) {
@@ -120,8 +144,8 @@ function selectOrToggle(id: ToolId) {
     <!-- Top Left Brand & Action Bar -->
     <div class="hud-top-left">
       <div class="brand-card">
-        <h1>NILE HAVEN</h1>
-        <p>Isometrisches Pixel-Diorama am Nil</p>
+        <h1>DREAMCORE HAVEN</h1>
+        <p>Schwebendes Traum-Diorama</p>
       </div>
 
       <div class="utility-bar">
@@ -230,7 +254,7 @@ function selectOrToggle(id: ToolId) {
             />
           </svg>
         </button>
-        <button class="icon-btn danger-hover" title="Oase zurücksetzen" @click="emit('reset')">
+        <button class="icon-btn danger-hover" title="Traum-Diorama zurücksetzen" @click="emit('reset')">
           <svg viewBox="0 0 24 24" width="17" height="17">
             <path
               d="M4 12a8 8 0 0 1 13.7-5.6L20 9m0-5v5h-5M20 12a8 8 0 0 1-13.7 5.6L4 15m0 5v-5h5"
@@ -245,15 +269,15 @@ function selectOrToggle(id: ToolId) {
       </div>
     </div>
 
-    <!-- Top Right Compact Atmosphere & Retro Pipeline Panel -->
+    <!-- Top Right Atmosphere Panel -->
     <div class="atmo-panel">
       <div class="atmo-header">
         <span class="panel-section-label">Atmosphäre & Grafik</span>
-        <span class="atmo-badge">{{ timeLabel }}</span>
+        <span class="atmo-badge">{{ moodLabel }}</span>
       </div>
 
       <label class="slider-row">
-        <span>Tageszeit</span>
+        <span>Stimmung</span>
         <input
           type="range"
           min="0"
@@ -264,8 +288,28 @@ function selectOrToggle(id: ToolId) {
         />
       </label>
 
+      <div class="mood-presets" role="group" aria-label="Stimmungs-Voreinstellungen">
+        <button v-for="preset in MOOD_PRESETS" :key="preset.value" type="button"
+          class="pill-toggle" :class="{ on: moodLabel === preset.label }"
+          :title="preset.label"
+          @click="emit('update-time', preset.value)">{{ preset.short }}</button>
+      </div>
+
+      <div class="toggle-row">
+        <span>Traumzeit läuft</span>
+        <button
+          type="button"
+          class="pill-toggle"
+          :class="{ on: moodCycle }"
+          title="Die Stimmung wandert langsam von selbst durch Morgen, Tag, Goldene Stunde, Dämmerung und Nacht"
+          @click="emit('update-mood-cycle', !moodCycle)"
+        >
+          {{ moodCycle ? 'An' : 'Aus' }}
+        </button>
+      </div>
+
       <label class="slider-row">
-        <span>Nilbrise</span>
+        <span>Traumdrift</span>
         <input
           type="range"
           min="0"
@@ -288,39 +332,26 @@ function selectOrToggle(id: ToolId) {
       </div>
 
       <div class="toggle-row">
-        <span>Retro-Pixel-Stil</span>
+        <span>Nebelwolken</span>
         <button
           type="button"
           class="pill-toggle"
-          :class="{ on: retroEnabled }"
-          @click="emit('update-retro', !retroEnabled)"
+          :class="{ on: cloudsEnabled }"
+          @click="emit('update-clouds', !cloudsEnabled)"
         >
-          {{ retroEnabled ? 'An (1× PR)' : 'Aus' }}
+          {{ cloudsEnabled ? 'An' : 'Aus' }}
         </button>
       </div>
 
-      <label class="slider-row" :class="{ dimmed: !retroEnabled }">
-        <span>Pixelgröße ({{ pixelSize }}px)</span>
-        <input
-          type="range"
-          min="1"
-          max="4"
-          step="1"
-          :disabled="!retroEnabled"
-          :value="pixelSize"
-          @input="emit('update-pixel-size', parseInt(($event.target as HTMLInputElement).value, 10))"
-        />
-      </label>
-
       <div class="toggle-row">
-        <span>Nacht-Bloom</span>
+        <span>Traum-Bloom</span>
         <button
           type="button"
           class="pill-toggle"
-          :class="{ on: nightBloomEnabled }"
-          @click="emit('update-night-bloom', !nightBloomEnabled)"
+          :class="{ on: bloomEnabled }"
+          @click="emit('update-bloom', !bloomEnabled)"
         >
-          {{ nightBloomEnabled ? 'Auto' : 'Aus' }}
+          {{ bloomEnabled ? 'An' : 'Aus' }}
         </button>
       </div>
 
@@ -329,7 +360,7 @@ function selectOrToggle(id: ToolId) {
         <strong>{{ fps ?? '–' }}</strong>
       </div>
       <div v-if="drawCalls !== undefined && drawCalls > 0" class="perf-meta-row">
-        <span>Draw-Calls (inkl. Outline-Pass)</span>
+        <span>Draw-Calls</span>
         <strong>{{ drawCalls }}</strong>
       </div>
     </div>
@@ -353,62 +384,56 @@ function selectOrToggle(id: ToolId) {
       </transition>
 
       <div class="toolbar-glass">
-        <!-- Special Terrain & Demolish Tools -->
-        <button
-          class="tool-card special-water"
-          :class="{ active: activeTool === 'dig_canal' }"
-          title="Bewässerungskanal in den Wüstensand graben"
-          @click="selectOrToggle('dig_canal')"
-        >
-          <span class="tool-badge">Wasser</span>
-          <svg viewBox="0 0 24 24" class="tool-icon">
-            <path
-              d="M3 15c2.5-2 5-2 7.5 0s5 2 7.5 0 2.5-1.5 3-1M3 19c2.5-2 5-2 7.5 0s5 2 7.5 0 2.5-1.5 3-1M13 4l4 4-6 6H7v-4l6-6z"
-              stroke="currentColor"
-              stroke-width="1.75"
-              fill="none"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-          <span class="tool-label">Kanal graben</span>
-        </button>
-
-        <button
-          class="tool-card special-demo"
-          :class="{ active: activeTool === 'demolish' }"
-          title="Bauwerk abtragen oder Kanal wieder mit Sand füllen"
-          @click="selectOrToggle('demolish')"
-        >
-          <span class="tool-badge">Sand</span>
-          <svg viewBox="0 0 24 24" class="tool-icon">
-            <path
-              d="M5 7h14M9 7V4h6v3m-7 3v7m4-7v7m4-7v7M6 7l1 13h10l1-13"
-              stroke="currentColor"
-              stroke-width="1.75"
-              fill="none"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-          <span class="tool-label">Abriss</span>
-        </button>
+        <!-- Terrain tools: compact 2×2 grid -->
+        <div class="terrain-tools">
+          <button
+            v-for="t in TERRAIN_TOOLS"
+            :key="t.id"
+            class="tool-chip"
+            :class="[t.kind, { active: activeTool === t.id }]"
+            :title="t.title"
+            @click="selectOrToggle(t.id)"
+          >
+            <svg viewBox="0 0 24 24" class="tool-icon">
+              <path :d="t.path" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>{{ t.label }}</span>
+          </button>
+        </div>
 
         <div class="toolbar-divider"></div>
 
-        <!-- Dynamically generated from BUILDING_REGISTRY -->
-        <button
-          v-for="item in registryItems"
-          :key="item.id"
-          class="tool-card"
-          :class="{ active: activeTool === item.id }"
-          :title="item.description"
-          @click="selectOrToggle(item.id)"
-        >
-          <span class="tool-badge">{{ item.placementBadge }} · {{ item.footprintText }}</span>
-          <svg viewBox="0 0 24 24" class="tool-icon" v-html="item.iconSvg"></svg>
-          <span class="tool-label">{{ item.label }}</span>
-        </button>
+        <!-- Buildings, one category at a time (generated from BUILDING_REGISTRY) -->
+        <div class="building-dock">
+          <div class="category-tabs" role="tablist">
+            <button
+              v-for="c in CATEGORY_TABS"
+              :key="c.id"
+              type="button"
+              role="tab"
+              class="category-tab"
+              :class="{ active: activeCategory === c.id }"
+              :aria-selected="activeCategory === c.id"
+              @click="activeCategory = c.id"
+            >
+              {{ c.label }} <span class="count">{{ categoryCount(c.id) }}</span>
+            </button>
+          </div>
+          <div class="building-cards">
+            <button
+              v-for="item in visibleItems"
+              :key="item.id"
+              class="tool-card"
+              :class="{ active: activeTool === item.id }"
+              :title="item.description"
+              @click="selectOrToggle(item.id)"
+            >
+              <span class="tool-badge">{{ item.placementBadge }} · {{ item.footprintText }}</span>
+              <svg viewBox="0 0 24 24" class="tool-icon" v-html="item.iconSvg"></svg>
+              <span class="tool-label">{{ item.label }}</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   </div>

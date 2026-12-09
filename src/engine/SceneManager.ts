@@ -2,10 +2,11 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { RenderPixelatedPass } from 'three/examples/jsm/postprocessing/RenderPixelatedPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import type { WebGLRenderer, WebGLRenderTarget } from 'three';
 
 import {
   HALF_GRID,
@@ -15,32 +16,81 @@ import {
   PlacedBuilding,
   ToolId,
   WorldStateManager,
-  getNileCourse,
-  getNileCenterWorldX,
   gridToWorldCenter,
-  isInsideGrid
+  isInsideGrid,
+  storeyType,
+  MAX_TERRACE_LEVEL,
+  TERRACE_STEP,
+  terraceTopY
 } from '../state/worldState';
+import type { BuildingDefinition } from './buildingRegistry';
 import {
   DRY_LAND_HEIGHT,
+  VOLCANO,
+  buildIslandSkirt,
+  buildWaterfallSheets,
   gradeBuildingPads,
   terrainHeightAt,
   updateContactShade,
   TERRAIN_SPAN,
   buildTerrainMeshes,
+  buildTerraceGeometry,
+  buildRaisedWaterGeometry,
+  buildTerraceFalls,
+  baseWaterMask,
+  createTerraceFallMaterials,
+  fallFxUniforms,
+  groundHeightAt,
   createMoistureDataTexture,
   updateTerrainAndMoisture
 } from './builders/terrainBuilder';
-import { createDesertTerrainMaterial, DesertTerrainUniforms } from './shaders/desertTerrainShader';
-import { createNileWaterMaterial, NileWaterUniforms } from './shaders/nileWaterShader';
-import { createSkyDome, SkyUniforms } from './shaders/skyShader';
-import { createRetroDitherPass, RetroDitherUniforms } from './shaders/retroPostShader';
+import { createDreamTerrainMaterial, DreamTerrainUniforms } from './shaders/dreamTerrainShader';
+import { createDreamWaterMaterial, createRaisedWaterMaterial, DreamWaterUniforms } from './shaders/dreamWaterShader';
+import { createDreamBackdrop, DreamSkyUniforms } from './shaders/dreamSkyShader';
+import { createDreamGradePass, DreamGradeUniforms } from './shaders/dreamGradeShader';
 import { getBuildingDefinition, getEffectiveFootprint } from './buildingRegistry';
 import { AdjacencyResolver, type AdjacencyContext } from './AdjacencyResolver';
-import { sharedWindowMaterial } from './builders/buildingBuilders';
-import { buildFeluccaMesh, createNileBoatSpline } from './builders/boatBuilder';
+import {
+  allOrbMaterials,
+  dreamFxUniforms,
+  sharedLampMaterial,
+  sharedWindowMaterial
+} from './builders/buildingBuilders';
 import { crossedTiles, type BrushPoint } from './gridBrush';
+import { isSlideModule, isSlideTrack } from './slideNetwork';
 import { BuildingBatches } from './BuildingBatches';
 import { InstancedPropManager } from './InstancedPropManager';
+import { AtmosphereParticles } from './AtmosphereParticles';
+import { AmbientMotion } from './AmbientMotion';
+import { mirrorMood, moodLook } from './dreamMoods';
+import { cloudFx } from './shaders/cloudShadow';
+import type { ActionSound, ActionSoundDetails } from './AudioManager';
+
+/** Ambient occlusion that skips sprites, water and the void backdrop, at half resolution. */
+class DreamGTAOPass extends GTAOPass {
+  overrideVisibility(): void {
+    super.overrideVisibility();
+    this.scene.traverse(obj => {
+      if (obj.userData.noAO) obj.visible = false;
+    });
+  }
+
+  setSize(width: number, height: number): void {
+    super.setSize(Math.max(1, width >> 1), Math.max(1, height >> 1));
+  }
+
+  render(renderer: WebGLRenderer, writeBuffer: WebGLRenderTarget, readBuffer: WebGLRenderTarget,
+    deltaTime: number, maskActive: boolean): void {
+    // The G-buffer render must not re-render the shadow map.
+    const prev = renderer.shadowMap.autoUpdate;
+    renderer.shadowMap.autoUpdate = false;
+    try {
+      super.render(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
+    } finally {
+      renderer.shadowMap.autoUpdate = prev;
+    }
+  }
+}
 
 interface SpringAnim {
   object: THREE.Object3D;
@@ -50,21 +100,13 @@ interface SpringAnim {
   strength: number;
 }
 
-interface SandBurstParticle {
+interface BurstParticle {
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   age: number;
   maxAge: number;
   size: number;
   color: THREE.Color;
-}
-
-interface FeluccaAgent {
-  mesh: THREE.Group;
-  spline: THREE.CatmullRomCurve3;
-  progress: number;
-  baseSpeed: number;
-  bobPhase: number;
 }
 
 interface NightLightAnchor {
@@ -103,24 +145,23 @@ export interface SceneCallbacks {
   onHoverChange?: (info: HoverInfo) => void;
   onFloatingTooltip?: (tooltip: FloatingTooltipData) => void;
   onPerfStats?: (stats: RenderStats) => void;
-  onActionSound?: (
-    kind: 'build' | 'upgrade' | 'canal' | 'demolish' | 'rotate' | 'invalid'
-  ) => void;
+  onActionSound?: (kind: ActionSound, details?: ActionSoundDetails) => void;
+  onVendingProximity?: (level: number, pan: number) => void;
 }
 
 const MAX_BURST_PARTICLES = 220;
 const MAX_NIGHT_POINT_LIGHTS = 6; // Strict performance rule: max 6 active PointLights!
-const AMBIENT_DUST_COUNT = 100;
 
 const ISO_POLAR_ANGLE = Math.acos(1 / Math.sqrt(3)); // ~35.264° isometric elevation
 const ISO_CAMERA_DISTANCE = 68;
 const ISO_FRUSTUM_HALF_H = 18.0;
 const KEYBOARD_PAN_SPEED = 12;
 const KEYBOARD_PAN_KEYS = new Set(['w', 'a', 's', 'd']);
-const SHADOW_FRUSTUM_HALF = 29.0;
+const SHADOW_FRUSTUM_HALF = 33.0;
 const SHADOW_MAP_RES = 2048;
 
 export class SceneManager {
+  private nextVendingCheck = 0;
   private container: HTMLElement;
   private world: WorldStateManager;
   private callbacks: SceneCallbacks;
@@ -131,15 +172,14 @@ export class SceneManager {
   private controls: OrbitControls;
 
   private composer: EffectComposer;
-  private pixelatedPass: RenderPixelatedPass;
-  private regularRenderPass: RenderPass;
+  private renderPass: RenderPass;
   private bloomPass: UnrealBloomPass;
-  private retroDitherPass: ShaderPass;
-  private retroDitherUniforms: RetroDitherUniforms;
+  private gtaoPass: DreamGTAOPass;
+  private gradePass: ShaderPass;
+  private gradeUniforms: DreamGradeUniforms;
 
-  private retroEnabled = false;
-  private pixelSize = 2;
-  private nightBloomEnabled = true;
+  private bloomEnabled = true;
+  private bloomStrength = 0.5;
   private lastRenderStats: RenderStats = { fps: null, calls: 0, triangles: 0, bloomActive: false };
   private perfSampleStart: number | null = null;
   private perfFrameCount = 0;
@@ -153,44 +193,49 @@ export class SceneManager {
   private panForward = new THREE.Vector3();
 
   private sunLight: THREE.DirectionalLight;
+  private fillLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
   private fog: THREE.FogExp2;
   private nightPointLights: THREE.PointLight[] = [];
   private activeLightAnchors: NightLightAnchor[] = [];
-  private currentNightFactor = 0;
-  private activeLightDir = new THREE.Vector3(-0.6, 0.5, 0.5).normalize();
+  // 0..1 how strongly windows, lanterns and orbs glow in the current mood.
+  private currentGlow = 0.8;
+  private activeLightDir = new THREE.Vector3(-0.7, 0.62, -0.3).normalize();
 
   private moistureTexture: THREE.DataTexture;
   private moistureBuffer: Uint8Array;
   private terrainMesh: THREE.Mesh;
+  private terraceMesh: THREE.Mesh;
+  private raisedWaterMesh: THREE.Mesh;
+  private fallSheets: THREE.Mesh;
+  private fallFoam: THREE.Mesh;
+  private fallSpray: THREE.Points;
   private waterMesh: THREE.Mesh;
 
-  private terrainUniforms: DesertTerrainUniforms;
-  private waterUniforms: NileWaterUniforms;
-  private skyUniforms: SkyUniforms;
+  private terrainUniforms: DreamTerrainUniforms;
+  private waterUniforms: DreamWaterUniforms;
+  private skyUniforms: DreamSkyUniforms;
   private skyMesh: THREE.Mesh;
+  private islandSkirt: THREE.Mesh | null = null;
+  private waterfalls: THREE.Mesh[] = [];
+  private frameTime = { value: 0 };
+  private cloudClock = 0;
 
   private buildingBatches = new BuildingBatches();
   private buildingsGroup = new THREE.Group();
-  private boatsGroup = new THREE.Group();
   private propManager: InstancedPropManager;
+  private atmosphere: AtmosphereParticles;
+  private ambient = new AmbientMotion();
 
   private renderKeys = new Map<string, string>();
+  private lastResolver: AdjacencyResolver | null = null;
   private buildingMeshes = new Map<string, THREE.Group>();
   private buildingHeights = new Map<string, number>();
-  private boatCourse?: (z: number) => number;
-  private feluccas: FeluccaAgent[] = [];
   private windCrowns: THREE.Object3D[] = [];
-  private fireEmbers: THREE.Mesh[] = [];
+  private floatingOrbs: THREE.Object3D[] = [];
+  private hoverers: THREE.Object3D[] = [];
+  private rideAnimations: ((elapsed: number) => void)[] = [];
   private springAnims: SpringAnim[] = [];
-
-  private dustUniforms: {
-    uTime: { value: number };
-    uWindStrength: { value: number };
-    uDustColor: { value: THREE.Color };
-    uOpacity: { value: number };
-  };
-  private dustPoints: THREE.Points;
 
   // Tool, Selection, Drag-to-Move & Dashed 3D Bounding Box
   private gridMode: GridMode = 'auto';
@@ -236,11 +281,12 @@ export class SceneManager {
 
   private pointerDownPos = { x: 0, y: 0, button: -1 };
   private stroke: {
+    slideOffset?: { x: number; z: number };
     pointerId: number; tool: BrushTool; recorded: boolean; visited: Set<number>;
     last: BrushPoint | null;
   } | null = null;
 
-  private burstParticles: SandBurstParticle[] = [];
+  private burstParticles: BurstParticle[] = [];
   private burstPoints: THREE.Points;
   private burstPosAttr: THREE.BufferAttribute;
   private burstColAttr: THREE.BufferAttribute;
@@ -262,27 +308,27 @@ export class SceneManager {
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
 
-    // 1. Renderer setup: antialias false & pixelRatio 1 in retro mode
+    // 1. Renderer setup (anti-aliasing happens in the multisampled composer target)
     this.renderer = new THREE.WebGLRenderer({
       antialias: false,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: true
     });
-    this.renderer.setPixelRatio(1);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    this.renderer.toneMappingExposure = 1.05;
     this.renderer.info.autoReset = false;
     container.appendChild(this.renderer.domElement);
 
-    // 2. Scene & Fog
+    // 2. Scene & deep indigo dusk fog
     this.scene = new THREE.Scene();
-    this.fog = new THREE.FogExp2(0xe8c999, 0.0038);
+    this.fog = new THREE.FogExp2(0x2c2460, 0.006);
     this.scene.fog = this.fog;
 
-    // 3. True Isometric OrthographicCamera (~35.264° elevation, looking upstream)
+    // 3. True isometric OrthographicCamera (~35.264° elevation), corner of the island toward the viewer
     const aspect = width / height;
     this.camera = new THREE.OrthographicCamera(
       -ISO_FRUSTUM_HALF_H * aspect,
@@ -292,17 +338,16 @@ export class SceneManager {
       6,
       142
     );
-    this.camera.zoom = 2.45;
+    this.camera.zoom = 1.35; // close enough to read the miniatures; zoom out to see the whole island
     this.camera.updateProjectionMatrix();
 
-    const modernCourse = getNileCourse(world.getData().waterMask) === getNileCenterWorldX;
-    const targetStart = modernCourse ? new THREE.Vector3(-3.7, 0.2, -12.0) : new THREE.Vector3(2.2, 0.2, -1.2);
+    const targetStart = new THREE.Vector3(0.5, 0.2, 0.5);
     const isoOffset = ISO_CAMERA_DISTANCE / Math.sqrt(3);
     const horizontal = isoOffset * Math.SQRT2;
     this.camera.position.set(
-      targetStart.x - horizontal * Math.sin(Math.PI / 8),
+      targetStart.x - horizontal * Math.sin(Math.PI / 4),
       targetStart.y + isoOffset,
-      targetStart.z + horizontal * Math.cos(Math.PI / 8)
+      targetStart.z + horizontal * Math.cos(Math.PI / 4)
     );
     this.camera.lookAt(targetStart);
 
@@ -312,8 +357,8 @@ export class SceneManager {
     this.controls.dampingFactor = 0.085;
     this.controls.enablePan = true;
     this.controls.screenSpacePanning = false;
-    this.controls.minZoom = 0.6;
-    this.controls.maxZoom = 3.2;
+    this.controls.minZoom = 0.5;
+    this.controls.maxZoom = 3.6;
     this.controls.minPolarAngle = ISO_POLAR_ANGLE - 0.12;
     this.controls.maxPolarAngle = ISO_POLAR_ANGLE + 0.12;
     this.controls.target.copy(targetStart);
@@ -323,17 +368,22 @@ export class SceneManager {
     this.logicalTarget.copy(this.controls.target);
     this.hasLogicalCamState = true;
 
-    // 5. Sky Dome
-    const sky = createSkyDome();
+    // 5. The void the diorama floats in
+    const sky = createDreamBackdrop();
     this.skyMesh = sky.mesh;
     this.skyUniforms = sky.uniforms;
     this.scene.add(this.skyMesh);
 
-    // 6. Lighting (Hemisphere + Tight 2048x2048 Directional Sun + Max 6 PointLights)
-    this.hemiLight = new THREE.HemisphereLight(0xffe6c6, 0xc69353, 1.65);
+    // 6. Lighting: violet hemisphere shadows, warm peach key light from the upper left,
+    //    pink fill on the opposite faces and max. 6 glow PointLights.
+    this.hemiLight = new THREE.HemisphereLight(0x8a7fd6, 0x3a4a46, 1.15);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xffdfa6, 2.3);
+    this.fillLight = new THREE.DirectionalLight(0xff9fc0, 0.6);
+    this.fillLight.position.set(18, 14, 30);
+    this.scene.add(this.fillLight);
+
+    this.sunLight = new THREE.DirectionalLight(0xffb48a, 2.0);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(SHADOW_MAP_RES, SHADOW_MAP_RES);
     this.sunLight.shadow.camera.near = 12;
@@ -348,22 +398,22 @@ export class SceneManager {
     this.scene.add(this.sunLight.target);
 
     for (let i = 0; i < MAX_NIGHT_POINT_LIGHTS; i++) {
-      const pl = new THREE.PointLight(0xff9c42, 0, 8.5, 1.7);
+      const pl = new THREE.PointLight(0xffa86a, 0, 6.5, 1.6);
       pl.castShadow = false;
       pl.visible = false;
       this.nightPointLights.push(pl);
       this.scene.add(pl);
     }
 
-    // 7. Moisture Texture + Terrain + Nile Water
+    // 7. Moisture texture + meadow terrain + mirror water
     const moistureObj = createMoistureDataTexture();
     this.moistureTexture = moistureObj.texture;
     this.moistureBuffer = moistureObj.buffer;
 
-    const terrainMatObj = createDesertTerrainMaterial(this.moistureTexture, TERRAIN_SPAN);
+    const terrainMatObj = createDreamTerrainMaterial(this.moistureTexture, TERRAIN_SPAN, VOLCANO);
     this.terrainUniforms = terrainMatObj.uniforms;
 
-    const waterMatObj = createNileWaterMaterial(this.moistureTexture, TERRAIN_SPAN);
+    const waterMatObj = createDreamWaterMaterial(this.moistureTexture, TERRAIN_SPAN);
     this.waterUniforms = waterMatObj.uniforms;
 
     const meshes = buildTerrainMeshes(terrainMatObj.material, waterMatObj.material);
@@ -372,17 +422,42 @@ export class SceneManager {
     this.scene.add(this.terrainMesh);
     this.scene.add(this.waterMesh);
 
-    // 8. Buildings, boats and shared prop batches
+    // Raised, buildable terraces share the meadow material (tops = moss, walls = rock).
+    this.terraceMesh = new THREE.Mesh(new THREE.BufferGeometry(), terrainMatObj.material);
+    this.terraceMesh.name = 'DreamTerraces';
+    this.terraceMesh.castShadow = true;
+    this.terraceMesh.receiveShadow = true;
+    this.scene.add(this.terraceMesh);
+
+    // Streams dug on terraces, and the waterfalls where they spill to a lower level
+    this.raisedWaterMesh = new THREE.Mesh(new THREE.BufferGeometry(), createRaisedWaterMaterial(waterMatObj.material));
+    this.raisedWaterMesh.name = 'RaisedStreams';
+    this.raisedWaterMesh.renderOrder = 1;
+    this.raisedWaterMesh.userData.noAO = true;
+    const fallMats = createTerraceFallMaterials(this.frameTime, dreamFxUniforms.uGlow);
+    this.fallSheets = new THREE.Mesh(new THREE.BufferGeometry(), fallMats.sheet);
+    this.fallFoam = new THREE.Mesh(new THREE.BufferGeometry(), fallMats.foam);
+    this.fallSpray = new THREE.Points(new THREE.BufferGeometry(), fallMats.spray);
+    this.fallSheets.renderOrder = 2;
+    this.fallFoam.renderOrder = 2;
+    this.fallSpray.renderOrder = 3;
+    for (const o of [this.fallSheets, this.fallFoam, this.fallSpray]) {
+      o.userData.noAO = true;
+      o.frustumCulled = false;
+    }
+    this.scene.add(this.raisedWaterMesh, this.fallSheets, this.fallFoam, this.fallSpray);
+
+    // 8. Buildings and shared prop batches
     this.propManager = new InstancedPropManager();
     this.scene.add(this.buildingsGroup, this.buildingBatches.root);
     this.scene.add(this.propManager.root);
-    this.scene.add(this.boatsGroup);
 
-    // 9. Ambient Dust Motes
-    const dustObj = this.createAmbientDustMotes();
-    this.dustPoints = dustObj.points;
-    this.dustUniforms = dustObj.uniforms;
-    this.scene.add(this.dustPoints);
+    // 9. Dusk fog banks, drifting light orbs & stardust
+    this.atmosphere = new AtmosphereParticles();
+    this.scene.add(this.atmosphere.root);
+    this.atmosphere.setCloudsVisible(false); // optional, switched on from the HUD
+    // Pollen/fireflies, blossom petals and soap bubbles
+    this.scene.add(this.ambient.root);
 
     // 10. Dashed 3D Selection / Preview Bounding Box + Tinted Footprint Pad
     this.dashedLineMat = new THREE.LineDashedMaterial({
@@ -446,7 +521,7 @@ export class SceneManager {
     this.ghostRoot.visible = false;
     this.scene.add(this.ghostRoot);
 
-    // 12. Sand/Dust Burst Particle System
+    // 12. Petal / sparkle burst particles
     const burstSetup = this.createBurstSystem();
     this.burstPoints = burstSetup.points;
     this.burstPosAttr = burstSetup.posAttr;
@@ -454,89 +529,55 @@ export class SceneManager {
     this.burstSizeAttr = burstSetup.sizeAttr;
     this.scene.add(this.burstPoints);
 
-    // 13. Retro Post-Processing Pipeline (Unsampled RenderTarget)
+    // 13. Post-processing: HDR, multisampled for clean miniature edges
     const composerTarget = new THREE.WebGLRenderTarget(width, height, {
       type: THREE.HalfFloatType,
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
-      samples: 0
+      samples: 4
     });
     this.composer = new EffectComposer(this.renderer, composerTarget);
-    this.composer.setPixelRatio(1);
+    this.composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.composer.setSize(width, height);
 
-    this.pixelatedPass = new RenderPixelatedPass(this.pixelSize, this.scene, this.camera, {
-      depthEdgeStrength: 0.24,
-      normalEdgeStrength: 0.13
+    this.renderPass = new RenderPass(this.scene, this.camera);
+
+    // Soft ambient occlusion grounds the miniature buildings.
+    this.gtaoPass = new DreamGTAOPass(this.scene, this.camera, width, height);
+    this.gtaoPass.updateGtaoMaterial({
+      radius: 0.45,
+      distanceExponent: 1.4,
+      thickness: 1.2,
+      scale: 1.0,
+      samples: 12,
+      distanceFallOff: 1.0,
+      screenSpaceRadius: false
     });
+    this.gtaoPass.blendIntensity = 0.85;
 
-    // Exclude non-solid overlays/lines/particles from normal override pass
-    const origPixRender = this.pixelatedPass.render.bind(this.pixelatedPass);
-    this.pixelatedPass.render = (renderer, writeBuffer, readBuffer, deltaTime, maskActive) => {
-      const prevSky = this.skyMesh.visible;
-      const prevDust = this.dustPoints.visible;
-      const prevBurst = this.burstPoints.visible;
-      const prevGhost = this.ghostRoot.visible;
-      const prevSelBox = this.selectionBoxGroup.visible;
-
-      const origRender = renderer.render;
-      renderer.render = (s: THREE.Object3D, c: THREE.Camera) => {
-        if ((s as THREE.Scene).overrideMaterial) {
-          const prevShadowAuto = renderer.shadowMap.autoUpdate;
-          renderer.shadowMap.autoUpdate = false;
-          this.skyMesh.visible = false;
-          this.dustPoints.visible = false;
-          this.burstPoints.visible = false;
-          this.ghostRoot.visible = false;
-          this.selectionBoxGroup.visible = false;
-          const prevWater = this.waterMesh.visible;
-          this.waterMesh.visible = false;
-          origRender.call(renderer, s, c);
-          renderer.shadowMap.autoUpdate = prevShadowAuto;
-          this.waterMesh.visible = prevWater;
-          this.skyMesh.visible = prevSky;
-          this.dustPoints.visible = prevDust;
-          this.burstPoints.visible = prevBurst;
-          this.ghostRoot.visible = prevGhost;
-          this.selectionBoxGroup.visible = prevSelBox;
-        } else {
-          origRender.call(renderer, s, c);
-        }
-      };
-
-      try {
-        origPixRender(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
-      } finally {
-        renderer.render = origRender;
-      }
-    };
-
-    this.regularRenderPass = new RenderPass(this.scene, this.camera);
-    this.regularRenderPass.enabled = false;
-
+    // High threshold: only orbs, portals, lamps and lit windows halate.
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(1, width >> 1), Math.max(1, height >> 1)),
-      0.26,
-      0.45,
-      0.88
+      0.5,
+      0.65,
+      1.05
     );
-    this.bloomPass.enabled = false;
 
-    const ditherObj = createRetroDitherPass();
-    this.retroDitherPass = ditherObj.pass;
-    this.retroDitherUniforms = ditherObj.uniforms;
-    this.retroDitherUniforms.uPixelSize.value = this.pixelSize;
+    const gradeObj = createDreamGradePass();
+    this.gradePass = gradeObj.pass;
+    this.gradeUniforms = gradeObj.uniforms;
 
-    const outputPass = new OutputPass();
-
-    this.composer.addPass(this.pixelatedPass);
-    this.composer.addPass(this.regularRenderPass);
+    this.composer.addPass(this.renderPass);
+    this.composer.addPass(this.gtaoPass);
     this.composer.addPass(this.bloomPass);
-    this.composer.addPass(outputPass);
-    this.composer.addPass(this.retroDitherPass);
+    this.composer.addPass(this.gradePass);
+    this.composer.addPass(new OutputPass());
 
-    // 14. Initial world sync
+    // 14. Initial world sync, then the diorama frame (its rim never changes)
     this.rebuildTerrain();
+    this.islandSkirt = buildIslandSkirt(this.terrainMesh.geometry, this.frameTime);
+    this.waterfalls = buildWaterfallSheets(this.frameTime);
+    this.scene.add(this.islandSkirt, ...this.waterfalls);
     this.syncObjects({});
     this.applyAtmosphere();
 
@@ -555,7 +596,7 @@ export class SceneManager {
       this.updateHoverAndPreview();
     });
 
-    (window as unknown as { __nileGetRenderStats?: () => RenderStats }).__nileGetRenderStats =
+    (window as unknown as { __dreamGetRenderStats?: () => RenderStats }).__dreamGetRenderStats =
       () => this.getRenderStats();
 
     const dom = this.renderer.domElement;
@@ -572,45 +613,20 @@ export class SceneManager {
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     window.addEventListener('resize', this.handleResize);
 
-    this.setRetroEnabled(this.retroEnabled);
+    this.handleResize();
     this.animate();
   }
 
-  // --- Retro Pipeline Controls ---
-  public isRetroEnabled(): boolean {
-    return this.retroEnabled;
+  public setCloudsEnabled(enabled: boolean): void {
+    this.atmosphere.setCloudsVisible(enabled);
   }
 
-  public setRetroEnabled(enabled: boolean): void {
-    this.retroEnabled = enabled;
-    const pr = enabled ? 1 : Math.min(window.devicePixelRatio, 2);
-    this.renderer.setPixelRatio(pr);
-    this.composer.setPixelRatio(pr);
-
-    this.pixelatedPass.enabled = enabled;
-    this.retroDitherPass.enabled = enabled;
-    this.regularRenderPass.enabled = !enabled;
-
-    this.handleResize();
+  public isBloomEnabled(): boolean {
+    return this.bloomEnabled;
   }
 
-  public getPixelSize(): number {
-    return this.pixelSize;
-  }
-
-  public setPixelSize(size: number): void {
-    const clamped = Math.max(1, Math.min(4, Math.round(size)));
-    this.pixelSize = clamped;
-    this.pixelatedPass.setPixelSize(clamped);
-    this.retroDitherUniforms.uPixelSize.value = clamped;
-  }
-
-  public isNightBloomEnabled(): boolean {
-    return this.nightBloomEnabled;
-  }
-
-  public setNightBloomEnabled(enabled: boolean): void {
-    this.nightBloomEnabled = enabled;
+  public setBloomEnabled(enabled: boolean): void {
+    this.bloomEnabled = enabled;
     this.updateBloomActivation();
   }
 
@@ -624,11 +640,8 @@ export class SceneManager {
   }
 
   private updateBloomActivation(): void {
-    const isDuskOrNight = this.currentNightFactor > 0.12;
-    this.bloomPass.enabled = this.nightBloomEnabled && isDuskOrNight;
-    if (this.bloomPass.enabled) {
-      this.bloomPass.strength = THREE.MathUtils.lerp(0.08, 0.28, this.currentNightFactor);
-    }
+    this.bloomPass.enabled = this.bloomEnabled;
+    this.bloomPass.strength = this.bloomStrength;
   }
 
   public setGridMode(mode: GridMode): void {
@@ -678,7 +691,6 @@ export class SceneManager {
 
   private updateBuildingDrawMatrices(): void {
     this.buildingsGroup.updateMatrixWorld();
-    this.boatsGroup.updateMatrixWorld();
     this.buildingBatches.update();
   }
 
@@ -758,11 +770,19 @@ export class SceneManager {
     const def = getBuildingDefinition(b.type);
     if (!def) return;
 
-    const title =
-      def.maxLevel > 1 ? `${def.label} (Stufe ${b.level}/${def.maxLevel})` : def.label;
-    const clickHint = b.level < def.maxLevel ? 'Klick: Ausbauen • '
+    const context = this.lastResolver?.contexts.get(b.id);
+    const ensemble = def.stackable ? context?.ensemble : undefined;
+    const title = b.storeys
+      ? `Glas & Wohnen · ${b.level}/${def.maxLevel} Geschosse`
+      : ensemble
+      ? `${ensemble.label}${ensemble.size > 1 ? ` · ${ensemble.size} Module` : ''} · ${b.level}/${def.maxLevel} Geschosse`
+      : def.maxLevel > 1 ? `${def.label} (Stufe ${b.level}/${def.maxLevel})` : def.label;
+    const clickHint = b.level < def.maxLevel ? (def.stackable ? 'Klick: Aufstocken • ' : 'Klick: Ausbauen • ')
       : def.supportsVariantCycle ? 'Klick: Variante • ' : '';
-    const subtitle = subtitleOverride ?? `${clickHint}Ziehen: Verschieben`;
+    const status = context?.slideRoute
+      ? context.slideRoute.flowing ? 'Wasser läuft · ' : 'Turm und Becken verbinden · '
+      : '';
+    const subtitle = subtitleOverride ?? `${status}${clickHint}Ziehen: Verschieben`;
 
     const anchor = new THREE.Vector3(
       worldX + fpW * 0.25,
@@ -781,72 +801,6 @@ export class SceneManager {
       title,
       subtitle
     });
-  }
-
-  private createAmbientDustMotes() {
-    const geo = new THREE.BufferGeometry();
-    const basePos = new Float32Array(AMBIENT_DUST_COUNT * 3);
-    const seeds = new Float32Array(AMBIENT_DUST_COUNT);
-
-    for (let i = 0; i < AMBIENT_DUST_COUNT; i++) {
-      basePos[i * 3] = (Math.random() - 0.5) * 40;
-      basePos[i * 3 + 1] = 0.45 + Math.random() * 4.2;
-      basePos[i * 3 + 2] = (Math.random() - 0.5) * 40;
-      seeds[i] = Math.random() * 100.0;
-    }
-
-    geo.setAttribute('position', new THREE.BufferAttribute(basePos, 3));
-    geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
-
-    const uniforms = {
-      uTime: { value: 0 },
-      uWindStrength: { value: 0.45 },
-      uDustColor: { value: new THREE.Color(0xffe4a8) },
-      uOpacity: { value: 0.14 }
-    };
-
-    const mat = new THREE.ShaderMaterial({
-      uniforms,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      vertexShader: /* glsl */ `
-        attribute float aSeed;
-        uniform float uTime;
-        uniform float uWindStrength;
-        varying float vTwinkle;
-
-        void main() {
-          vec3 p = position;
-          float drift = uTime * (0.22 + uWindStrength * 0.45);
-          p.x = mod(p.x + 20.0 + drift + sin(uTime * 0.45 + aSeed) * 0.8, 40.0) - 20.0;
-          p.z = mod(p.z + 20.0 + drift * 0.4 + cos(uTime * 0.38 + aSeed) * 0.8, 40.0) - 20.0;
-          p.y += sin(uTime * 0.7 + aSeed * 3.1) * 0.22;
-
-          vTwinkle = 0.35 + 0.65 * sin(uTime * 1.9 + aSeed * 7.3);
-
-          vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
-          gl_PointSize = 1.5;
-          gl_Position = projectionMatrix * mvPos;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform vec3 uDustColor;
-        uniform float uOpacity;
-        varying float vTwinkle;
-
-        void main() {
-          float d = length(gl_PointCoord - vec2(0.5));
-          if (d > 0.5) discard;
-          gl_FragColor = vec4(uDustColor, (1.0 - d * 2.0) * vTwinkle * uOpacity);
-        }
-      `
-    });
-
-    const points = new THREE.Points(geo, mat);
-    points.frustumCulled = false;
-    points.renderOrder = 5;
-    return { points, uniforms };
   }
 
   private createBurstSystem() {
@@ -880,9 +834,8 @@ export class SceneManager {
       fragmentShader: /* glsl */ `
         varying vec3 vColor;
         void main() {
-          vec2 c = abs(gl_PointCoord - vec2(0.5));
-          if (max(c.x, c.y) > 0.45) discard;
-          gl_FragColor = vec4(vColor, 0.82);
+          if (length(gl_PointCoord - vec2(0.5)) > 0.5) discard;
+          gl_FragColor = vec4(vColor * 1.4, 0.85 * (1.0 - smoothstep(0.25, 0.5, length(gl_PointCoord - 0.5))));
         }
       `
     });
@@ -898,7 +851,7 @@ export class SceneManager {
     worldY: number,
     worldZ: number,
     footprintRadius = 0.6,
-    palette: 'sand' | 'water' | 'gold' = 'sand'
+    palette: 'petal' | 'water' | 'gold' = 'petal'
   ): void {
     const count = Math.min(34, Math.round(14 + footprintRadius * 12));
     for (let i = 0; i < count; i++) {
@@ -911,10 +864,10 @@ export class SceneManager {
 
       const col =
         palette === 'water'
-          ? new THREE.Color().setHSL(0.52 + Math.random() * 0.04, 0.48, 0.68)
+          ? new THREE.Color().setHSL(0.5 + Math.random() * 0.06, 0.5, 0.72)
           : palette === 'gold'
-          ? new THREE.Color().setHSL(0.11 + Math.random() * 0.03, 0.68, 0.72)
-          : new THREE.Color().setHSL(0.09 + Math.random() * 0.03, 0.45, 0.7);
+          ? new THREE.Color().setHSL(0.08 + Math.random() * 0.04, 0.9, 0.7)
+          : new THREE.Color().setHSL(0.92 + Math.random() * 0.1, 0.65, 0.8);
 
       this.burstParticles.push({
         pos: new THREE.Vector3(
@@ -964,75 +917,6 @@ export class SceneManager {
     this.burstSizeAttr.needsUpdate = true;
   }
 
-  private syncFeluccaFleet(): void {
-    const buildings = this.world.getData().buildings;
-    const dockCount = buildings.filter((b) => b.type === 'nile_dock').length;
-    const targetCount = 2 + Math.min(2, Math.max(0, dockCount - 1));
-
-    while (this.feluccas.length > targetCount) {
-      const removed = this.feluccas.pop();
-      if (removed) {
-        this.boatsGroup.remove(removed.mesh);
-      }
-    }
-
-    const configs = [
-      { lane: -0.82, reverse: false, startT: 0.36, speed: 0.022, seed: 8101 },
-      { lane: 0.84, reverse: true, startT: 0.44, speed: 0.019, seed: 8202 },
-      { lane: 0.08, reverse: false, startT: 0.62, speed: 0.025, seed: 8303 },
-      { lane: -0.22, reverse: true, startT: 0.18, speed: 0.021, seed: 8404 }
-    ];
-
-    const course = getNileCourse(this.world.getData().waterMask);
-    if (course !== this.boatCourse) {
-      this.feluccas.forEach((boat, i) => {
-        boat.spline = createNileBoatSpline(configs[i].lane, configs[i].reverse, course);
-      });
-      this.boatCourse = course;
-    }
-    while (this.feluccas.length < targetCount) {
-      const idx = this.feluccas.length;
-      const cfg = configs[idx % configs.length];
-      const mesh = buildFeluccaMesh(cfg.seed);
-      const spline = createNileBoatSpline(cfg.lane, cfg.reverse, course);
-      this.boatsGroup.add(mesh);
-      this.feluccas.push({
-        mesh,
-        spline,
-        progress: cfg.startT,
-        baseSpeed: cfg.speed,
-        bobPhase: idx * 1.9
-      });
-    }
-  }
-
-  private updateFeluccas(dt: number, elapsed: number, windStrength: number): void {
-    const speedMult = 0.78 + windStrength * 0.65;
-    const pos = new THREE.Vector3();
-    const lookTarget = new THREE.Vector3();
-
-    for (const boat of this.feluccas) {
-      boat.progress = (boat.progress + boat.baseSpeed * speedMult * dt) % 1.0;
-      const t = boat.progress;
-      const tAhead = Math.min(0.999, t + 0.008);
-
-      boat.spline.getPointAt(t, pos);
-      boat.spline.getPointAt(tAhead, lookTarget);
-
-      const bobY = Math.sin(elapsed * 2.2 + boat.bobPhase) * (0.014 + windStrength * 0.012);
-      boat.mesh.position.set(pos.x, 0.02 + bobY, pos.z);
-      boat.mesh.lookAt(lookTarget.x, 0.02 + bobY, lookTarget.z);
-      boat.mesh.rotation.z +=
-        Math.sin(elapsed * 1.7 + boat.bobPhase) * (0.03 + windStrength * 0.04);
-
-      const edgeFade = Math.min(
-        THREE.MathUtils.smoothstep(t, 0.0, 0.05),
-        THREE.MathUtils.smoothstep(1.0 - t, 0.0, 0.05)
-      );
-      boat.mesh.scale.setScalar(Math.max(0.001, edgeFade));
-    }
-  }
-
   private rebuildNightLightAnchors(): void {
     const anchors: NightLightAnchor[] = [];
     const camTarget = this.logicalTarget;
@@ -1052,7 +936,7 @@ export class SceneManager {
         worldPos,
         color,
         priority,
-        flicker: priority >= 3
+        flicker: priority >= 2
       });
     }
 
@@ -1066,7 +950,7 @@ export class SceneManager {
   }
 
   private updateNightPointLights(elapsed: number): void {
-    const glow = THREE.MathUtils.smoothstep(this.currentNightFactor, 0.16, 0.7);
+    const glow = THREE.MathUtils.smoothstep(this.currentGlow, 0.15, 0.9);
 
     for (let i = 0; i < MAX_NIGHT_POINT_LIGHTS; i++) {
       const light = this.nightPointLights[i];
@@ -1082,10 +966,9 @@ export class SceneManager {
       light.position.copy(anchor.worldPos);
       light.color.setHex(anchor.color);
 
-      const flickerMod = anchor.flicker
-        ? 0.88 + Math.sin(elapsed * 10.5 + i * 2.3) * 0.14 + Math.cos(elapsed * 16.7) * 0.06
-        : 1.0;
-      light.intensity = glow * 1.65 * flickerMod;
+      // Orbs and portals breathe slowly instead of flickering like fire.
+      const breathe = anchor.flicker ? 0.85 + Math.sin(elapsed * 0.9 + i * 2.3) * 0.15 : 1.0;
+      light.intensity = glow * 1.9 * breathe;
     }
   }
 
@@ -1172,7 +1055,7 @@ export class SceneManager {
   }
 
   /**
-   * Finds a placed building either via direct 3D mesh raycast (so tall pyramids/obelisks/temples
+   * Finds a placed building either via direct 3D mesh raycast (so tall spires/arches/doors
    * are clickable anywhere on their silhouette!) or ground tile fallback.
    */
   private pickPlacedBuildingUnderCursor(): PlacedBuilding | undefined {
@@ -1194,7 +1077,7 @@ export class SceneManager {
       }
     }
 
-    const groundHit = this.raycastWorldPlane(DRY_LAND_HEIGHT);
+    const groundHit = this.raycastGround();
     if (groundHit) {
       const gx = Math.floor(groundHit.x + HALF_GRID);
       const gz = Math.floor(groundHit.z + HALF_GRID);
@@ -1209,13 +1092,13 @@ export class SceneManager {
     const def = getBuildingDefinition(drag.type);
     if (!def) return;
 
-    const planeY = def.placementRule === 'water' ? 0.0 : DRY_LAND_HEIGHT;
-    const hit = this.raycastWorldPlane(planeY);
+    const hit = this.raycastGround();
     if (!hit) return;
 
     const fp = getEffectiveFootprint(def, drag.targetRotation);
     const gx = Math.round(hit.x - drag.grabOffsetX + HALF_GRID - fp.w * 0.5);
     const gz = Math.round(hit.z - drag.grabOffsetZ + HALF_GRID - fp.d * 0.5);
+    const planeY = this.baseYFor(def, gx, gz);
 
     if (gx !== drag.origGridX || gz !== drag.origGridZ) {
       drag.hasMoved = true;
@@ -1276,7 +1159,7 @@ export class SceneManager {
     if (def && liveMesh) {
       const fp = getEffectiveFootprint(def, drag.origRotation);
       const center = gridToWorldCenter(drag.origGridX, drag.origGridZ, fp.w, fp.d);
-      const planeY = def.placementRule === 'water' ? 0.0 : DRY_LAND_HEIGHT;
+      const planeY = this.baseYFor(def, drag.origGridX, drag.origGridZ);
       liveMesh.position.set(center.x, planeY, center.z);
       liveMesh.rotation.y = -drag.origRotation * (Math.PI * 0.5);
     }
@@ -1298,11 +1181,19 @@ export class SceneManager {
   private paintToPointer(): void {
     const stroke = this.stroke;
     if (!stroke) return;
-    const y = stroke.tool === 'demolish' ? DRY_LAND_HEIGHT * 0.5 : DRY_LAND_HEIGHT;
-    const hit = this.raycastWorldPlane(y);
+    const hit = this.raycastGround();
     if (!hit) return;
+    if (!stroke.last && isSlideTrack(stroke.tool)) {
+      const start = this.pickPlacedBuildingUnderCursor();
+      if (start && isSlideModule(start.type)) {
+        const center = gridToWorldCenter(start.gridX, start.gridZ);
+        stroke.slideOffset = { x: center.x - hit.x, z: center.z - hit.z };
+      }
+    }
     const end: BrushPoint = {
-      x: hit.x + HALF_GRID, z: hit.z + HALF_GRID, screenX: this.pointerNdc.x, screenY: this.pointerNdc.y
+      x: hit.x + HALF_GRID + (stroke.slideOffset?.x ?? 0),
+      z: hit.z + HALF_GRID + (stroke.slideOffset?.z ?? 0),
+      screenX: this.pointerNdc.x, screenY: this.pointerNdc.y
     };
     const cells = crossedTiles(stroke.last ?? end, end).filter(({ gx, gz }) => {
       const index = cellIndex(gx, gz);
@@ -1314,13 +1205,19 @@ export class SceneManager {
     if (!cells.length) return;
     const painted = this.world.paintTiles(stroke.tool, cells, this.previewRotation, !stroke.recorded);
     if (!painted.length) return;
+    const continued = stroke.recorded;
     stroke.recorded = true;
     const canal = stroke.tool === 'dig_canal';
     for (const { gx, gz } of painted) {
       const c = gridToWorldCenter(gx, gz);
-      this.spawnBurst(c.x, canal ? 0.05 : DRY_LAND_HEIGHT, c.z, 0.65, canal ? 'water' : 'sand');
+      const lvl = this.world.getLevelAt(gx, gz);
+      this.spawnBurst(c.x, canal ? lvl * TERRACE_STEP + 0.05 : terraceTopY(lvl), c.z, 0.65, canal ? 'water' : 'petal');
     }
-    this.callbacks.onActionSound?.(canal ? 'canal' : stroke.tool === 'demolish' ? 'demolish' : 'build');
+    const terrace = stroke.tool === 'raise_terrace' || stroke.tool === 'lower_terrace';
+    this.callbacks.onActionSound?.(
+      canal ? 'canal' : stroke.tool === 'demolish' ? 'demolish' : terrace ? 'upgrade' : 'build',
+      { buildingType: stroke.tool, brush: { count: painted.length, continued } }
+    );
   }
 
   private onPointerMove = (e: PointerEvent): void => {
@@ -1394,7 +1291,7 @@ export class SceneManager {
         const def = getBuildingDefinition(picked.type)!;
         const fp = getEffectiveFootprint(def, picked.rotation);
         const center = gridToWorldCenter(picked.gridX, picked.gridZ, fp.w, fp.d);
-        const hit = this.raycastWorldPlane(def.placementRule === 'water' ? 0 : DRY_LAND_HEIGHT);
+        const hit = this.raycastWorldPlane(this.baseYFor(def, picked.gridX, picked.gridZ));
         this.selectedBuildingId = picked.id;
         this.draggingBuilding = {
           id: picked.id,
@@ -1450,17 +1347,17 @@ export class SceneManager {
         if (moved && def) {
           const fp = getEffectiveFootprint(def, moved.rotation);
           const center = gridToWorldCenter(moved.gridX, moved.gridZ, fp.w, fp.d);
-          const planeY = def.placementRule === 'water' ? 0.0 : DRY_LAND_HEIGHT;
+          const planeY = this.baseYFor(def, moved.gridX, moved.gridZ);
           this.buildingMeshes.get(drag.id)?.position.set(center.x, planeY, center.z);
-          this.spawnBurst(center.x, planeY, center.z, Math.max(fp.w, fp.d) * 0.65, 'sand');
-          this.callbacks.onActionSound?.('build');
+          this.spawnBurst(center.x, planeY, center.z, Math.max(fp.w, fp.d) * 0.65, 'petal');
+          this.callbacks.onActionSound?.('build', { buildingType: moved.type });
           this.rebuildNightLightAnchors();
         } else {
           // Revert back to original cell cleanly
           if (def && liveMesh) {
             const fp = getEffectiveFootprint(def, drag.origRotation);
             const center = gridToWorldCenter(drag.origGridX, drag.origGridZ, fp.w, fp.d);
-            const planeY = def.placementRule === 'water' ? 0.0 : DRY_LAND_HEIGHT;
+            const planeY = this.baseYFor(def, drag.origGridX, drag.origGridZ);
             liveMesh.position.set(center.x, planeY, center.z);
             liveMesh.rotation.y = -drag.origRotation * (Math.PI * 0.5);
           }
@@ -1469,8 +1366,9 @@ export class SceneManager {
       } else {
         const b = this.world.getData().buildings.find(item => item.id === drag.id);
         if (b && def && b.level < def.maxLevel) {
-          this.world.placeOrUpgradeBuilding(b.type, b.gridX, b.gridZ, b.rotation);
-          this.callbacks.onActionSound?.('upgrade');
+          const type = storeyType(b, b.level - 1);
+          const result = this.world.placeOrUpgradeBuilding(type, b.gridX, b.gridZ, b.rotation);
+          if (result) this.callbacks.onActionSound?.('upgrade', { buildingType: type });
         } else if (this.world.cycleVariant(drag.id)) {
           this.callbacks.onActionSound?.('rotate');
         }
@@ -1570,7 +1468,7 @@ export class SceneManager {
         if (def) {
           const fp = getEffectiveFootprint(def, targetBld.rotation);
           const center = gridToWorldCenter(targetBld.gridX, targetBld.gridZ, fp.w, fp.d);
-          const planeY = def.placementRule === 'water' ? 0.0 : DRY_LAND_HEIGHT;
+          const planeY = this.baseYFor(def, targetBld.gridX, targetBld.gridZ);
           const bHeight = this.buildingHeights.get(targetBld.id) ?? 0.9;
 
           this.setDashedSelectionBox(
@@ -1623,7 +1521,7 @@ export class SceneManager {
       return;
     }
 
-    const cursorHit = this.raycastWorldPlane(DRY_LAND_HEIGHT);
+    const cursorHit = this.raycastGround();
     if (cursorHit) {
       this.terrainUniforms.uHoverPos.value.set(cursorHit.x, cursorHit.z);
       this.terrainUniforms.uHoverActive.value = 1.0;
@@ -1655,12 +1553,13 @@ export class SceneManager {
 
       this.setGhostColors(valid, false, true);
       this.ghostPadMesh.scale.set(0.96, 1, 0.96);
-      this.ghostRoot.position.set(center.x, DRY_LAND_HEIGHT, center.z);
+      const tileY = terraceTopY(this.world.getLevelAt(gx, gz));
+      this.ghostRoot.position.set(center.x, tileY, center.z);
       this.ghostModelHolder.rotation.y = 0;
       this.ghostRoot.visible = true;
       this.setDashedSelectionBox(
         center.x,
-        DRY_LAND_HEIGHT,
+        tileY,
         center.z,
         1,
         0.35,
@@ -1673,16 +1572,69 @@ export class SceneManager {
       this.callbacks.onHoverChange?.({
         visible: true,
         valid,
-        label: 'Kanal graben',
+        label: 'Wasserlauf graben',
         hint: valid
-          ? 'Klicken oder ziehen, um einen Kanal zu graben'
-          : 'Nur auf freiem, trockenem Wüstenboden möglich'
+          ? 'Klicken oder ziehen, um einen stillen Wasserlauf zu graben'
+          : 'Nur auf freier, trockener Wiese möglich – auf Terrassen stürzt das Wasser an den Kanten hinab'
+      });
+      return;
+    }
+
+    if (this.activeTool === 'raise_terrace' || this.activeTool === 'lower_terrace') {
+      if (!cursorHit) {
+        this.ghostRoot.visible = false;
+        this.selectionBoxGroup.visible = false;
+        return;
+      }
+      const gx = Math.floor(cursorHit.x + HALF_GRID);
+      const gz = Math.floor(cursorHit.z + HALF_GRID);
+      this.hoveredGrid = { gx, gz };
+      if (!isInsideGrid(gx, gz)) {
+        this.ghostRoot.visible = false;
+        this.selectionBoxGroup.visible = false;
+        return;
+      }
+      const raise = this.activeTool === 'raise_terrace';
+      const valid = this.world.canShapeTerrace(gx, gz, raise ? 1 : -1);
+      const level = this.world.getLevelAt(gx, gz);
+      const center = gridToWorldCenter(gx, gz, 1, 1);
+      this.ensureGhostModel('tool_canal', () => {
+        const ring = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.1, 0.84));
+        ring.position.y = 0.05;
+        return ring;
+      });
+      this.setGhostColors(valid, false, true);
+      this.ghostPadMesh.scale.set(0.96, 1, 0.96);
+      const tileY = terraceTopY(level);
+      this.ghostRoot.position.set(center.x, tileY, center.z);
+      this.ghostModelHolder.rotation.y = 0;
+      this.ghostRoot.visible = true;
+      this.setDashedSelectionBox(
+        center.x,
+        raise ? tileY : terraceTopY(Math.max(0, level - 1)),
+        center.z,
+        1,
+        TERRACE_STEP,
+        1,
+        valid ? 0xe9d5ff : 0xfca5a5,
+        valid ? 0xc084fc : 0xf87171,
+        0.15
+      );
+      this.callbacks.onHoverChange?.({
+        visible: true,
+        valid,
+        label: raise ? 'Terrasse anheben' : 'Terrasse absenken',
+        hint: valid
+          ? `Ebene ${level} → ${level + (raise ? 1 : -1)} · klicken oder ziehen`
+          : raise
+            ? (level >= MAX_TERRACE_LEVEL ? 'Höchste Ebene erreicht' : 'Nur auf freier, trockener Wiese möglich')
+            : (level === 0 ? 'Schon auf der untersten Ebene' : 'Erst das Bauwerk entfernen')
       });
       return;
     }
 
     if (this.activeTool === 'demolish') {
-      const hit = this.raycastWorldPlane(DRY_LAND_HEIGHT * 0.5);
+      const hit = this.raycastGround();
       if (!hit) {
         this.ghostRoot.visible = false;
         this.selectionBoxGroup.visible = false;
@@ -1707,12 +1659,14 @@ export class SceneManager {
         const fp = def ? getEffectiveFootprint(def, targetBld.rotation) : { w: 1, d: 1 };
         const center = gridToWorldCenter(targetBld.gridX, targetBld.gridZ, fp.w, fp.d);
         const h = this.buildingHeights.get(targetBld.id) ?? 0.9;
+        const topStorey = Boolean(def?.stackable && targetBld.level > 1);
+        const base = def ? this.baseYFor(def, targetBld.gridX, targetBld.gridZ) : DRY_LAND_HEIGHT;
         this.setDashedSelectionBox(
           center.x,
-          DRY_LAND_HEIGHT,
+          topStorey ? base + (targetBld.level - 1) * TERRACE_STEP : base,
           center.z,
           fp.w,
-          h,
+          topStorey ? TERRACE_STEP + 0.1 : h,
           fp.d,
           0xfca5a5,
           0xf87171,
@@ -1738,10 +1692,12 @@ export class SceneManager {
         valid: canDemo,
         label: 'Abriss / Zuschütten',
         hint: targetBld
-          ? 'Klicken oder ziehen, um Bauwerke abzutragen'
+          ? (getBuildingDefinition(targetBld.type)?.stackable && targetBld.level > 1
+            ? `Oberstes Geschoss abtragen (${targetBld.level} → ${targetBld.level - 1})`
+            : 'Klicken oder ziehen, um Bauwerke abzutragen')
           : canDemo
-          ? 'Klicken, um Kanal wieder mit Wüstensand zu füllen'
-          : 'Kein Bauwerk oder künstlicher Kanal auf dieser Kachel'
+          ? 'Klicken, um den Wasserlauf wieder mit Wiese zu füllen'
+          : 'Kein Bauwerk oder gegrabener Wasserlauf auf dieser Kachel'
       });
       return;
     }
@@ -1753,8 +1709,7 @@ export class SceneManager {
       return;
     }
 
-    const planeY = def.placementRule === 'water' ? 0.0 : DRY_LAND_HEIGHT;
-    const hit = this.raycastWorldPlane(planeY);
+    const hit = this.raycastGround();
     if (!hit) {
       this.ghostRoot.visible = false;
       this.selectionBoxGroup.visible = false;
@@ -1762,11 +1717,35 @@ export class SceneManager {
     }
 
     const fp = getEffectiveFootprint(def, this.previewRotation);
-    const gx = Math.round(hit.x + HALF_GRID - fp.w * 0.5);
-    const gz = Math.round(hit.z + HALF_GRID - fp.d * 0.5);
+    const slideTool = isSlideTrack(def.id);
+    const picked = def.stackable || (slideTool && !this.stroke) ? this.pickPlacedBuildingUnderCursor() : undefined;
+    const targetModule = picked && (slideTool ? isSlideTrack(picked.type) : getBuildingDefinition(picked.type)?.stackable)
+      ? picked : undefined;
+    const slideOffset = this.stroke?.slideOffset;
+    const gx = targetModule?.gridX ?? Math.round(hit.x + HALF_GRID + (slideOffset?.x ?? 0) - fp.w * 0.5);
+    const gz = targetModule?.gridZ ?? Math.round(hit.z + HALF_GRID + (slideOffset?.z ?? 0) - fp.d * 0.5);
+    let planeY = this.baseYFor(def, gx, gz);
     this.hoveredGrid = { gx, gz };
 
     const check = this.world.validatePlacement(def.id, gx, gz, this.previewRotation);
+
+    if (check.replaceBuildingId) {
+      const target = this.world.getBuildingAt(gx, gz)!;
+      const ctx = this.lastResolver?.contexts.get(target.id);
+      const center = gridToWorldCenter(gx, gz);
+      this.ensureGhostModel(`${def.id}_replace_${target.id}_${JSON.stringify(ctx)}`, () => def.buildMesh(target.seed, 1, ctx));
+      this.setGhostColors(true, true);
+      this.ghostPadMesh.scale.set(0.98, 1, 0.98);
+      this.ghostRoot.position.set(center.x, planeY, center.z);
+      this.ghostModelHolder.rotation.y = -target.rotation * Math.PI / 2;
+      this.ghostRoot.visible = true;
+      this.setDashedSelectionBox(center.x, planeY, center.z, 1, Math.max(def.previewHeight ?? 0.6,
+        (ctx?.slideRoute?.height ?? 0) + 0.35), 1, 0xfde047, 0xfbbf24, 0.14);
+      this.callbacks.onHoverChange?.({
+        visible: true, valid: true, isUpgrade: true, label: def.label, hint: 'Abschnitt übermalen, um die Bauform zu wechseln'
+      });
+      return;
+    }
 
     if (check.upgradeBuildingId) {
       const target = this.world
@@ -1776,9 +1755,10 @@ export class SceneManager {
         const targetFp = getEffectiveFootprint(def, target.rotation);
         const center = gridToWorldCenter(target.gridX, target.gridZ, targetFp.w, targetFp.d);
         const nextLevel = Math.min(def.maxLevel, target.level + 1);
-        this.ensureGhostModel(`${def.id}_lv${nextLevel}`, () =>
-          def.buildMesh(target.seed, nextLevel)
-        );
+        planeY = this.baseYFor(def, target.gridX, target.gridZ);
+        if (def.stackable) planeY += target.level * TERRACE_STEP;
+        const ghostLevel = def.stackable ? 1 : nextLevel;
+        this.ensureGhostModel(`${def.id}_lv${ghostLevel}_${target.seed}`, () => def.buildMesh(target.seed, ghostLevel));
         this.setGhostColors(true, true);
         this.ghostPadMesh.scale.set(targetFp.w * 1.02, 1, targetFp.d * 1.02);
         this.ghostRoot.position.set(center.x, planeY, center.z);
@@ -1790,7 +1770,7 @@ export class SceneManager {
           planeY,
           center.z,
           targetFp.w,
-          2.35,
+          def.stackable ? TERRACE_STEP + 0.1 : 2.35,
           targetFp.d,
           0xfde047,
           0xfbbf24,
@@ -1801,8 +1781,9 @@ export class SceneManager {
           visible: true,
           valid: true,
           isUpgrade: true,
-          label: `${def.label} ausbauen (Stufe ${nextLevel}/${def.maxLevel})`,
-          hint: 'Klicken zum monumentalen Ausbau!'
+          label: def.stackable ? `${def.label} · Geschoss ${nextLevel}/${def.maxLevel}`
+            : `${def.label} ausbauen (Stufe ${nextLevel}/${def.maxLevel})`,
+          hint: def.stackable ? 'Klicken, um dieses Modul oben aufzusetzen' : 'Klicken, um höher in den Traum zu wachsen'
         });
         return;
       }
@@ -1819,16 +1800,7 @@ export class SceneManager {
     this.ghostModelHolder.rotation.y = -displayRot * (Math.PI * 0.5);
     this.ghostRoot.visible = true;
 
-    const previewHeight =
-      def.id === 'pyramid' || def.id === 'obelisk'
-        ? 1.95
-        : def.id === 'column_temple' || def.id === 'sphinx'
-        ? 1.25
-        : def.id === 'sandstone_path'
-        ? 0.12
-        : def.id === 'oasis_farm'
-        ? 0.45
-        : 1.05;
+    const previewHeight = def.previewHeight ?? 1.05;
 
     this.setDashedSelectionBox(
       center.x,
@@ -1847,7 +1819,8 @@ export class SceneManager {
       valid: check.valid,
       label: def.label,
       hint: check.valid
-        ? isBrushTool(this.activeTool) ? 'Klicken oder ziehen zum Platzieren · [R] Drehen'
+        ? isSlideTrack(this.activeTool) ? 'Die Strecke vom Rutschenturm zum Auslaufbecken ziehen'
+          : isBrushTool(this.activeTool) ? 'Klicken oder ziehen zum Platzieren · [R] Drehen'
           : 'Klick: Platzieren · [R] / Rechtsklick: Drehen · [Esc]: Auswahl/Verschieben'
         : check.reason || 'Platzierung hier blockiert'
     });
@@ -1868,15 +1841,16 @@ export class SceneManager {
       const def = getBuildingDefinition(res.building.type);
       const fp = def ? getEffectiveFootprint(def, res.building.rotation) : { w: 1, d: 1 };
       const c = gridToWorldCenter(res.building.gridX, res.building.gridZ, fp.w, fp.d);
-      const baseY = def?.placementRule === 'water' ? 0.05 : DRY_LAND_HEIGHT;
+      const baseY = def ? this.baseYFor(def, res.building.gridX, res.building.gridZ) + 0.05 : DRY_LAND_HEIGHT;
       this.spawnBurst(
         c.x,
         baseY,
         c.z,
         Math.max(fp.w, fp.d) * 0.72,
-        res.action === 'upgraded' ? 'gold' : 'sand'
+        res.action === 'upgraded' ? 'gold' : 'petal'
       );
-      this.callbacks.onActionSound?.(res.action === 'upgraded' ? 'upgrade' : 'build');
+      this.callbacks.onActionSound?.(res.action === 'upgraded' ? 'upgrade' : 'build',
+        { buildingType: storeyType(res.building, res.building.level - 1) });
     } else {
       this.callbacks.onActionSound?.('invalid');
     }
@@ -1888,26 +1862,59 @@ export class SceneManager {
       this.terrainMesh.geometry,
       this.moistureTexture,
       this.moistureBuffer,
-      data.waterMask,
+      baseWaterMask(data.levelMask, data.waterMask),
       data.buildings
     );
+    this.terraceMesh.geometry.dispose();
+    this.terraceMesh.geometry = buildTerraceGeometry(data.levelMask, data.waterMask);
+    this.raisedWaterMesh.geometry.dispose();
+    this.raisedWaterMesh.geometry = buildRaisedWaterGeometry(data.levelMask, data.waterMask);
+    const falls = buildTerraceFalls(data.levelMask, data.waterMask);
+    for (const [obj, geo] of [[this.fallSheets, falls.sheets], [this.fallFoam, falls.foam], [this.fallSpray, falls.spray]] as const) {
+      obj.geometry.dispose();
+      obj.geometry = geo;
+    }
+    this.atmosphere.rebuild(baseWaterMask(data.levelMask, data.waterMask), (x, z) => this.groundAt(x, z));
+    this.ambient.rebuildSpecks(data.waterMask, (x, z) => this.groundAt(x, z));
+  }
+
+  /** Height of whatever the ground is at (x, z): meadow, stream bed or terrace top. */
+  private groundAt(x: number, z: number): number {
+    const data = this.world.getData();
+    return groundHeightAt(this.terrainMesh.geometry, data.levelMask, data.waterMask, x, z);
+  }
+
+  /** Where a building's origin sits: water plane, or the top of its terrace. */
+  private baseYFor(def: BuildingDefinition, gx: number, gz: number): number {
+    if (def.placementRule === 'water') return this.world.getLevelAt(gx, gz) * TERRACE_STEP;
+    return terraceTopY(this.world.getLevelAt(gx, gz));
+  }
+
+  /** Cursor on the real ground (terrain, terrace tops and walls, water surface). */
+  private raycastGround(): THREE.Vector3 | null {
+    if (!this.hasPointer) return null;
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const hits = this.raycaster.intersectObjects([this.terrainMesh, this.terraceMesh, this.raisedWaterMesh, this.waterMesh], false);
+    const hit = hits[0];
+    if (!hit) return this.raycastWorldPlane(DRY_LAND_HEIGHT);
+    const p = hit.point.clone();
+    // A hit on a terrace wall belongs to the raised tile behind it.
+    const n = hit.face?.normal;
+    if (n && hit.object === this.terraceMesh && Math.abs(n.y) < 0.5) p.addScaledVector(n, -0.02);
+    return p;
   }
 
   private collectAnimatedSceneNodes(): void {
     this.windCrowns = [];
-    this.fireEmbers = [];
-    const scan = (root: THREE.Object3D) => {
-      root.traverse((obj) => {
-        if (obj.userData.isWindCrown) {
-          this.windCrowns.push(obj);
-        }
-        if (obj.userData.isFireEmber && (obj as THREE.Mesh).isMesh) {
-          this.fireEmbers.push(obj as THREE.Mesh);
-        }
-      });
-    };
-    scan(this.buildingsGroup);
-    scan(this.boatsGroup);
+    this.floatingOrbs = [];
+    this.hoverers = [];
+    this.rideAnimations = [];
+    this.buildingsGroup.traverse((obj) => {
+      if (obj.userData.isHovering) this.hoverers.push(obj);
+      if (obj.userData.isWindCrown) this.windCrowns.push(obj);
+      if (obj.userData.isFloatingOrb) this.floatingOrbs.push(obj);
+      if (typeof obj.userData.animateRide === 'function') this.rideAnimations.push(obj.userData.animateRide);
+    });
   }
 
   private syncObjects(opts: {
@@ -1920,13 +1927,14 @@ export class SceneManager {
     const upgradedBldSet = new Set(opts.upgradedBuildingIds ?? []);
 
     const resolver = new AdjacencyResolver(data);
+    this.lastResolver = resolver;
     for (const [id, mesh] of this.buildingMeshes) {
       if (!resolver.contexts.has(id)) this.removeBuildingMesh(id, mesh);
     }
     const bbox = new THREE.Box3();
     for (const b of data.buildings) {
       const ctx = resolver.contexts.get(b.id)!;
-      const key = JSON.stringify([b.type, b.gridX, b.gridZ, b.level, b.seed, ctx]);
+      const key = JSON.stringify([b.type, b.gridX, b.gridZ, b.level, b.storeys, b.seed, ctx]);
       if (key === this.renderKeys.get(b.id)) continue;
       const old = this.buildingMeshes.get(b.id);
       if (old) this.removeBuildingMesh(b.id, old);
@@ -1942,11 +1950,28 @@ export class SceneManager {
     }
 
     updateContactShade(this.moistureTexture, this.moistureBuffer, data.buildings);
-    this.propManager.rebuild(data, resolver.occupancy, (x, z) => terrainHeightAt(this.terrainMesh.geometry, x, z));
-    this.syncFeluccaFleet();
-    this.buildingBatches.sync(this.buildingsGroup, this.boatsGroup);
+    this.propManager.rebuild(data, resolver.occupancy, (x, z) => this.groundAt(x, z));
+    this.buildingBatches.sync(this.buildingsGroup);
     this.collectAnimatedSceneNodes();
     this.rebuildNightLightAnchors();
+    this.refreshAmbientEmitters();
+  }
+
+  /** Blossom trees shed petals, filled pools release soap bubbles. */
+  private refreshAmbientEmitters(): void {
+    const trees: THREE.Vector4[] = [];
+    const pools: THREE.Vector3[] = [];
+    const up = new THREE.Vector3(0, 1, 0);
+    for (const mesh of this.buildingMeshes.values()) {
+      const petal = mesh.userData.petalEmitter as THREE.Vector3 | undefined;
+      const bubble = mesh.userData.bubbleEmitter as THREE.Vector3 | undefined;
+      if (petal) {
+        const p = petal.clone().applyAxisAngle(up, mesh.rotation.y).add(mesh.position);
+        trees.push(new THREE.Vector4(p.x, p.y, p.z, mesh.position.y));
+      }
+      if (bubble) pools.push(bubble.clone().applyAxisAngle(up, mesh.rotation.y).add(mesh.position));
+    }
+    this.ambient.setEmitters(trees, pools);
   }
 
   private removeBuildingMesh(id: string, mesh: THREE.Group): void {
@@ -1964,9 +1989,21 @@ export class SceneManager {
 
     const fp = getEffectiveFootprint(def, b.rotation);
     const center = gridToWorldCenter(b.gridX, b.gridZ, fp.w, fp.d);
-    const group = def.buildMesh(b.seed, b.level, adjacency);
+    const group = adjacency.sections ? new THREE.Group() : def.buildMesh(b.seed, b.level, adjacency);
+    for (const section of adjacency.sections ?? []) {
+      const sectionDef = getBuildingDefinition(section.type)!;
+      const mesh = sectionDef.buildMesh(b.seed, section.level, section.context);
+      mesh.position.y = section.offset * TERRACE_STEP;
+      group.add(mesh);
+      const light = mesh.userData.nightLightOffset as THREE.Vector3 | undefined;
+      if (light && !group.userData.nightLightOffset) {
+        group.userData.nightLightOffset = light.clone().add(mesh.position);
+        group.userData.nightLightColor = mesh.userData.nightLightColor;
+        group.userData.nightLightPriority = mesh.userData.nightLightPriority;
+      }
+    }
 
-    const baseY = def.placementRule === 'water' ? 0.0 : DRY_LAND_HEIGHT;
+    const baseY = this.baseYFor(def, b.gridX, b.gridZ);
     group.position.set(center.x, baseY, center.z);
     group.rotation.y = -b.rotation * (Math.PI * 0.5);
     return group;
@@ -1985,96 +2022,63 @@ export class SceneManager {
 
   private applyAtmosphere(): void {
     const { timeOfDay, windStrength } = this.world.getData().atmosphere;
+    const look = moodLook(timeOfDay);
+    // The false mirror: water reflects the sky of the opposite mood.
+    const mirror = moodLook(mirrorMood(timeOfDay));
 
-    const sunAngle = (timeOfDay - 0.25) * Math.PI * 2;
-    const sunElevation = Math.sin(sunAngle + Math.PI * 0.24);
-    const sunAzimuth = Math.cos(sunAngle + Math.PI * 0.24);
+    this.currentGlow = look.glow;
+    this.activeLightDir.copy(look.sunDir);
 
-    const sunDir = new THREE.Vector3(
-      0.70 + sunAzimuth * 0.24,
-      Math.max(-0.45, sunElevation * 0.78),
-      0.36 + Math.sin(sunAngle * 0.5) * 0.22
-    ).normalize();
+    this.sunLight.color.copy(look.sunColor);
+    this.sunLight.intensity = look.sunIntensity;
+    this.fillLight.color.copy(look.fillColor);
+    this.fillLight.intensity = look.fillIntensity;
+    this.hemiLight.color.copy(look.hemiSky);
+    this.hemiLight.groundColor.copy(look.hemiGround);
+    this.hemiLight.intensity = look.hemiIntensity;
+    this.fog.color.copy(look.fogColor);
+    this.fog.density = look.fogDensity;
+    this.renderer.toneMappingExposure = look.exposure;
 
-    const moonDir = new THREE.Vector3(
-      -sunDir.x,
-      Math.max(0.3, -sunDir.y + 0.35),
-      -sunDir.z
-    ).normalize();
+    sharedWindowMaterial.emissiveIntensity = look.glow * 2.6;
+    sharedWindowMaterial.color.copy(look.windowColor);
+    sharedLampMaterial.emissiveIntensity = 0.6 + look.glow * 2.8;
+    for (const mat of allOrbMaterials()) {
+      mat.emissiveIntensity = (mat.userData.baseEmissive as number ?? 3.2) * (0.55 + look.glow * 0.6);
+    }
+    dreamFxUniforms.uGlow.value = look.glow;
+    dreamFxUniforms.uMood.value = timeOfDay;
+    // Cloud shadows only read where there is a sun to cast them
+    cloudFx.uCloudShadow.value = 0.5 * (1 - look.night) * Math.min(1, look.sunIntensity / 2.2);
 
-    const nightFactor = THREE.MathUtils.smoothstep(-sunDir.y, -0.08, 0.2);
-    this.currentNightFactor = nightFactor;
+    this.skyUniforms.uTop.value.copy(look.skyTop);
+    this.skyUniforms.uBottom.value.copy(look.skyBottom);
+    this.skyUniforms.uGlow.value.copy(look.skyGlow);
+    this.skyUniforms.uStars.value = look.stars;
 
-    const goldenFactor =
-      (1.0 - THREE.MathUtils.smoothstep(Math.abs(sunDir.y - 0.26), 0.0, 0.36)) *
-      (1.0 - nightFactor * 0.85);
-
-    const dawnAccent =
-      Math.max(0, 1.0 - Math.abs(timeOfDay - 0.16) / 0.08) * (1.0 - nightFactor * 0.6);
-
-    const noonZenith = new THREE.Color(0x568cb5);
-    const noonHorizon = new THREE.Color(0xe6dcc8);
-    const goldZenith = new THREE.Color(0x5b7fa1);
-    const goldHorizon = new THREE.Color(0xeabf86);
-    const dawnHorizon = new THREE.Color(0xe69a88);
-    const nightZenith = new THREE.Color(0x0b1322);
-    const nightHorizon = new THREE.Color(0x18263d);
-
-    const zenithCol = noonZenith
-      .clone()
-      .lerp(goldZenith, goldenFactor)
-      .lerp(nightZenith, nightFactor);
-
-    const horizonCol = noonHorizon
-      .clone()
-      .lerp(goldHorizon, goldenFactor)
-      .lerp(dawnHorizon, dawnAccent * 0.5)
-      .lerp(nightHorizon, nightFactor);
-
-    const sunCol = new THREE.Color(0xfff0d6)
-      .lerp(new THREE.Color(0xf6be77), goldenFactor)
-      .lerp(new THREE.Color(0xf09f89), dawnAccent * 0.4)
-      .lerp(new THREE.Color(0x6e8ec4), nightFactor);
-
-    this.activeLightDir.copy(nightFactor > 0.65 ? moonDir : sunDir);
-    this.sunLight.color.copy(sunCol);
-    this.sunLight.intensity = THREE.MathUtils.lerp(2.05, 0.38, nightFactor);
-
-    this.hemiLight.color.setHex(0xffe6c6).lerp(nightZenith, nightFactor * 0.94);
-    this.hemiLight.groundColor
-      .setHex(0xc69353)
-      .lerp(new THREE.Color(0x1c2233), nightFactor * 0.85);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(1.65, 0.31, nightFactor);
-
-    const fogCol = horizonCol.clone().lerp(new THREE.Color(0xe8c999), 0.54 * (1 - nightFactor));
-    this.fog.color.copy(fogCol);
-
-    const windowGlow = THREE.MathUtils.smoothstep(nightFactor, 0.14, 0.68);
-    sharedWindowMaterial.emissiveIntensity = windowGlow * 2.2;
-    sharedWindowMaterial.color.setHex(windowGlow > 0.12 ? 0xffbe6b : 0x382619);
-
-    this.dustUniforms.uWindStrength.value = windStrength;
-    this.dustUniforms.uDustColor.value
-      .setHex(0xffe19c)
-      .lerp(new THREE.Color(0x88b4ff), nightFactor * 0.65);
-    this.dustUniforms.uOpacity.value = THREE.MathUtils.lerp(0.14, 0.06, nightFactor);
-
-    this.skyUniforms.uSunDir.value.copy(sunDir);
-    this.skyUniforms.uMoonDir.value.copy(moonDir);
-    this.skyUniforms.uSkyZenith.value.copy(zenithCol);
-    this.skyUniforms.uSkyHorizon.value.copy(horizonCol);
-    this.skyUniforms.uSkyGround.value.copy(fogCol);
-    this.skyUniforms.uSunGlowColor.value.copy(sunCol);
-    this.skyUniforms.uNightFactor.value = nightFactor;
-
-    this.waterUniforms.uSunDir.value.copy(this.activeLightDir);
-    this.waterUniforms.uSunColor.value.copy(sunCol);
-    this.waterUniforms.uSkyHorizonColor.value.copy(horizonCol);
-    this.waterUniforms.uSkyZenithColor.value.copy(zenithCol);
-    this.waterUniforms.uFogColor.value.copy(fogCol);
+    this.waterUniforms.uSunDir.value.copy(look.sunDir);
+    this.waterUniforms.uSunColor.value.copy(look.sunColor);
     this.waterUniforms.uWindStrength.value = windStrength;
-    this.waterUniforms.uNightFactor.value = nightFactor;
+    this.waterUniforms.uNightFactor.value = look.night;
+    this.waterUniforms.uMirrorZenith.value.copy(mirror.skyTop);
+    this.waterUniforms.uMirrorHorizon.value.copy(mirror.skyBottom).lerp(mirror.skyGlow, 0.35);
+    this.waterUniforms.uMirrorStars.value = Math.max(0.15, mirror.stars);
+    this.waterUniforms.uMirrorMoon.value.copy(mirror.skyGlow).lerp(new THREE.Color(1, 1, 1), 0.5);
+    this.terrainUniforms.uNightTint.value = look.night;
 
+    this.gradeUniforms.uTint.value.copy(look.gradeTint);
+
+    this.atmosphere.setLook({
+      fogColor: look.fogPuffColor,
+      fogOpacity: look.fogPuffOpacity,
+      voidCloudColor: look.voidCloud,
+      orbGlow: look.glow,
+      dustColor: look.dustColor,
+      dustOpacity: look.dustOpacity
+    });
+    this.ambient.setLook({ night: Math.min(1, look.night * 1.25), wind: windStrength });
+
+    this.bloomStrength = look.bloomStrength;
     this.updateBloomActivation();
     this.updateNightPointLights(this.clock.elapsedTime);
   }
@@ -2101,31 +2105,6 @@ export class SceneManager {
       .copy(snappedShadowTarget)
       .addScaledVector(this.activeLightDir, 56);
     this.sunLight.target.updateMatrixWorld();
-
-    if (!this.retroEnabled) return;
-
-    this.camera.updateMatrixWorld();
-    const e = this.camera.matrixWorld.elements;
-    const camRight = new THREE.Vector3(e[0], e[1], e[2]).normalize();
-    const camUp = new THREE.Vector3(e[4], e[5], e[6]).normalize();
-
-    const w = Math.max(1, this.container.clientWidth);
-    const h = Math.max(1, this.container.clientHeight);
-    const lowW = Math.max(1, Math.floor(w / this.pixelSize));
-    const lowH = Math.max(1, Math.floor(h / this.pixelSize));
-
-    const worldPerPixelX = (this.camera.right - this.camera.left) / this.camera.zoom / lowW;
-    const worldPerPixelY = (this.camera.top - this.camera.bottom) / this.camera.zoom / lowH;
-
-    const curU = this.camera.position.dot(camRight);
-    const curV = this.camera.position.dot(camUp);
-
-    const snappedU = Math.round(curU / worldPerPixelX) * worldPerPixelX;
-    const snappedV = Math.round(curV / worldPerPixelY) * worldPerPixelY;
-
-    this.camera.position.addScaledVector(camRight, snappedU - curU);
-    this.camera.position.addScaledVector(camUp, snappedV - curV);
-    this.camera.updateMatrixWorld();
   }
 
   private updateSpringAnimations(dt: number): void {
@@ -2145,6 +2124,27 @@ export class SceneManager {
         anim.object.scale.set(sxz, Math.max(0.05, sy), sxz);
       }
     }
+  }
+
+  private updateVendingAudio(elapsed: number): void {
+    const report = this.callbacks.onVendingProximity;
+    if (!report || elapsed < this.nextVendingCheck) return;
+    this.nextVendingCheck = elapsed + 0.1;
+    const range = 4.5;
+    let nearest = range;
+    let pan = 0;
+    const right = this.camera.matrixWorld.elements;
+    for (const building of this.world.getData().buildings) {
+      if (building.type !== 'vending_machine') continue;
+      const { x, z } = gridToWorldCenter(building.gridX, building.gridZ);
+      const dx = x - this.logicalTarget.x;
+      const dz = z - this.logicalTarget.z;
+      const distance = Math.hypot(dx, dz) * 1.65 / this.camera.zoom;
+      if (distance >= nearest) continue;
+      nearest = distance;
+      pan = THREE.MathUtils.clamp((dx * right[0] + dz * right[2]) / range, -0.8, 0.8);
+    }
+    report((1 - nearest / range) ** 2, pan);
   }
 
   private animate = (): void => {
@@ -2175,6 +2175,7 @@ export class SceneManager {
     this.logicalCamPos.copy(this.camera.position);
     this.logicalTarget.copy(this.controls.target);
     this.applyCameraAndShadowTexelSnapping();
+    this.updateVendingAudio(elapsed);
 
     this.skyMesh.position.copy(this.logicalTarget);
 
@@ -2195,7 +2196,7 @@ export class SceneManager {
         if (b && def) {
           const fp = getEffectiveFootprint(def, b.rotation);
           const center = gridToWorldCenter(b.gridX, b.gridZ, fp.w, fp.d);
-          const planeY = def.placementRule === 'water' ? 0.0 : DRY_LAND_HEIGHT;
+          const planeY = this.baseYFor(def, b.gridX, b.gridZ);
           this.emitBuildingTooltip(b, center.x, planeY, center.z, fp.w, fp.d);
         }
       }
@@ -2204,7 +2205,11 @@ export class SceneManager {
     this.terrainUniforms.uTime.value = elapsed;
     this.waterUniforms.uTime.value = elapsed;
     this.skyUniforms.uTime.value = elapsed;
-    this.dustUniforms.uTime.value = elapsed;
+    this.frameTime.value = elapsed;
+    dreamFxUniforms.uTime.value = elapsed;
+    this.cloudClock += dt * (0.6 + this.world.getData().atmosphere.windStrength);
+    cloudFx.uCloudTime.value = this.cloudClock;
+    this.gradeUniforms.uTime.value = elapsed;
 
     if (this.ghostRoot.visible) {
       this.ghostRingMat.opacity = 0.24 + Math.sin(elapsed * 4.5) * 0.08;
@@ -2221,15 +2226,27 @@ export class SceneManager {
       crown.rotation.x = Math.cos(elapsed * swaySpeed * 0.78 + phase) * swayAmp * 0.65;
     }
 
-    for (const ember of this.fireEmbers) {
-      const phase = (ember.userData.firePhase as number) || 0;
-      const flicker =
-        0.88 + Math.sin(elapsed * 11.0 + phase) * 0.16 + Math.cos(elapsed * 17.3) * 0.08;
-      ember.scale.set(flicker, 0.9 + flicker * 0.22, flicker);
+    // Orbs hover and breathe; each has its own phase so the city never moves in lockstep.
+    for (const orb of this.floatingOrbs) {
+      const phase = (orb.userData.orbPhase as number) || 0;
+      const baseY = (orb.userData.baseY as number) ?? orb.position.y;
+      orb.position.y = baseY + Math.sin(elapsed * 0.8 + phase) * 0.06;
+      const pulse = 1 + Math.sin(elapsed * 1.3 + phase * 1.7) * 0.05;
+      orb.scale.setScalar(pulse);
     }
 
-    this.updateFeluccas(dt, elapsed, wind);
-    if (this.currentNightFactor > 0.1) {
+    // Floating rocks drift up and down and turn ever so slowly.
+    for (const rock of this.hoverers) {
+      const phase = (rock.userData.orbPhase as number) || 0;
+      const baseY = (rock.userData.baseY as number) ?? rock.position.y;
+      rock.position.y = baseY + Math.sin(elapsed * 0.45 + phase) * 0.09;
+      rock.rotation.z = Math.sin(elapsed * 0.3 + phase) * 0.03;
+    }
+
+    for (const animateRide of this.rideAnimations) animateRide(elapsed);
+    this.atmosphere.update(elapsed, wind);
+    this.ambient.update(elapsed);
+    if (this.currentGlow > 0.05) {
       this.updateNightPointLights(elapsed);
     }
     this.updateSpringAnimations(dt);
@@ -2258,7 +2275,7 @@ export class SceneManager {
       if (!this.loggedInitialPerf && elapsed > 0.5) {
         this.loggedInitialPerf = true;
         console.info(
-          `[Nile Haven] renderer.info.render.calls = ${this.lastRenderStats.calls}, triangles = ${this.lastRenderStats.triangles}, bloomPass.enabled = ${this.bloomPass.enabled}`
+          `[Dreamcore Haven] renderer.info.render.calls = ${this.lastRenderStats.calls}, triangles = ${this.lastRenderStats.triangles}, bloomPass.enabled = ${this.bloomPass.enabled}`
         );
       }
     }
@@ -2275,7 +2292,7 @@ export class SceneManager {
     this.camera.bottom = -ISO_FRUSTUM_HALF_H;
     this.camera.updateProjectionMatrix();
 
-    const pr = this.retroEnabled ? 1 : Math.min(window.devicePixelRatio, 2);
+    const pr = Math.min(window.devicePixelRatio, 2);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h);
 
@@ -2283,6 +2300,10 @@ export class SceneManager {
     this.composer.setSize(w, h);
 
     this.bloomPass.resolution.set(Math.max(1, w >> 1), Math.max(1, h >> 1));
+    this.skyUniforms.uResolution.value.set(w, h);
+    this.gradeUniforms.uAspect.value = aspect;
+    this.gradeUniforms.uTexel.value.set(1 / (w * pr), 1 / (h * pr));
+    fallFxUniforms.uViewportHeight.value = h * pr;
   };
 
   public dispose(): void {
@@ -2304,8 +2325,9 @@ export class SceneManager {
     this.unsubscribeWorld();
     this.buildingBatches.dispose();
     this.propManager.dispose();
+    this.atmosphere.dispose();
+    this.ambient.dispose();
     this.controls.dispose();
-    this.pixelatedPass.dispose();
     this.composer.dispose();
     this.renderer.dispose();
   }

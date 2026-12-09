@@ -1,0 +1,376 @@
+import * as THREE from 'three';
+import type { AdjacencyContext } from '../AdjacencyResolver';
+import { createRng } from '../../utils/prng';
+import { TERRACE_STEP } from '../../state/worldState';
+import {
+  PASTEL,
+  StaticGeometryBatcher,
+  elsewhereMaterial,
+  orbMaterial,
+  pastelMaterial,
+  pick,
+  sharedLampMaterial,
+  sharedWindowMaterial
+} from './buildingBuilders';
+
+// ---------------------------------------------------------------------------
+// Wohnmodul: stackable 1×1 house modules that fuse into one building
+// ---------------------------------------------------------------------------
+//
+// Every house tile is a cube module; its level is the number of storeys.
+// Neighbouring modules merge storey by storey: no wall between them, one
+// continuous roof, windows and doors only on the outside. The roof of a lower
+// neighbour becomes a terrace with a railing, reached by a glazed door.
+// One storey is exactly one terrace step, so houses climbing the terraces
+// fuse into a hillside settlement.
+
+const INSET = 0.07; // free edge between the facade and the tile border
+const PLINTH = 0.04;
+const ARCADE_DEPTH = 0.17; // how far an arcade's ground-floor wall steps back
+const FLOAT_LIFT = 0.2;    // gap under a floating top storey
+
+const WALL_COLORS = [PASTEL.mint, PASTEL.mustard, PASTEL.peach, PASTEL.pink, PASTEL.lilac, PASTEL.coral, PASTEL.salmon, PASTEL.rose];
+const ACCENTS = [PASTEL.cream, PASTEL.cream, PASTEL.coral, PASTEL.lilac, PASTEL.mustard, PASTEL.rose];
+
+// Grid sides in resolver order: N, E, S, W
+const SIDES = [
+  { dx: 0, dz: -1 },
+  { dx: 1, dz: 0 },
+  { dx: 0, dz: 1 },
+  { dx: -1, dz: 0 }
+] as const;
+
+type Facade = 'ribbon' | 'pair' | 'slots' | 'porthole' | 'blind';
+const FACADES: Facade[] = ['ribbon', 'ribbon', 'pair', 'pair', 'slots', 'porthole', 'blind'];
+
+function tint(color: number, towardsCream: number): number {
+  const c = new THREE.Color(color).lerp(new THREE.Color(PASTEL.cream), towardsCream);
+  // Quantise so the pastel material cache stays small.
+  const q = (v: number) => Math.round(v * 24) / 24;
+  return new THREE.Color(q(c.r), q(c.g), q(c.b)).getHex();
+}
+
+function rotateMask(mask: number, rotation: number): number {
+  return ((mask >> rotation) | (mask << (4 - rotation))) & 15;
+}
+
+export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: AdjacencyContext): THREE.Group {
+  const STOREY = TERRACE_STEP;
+  const group = new THREE.Group();
+  const batch = new StaticGeometryBatcher();
+  const floors = Math.max(1, Math.min(4, level));
+  const rng = createRng(seed);
+
+  // One palette per connected ensemble keeps it readable as one building.
+  const pal = createRng(adjacency?.ensemble?.seed ?? seed);
+  const baseWall = pick(pal, WALL_COLORS);
+  const altWall = pick(pal, WALL_COLORS.filter(c => c !== baseWall));
+  const accent = pastelMaterial(pick(pal, ACCENTS));
+  const trim = pastelMaterial(PASTEL.cream);
+
+  const ms = adjacency?.moduleSides ?? [null, null, null, null];
+  const mergedAt = (side: number, storey: number) => {
+    const joined = adjacency?.joinedStoreys?.[storey];
+    if (joined !== undefined) return (joined & (1 << side)) !== 0;
+    const n = ms[side];
+    return Boolean(n && n[0] <= storey && n[1] >= storey + 1);
+  };
+  const extent = (side: number, storey: number) => (mergedAt(side, storey) ? 0.5 : 0.5 - INSET);
+
+  // Door side: towards a path if possible, otherwise the placed front.
+  let doorSide = -1;
+  const pathSides = (adjacency?.pavedNeighborMask ?? 0) | (adjacency?.pathConnectMask ?? 0);
+  for (let i = 0; i < 4; i++) if (pathSides & (1 << i) && !mergedAt(i, 0)) { doorSide = i; break; }
+  if (doorSide < 0) {
+    const rotation = adjacency?.rotation ?? 0;
+    for (let i = 0; i < 4; i++) if (rotateMask(1 << i, rotation) === 4 && !mergedAt(i, 0)) doorSide = i;
+  }
+  if (doorSide < 0) for (let i = 0; i < 4; i++) if (!mergedAt(i, 0)) { doorSide = i; break; }
+
+  // Plinth under the exposed ground floor
+  if (!adjacency?.upperSection) {
+    const e = [0, 1, 2, 3].map(i => (mergedAt(i, 0) ? 0.5 : 0.5 - INSET + 0.03));
+    batch.add(trim, new THREE.BoxGeometry(e[1] + e[3], PLINTH, e[0] + e[2]), {
+      pos: [(e[1] - e[3]) / 2, PLINTH / 2, (e[2] - e[0]) / 2]
+    });
+  }
+
+  // Dreamcore break: in some ensembles the fourth storey hovers above a glowing seam.
+  const floating = floors === 4 && createRng((adjacency?.ensemble?.seed ?? seed) * 3 + 17)() < 0.45;
+  const topBatch = floating ? new StaticGeometryBatcher() : batch;
+  const floater = new THREE.Group();
+  if (floating) {
+    floater.position.y = FLOAT_LIFT;
+    floater.userData.isHovering = true;
+    floater.userData.baseY = FLOAT_LIFT;
+    floater.userData.orbPhase = ((adjacency?.ensemble?.seed ?? seed) % 628) / 100;
+    const e = [0, 1, 2, 3].map(i => extent(i, 3) - (mergedAt(i, 3) ? 0 : 0.05));
+    batch.add(orbMaterial(0xffb8e8), new THREE.BoxGeometry(e[1] + e[3], 0.025, e[0] + e[2]), {
+      pos: [(e[1] - e[3]) / 2, 3 * STOREY + 0.05, (e[2] - e[0]) / 2]
+    });
+  }
+
+  let terraceDoorPlaced = false;
+  let lightOffset = new THREE.Vector3(0, 0.3, 0);
+
+  const arcadeMask = adjacency?.arcadeMask ?? 0;
+  const arcadeAt = (side: number) => (arcadeMask & (1 << side)) !== 0 && !mergedAt(side, 0);
+
+  for (let k = 0; k < floors; k++) {
+    const y0 = k * STOREY;
+    const B = floating && k === 3 ? topBatch : batch;
+    const host = floating && k === 3 ? floater : group;
+    const full = [0, 1, 2, 3].map(i => extent(i, k));
+    // On the ground floor an arcade side steps the wall back behind a row of columns.
+    const e = full.map((v, i) => (k === 0 && arcadeAt(i) ? v - ARCADE_DEPTH : v));
+    const colorHash = (seed * 31 + k * 7) % 9;
+    const wallColor = tint(colorHash === 0 ? altWall : baseWall, Math.min(0.3, k * 0.1));
+    const wall = pastelMaterial(wallColor);
+    const cx = (e[1] - e[3]) / 2, cz = (e[2] - e[0]) / 2;
+    const sx = e[1] + e[3], sz = e[0] + e[2];
+
+    B.add(wall, new THREE.BoxGeometry(sx, STOREY, sz), { pos: [cx, y0 + STOREY / 2, cz] });
+
+    // Storey band: overhangs on the outside, flush where the building continues.
+    // Over an arcade it spans the full depth and forms the gallery ceiling.
+    const o = [0, 1, 2, 3].map(i => (mergedAt(i, k) ? 0 : 0.018));
+    const bx = full[1] + full[3], bz = full[0] + full[2];
+    const bcx = (full[1] - full[3]) / 2, bcz = (full[2] - full[0]) / 2;
+    // The band rises a few millimetres above the wall top so the two never share a plane
+    // (coplanar faces flicker against each other on every roof).
+    B.add(trim, new THREE.BoxGeometry(bx + o[1] + o[3], 0.04, bz + o[0] + o[2]), {
+      pos: [bcx + (o[1] - o[3]) / 2, y0 + STOREY - 0.012, bcz + (o[2] - o[0]) / 2]
+    });
+
+    if (k === 0) {
+      for (let i = 0; i < 4; i++) {
+        if (!arcadeAt(i)) continue;
+        const { dx, dz } = SIDES[i];
+        const line = full[i] - 0.04;
+        // Columns on a half-tile rhythm, so neighbouring modules continue the gallery.
+        for (const t of [-0.25, 0.25]) {
+          B.addRepeated(trim, new THREE.CylinderGeometry(0.032, 0.036, STOREY - 0.035, 10), {
+            pos: dx ? [dx * line, (STOREY - 0.035) / 2, t] : [t, (STOREY - 0.035) / 2, dz * line]
+          });
+        }
+      }
+    }
+
+    // Facades on every exposed side of this storey
+    for (let i = 0; i < 4; i++) {
+      if (mergedAt(i, k)) continue;
+      const { dx, dz } = SIDES[i];
+      const span = dx ? sz : sx;
+      const mid = dx ? cz : cx;
+      const at = (along: number, y: number, depth = 0.005): [number, number, number] =>
+        dx ? [dx * (e[i] + depth), y, mid + along] : [mid + along, y, dz * (e[i] + depth)];
+      const box = (w: number, h: number, t = 0.02) =>
+        dx ? new THREE.BoxGeometry(t, h, w) : new THREE.BoxGeometry(w, h, t);
+
+      const n = ms[i];
+      const facesTerrace = Boolean(n && n[1] === k && n[0] < k);
+      const winY = y0 + STOREY * 0.55;
+
+      if ((adjacency?.mixedStoreys?.[k] ?? 0) & (1 << i)) {
+        B.add(trim, box(0.27, 0.35, 0.027), { pos: at(0, y0 + 0.175, 0.014) });
+        B.add(sharedWindowMaterial, box(0.18, 0.28, 0.014), { pos: at(0, y0 + 0.16, 0.029) });
+        continue;
+      }
+
+      if (k === 0 && i === doorSide && !adjacency?.upperSection) {
+        const off = (rng() > 0.5 ? -1 : 1) * span * 0.18;
+        B.add(accent, box(0.15, 0.27, 0.03), { pos: at(off, 0.135 + PLINTH * 0.5, 0.01) });
+        B.add(trim, box(0.24, 0.025, 0.12), { pos: at(off, 0.32, 0.05) });
+        B.add(sharedWindowMaterial, box(0.12, 0.12), { pos: at(-off, winY) });
+        lightOffset = new THREE.Vector3(...at(off, 0.3, 0.25));
+        continue;
+      }
+
+      if (facesTerrace && !terraceDoorPlaced) {
+        // Glazed door onto the neighbour's roof terrace
+        terraceDoorPlaced = true;
+        B.add(sharedWindowMaterial, box(0.16, 0.3), { pos: at(0, y0 + 0.17) });
+        B.add(trim, box(0.22, 0.025, 0.06), { pos: at(0, y0 + 0.34, 0.03) });
+        continue;
+      }
+
+      const faceRng = createRng(seed * 13 + i * 5 + k);
+      const facade = FACADES[Math.floor(faceRng() * FACADES.length)];
+      const oddity = faceRng();
+
+      if (k >= 2 && oddity < 0.12) {
+        // Dreamcore break: a door high up the facade, with no balcony and nowhere to go
+        B.add(accent, box(0.15, 0.27, 0.03), { pos: at(0, y0 + 0.155, 0.01) });
+        B.add(trim, box(0.2, 0.03, 0.035), { pos: at(0, y0 + 0.3, 0.015) });
+        B.addRepeated(sharedLampMaterial, new THREE.SphereGeometry(0.025, 8, 6), { pos: at(0, y0 + 0.36, 0.03) });
+        continue;
+      }
+      if (facade === 'blind' && oddity < 0.6) {
+        // Dreamcore break: a window onto a sky that is not this one
+        const view = new THREE.Mesh(new THREE.PlaneGeometry(0.17, 0.24), elsewhereMaterial(seed % 3));
+        view.position.set(...at(0, winY - 0.02, 0.012));
+        view.rotation.y = [Math.PI, Math.PI / 2, 0, -Math.PI / 2][i];
+        host.add(view);
+        B.add(trim, box(0.21, 0.28, 0.012), { pos: at(0, winY - 0.02, 0.003) });
+        continue;
+      }
+      if (facade === 'ribbon') {
+        B.add(sharedWindowMaterial, box(span * 0.62, 0.09), { pos: at(0, winY) });
+      } else if (facade === 'pair') {
+        for (const s of [-1, 1]) B.add(sharedWindowMaterial, box(0.12, 0.13), { pos: at(s * span * 0.22, winY) });
+      } else if (facade === 'slots') {
+        for (const s of [-1, 0, 1]) B.add(sharedWindowMaterial, box(0.06, 0.22), { pos: at(s * span * 0.25, y0 + STOREY * 0.48) });
+      } else if (facade === 'porthole') {
+        const disc = new THREE.CylinderGeometry(0.075, 0.075, 0.02, 18);
+        B.add(sharedWindowMaterial, disc, { pos: at(0, winY), rot: dx ? [0, 0, Math.PI / 2] : [Math.PI / 2, 0, 0] });
+        B.add(trim, new THREE.CylinderGeometry(0.095, 0.095, 0.012, 18), {
+          pos: at(0, winY, -0.002), rot: dx ? [0, 0, Math.PI / 2] : [Math.PI / 2, 0, 0]
+        });
+      } else {
+        // Blind wall with a coloured panel
+        B.add(accent, box(span * 0.4, STOREY * 0.5, 0.012), { pos: at(0, y0 + STOREY * 0.48) });
+      }
+    }
+  }
+
+  // Roof: continuous over the ensemble, a terrace with railing where a taller
+  // neighbour looks onto it, otherwise a parapet lip.
+  const roofY = floors * STOREY;
+  if (!adjacency?.coveredSection) {
+    const top = [0, 1, 2, 3].map(i => extent(i, floors - 1));
+    const tallerNeighbour = ms.some((n, i) => n && n[1] > floors && mergedAt(i, floors - 1));
+    for (let i = 0; i < 4; i++) {
+      const n = ms[i];
+      const continues = n && mergedAt(i, floors - 1) && n[1] >= floors;
+      if (continues) continue;
+      const { dx, dz } = SIDES[i];
+      const len = dx ? top[0] + top[2] : top[1] + top[3];
+      const mid = dx ? (top[2] - top[0]) / 2 : (top[1] - top[3]) / 2;
+      const pos = (y: number): [number, number, number] =>
+        dx ? [dx * (top[i] - 0.015), y, mid] : [mid, y, dz * (top[i] - 0.015)];
+      if (tallerNeighbour) {
+        // Thin railing: top rail plus a few posts
+        topBatch.add(trim, dx ? new THREE.BoxGeometry(0.02, 0.02, len) : new THREE.BoxGeometry(len, 0.02, 0.02), { pos: pos(roofY + 0.13) });
+        for (const t of [-0.42, -0.14, 0.14, 0.42]) {
+          const p = pos(roofY + 0.065);
+          if (dx) p[2] += t * len; else p[0] += t * len;
+          topBatch.addRepeated(trim, new THREE.BoxGeometry(0.018, 0.13, 0.018), { pos: p });
+        }
+      } else {
+        topBatch.add(accent, dx ? new THREE.BoxGeometry(0.03, 0.06, len) : new THREE.BoxGeometry(len, 0.06, 0.03), { pos: pos(roofY + 0.03) });
+      }
+    }
+
+    // Roof garden over a level 2×2 block, centred on the shared corner
+    if (adjacency?.roofGarden) {
+      const gx = 0.5, gz = 0.5;
+      topBatch.add(trim, new THREE.BoxGeometry(0.64, 0.07, 0.64), { pos: [gx, roofY + 0.035, gz] });
+      topBatch.add(pastelMaterial(0x8fd3e0), new THREE.BoxGeometry(0.54, 0.02, 0.54), { pos: [gx, roofY + 0.07, gz] });
+      for (const [px, pz, c] of [[-0.42, 0.42, PASTEL.pink], [0.42, -0.42, PASTEL.mint]] as const) {
+        topBatch.addRepeated(pastelMaterial(PASTEL.peach), new THREE.BoxGeometry(0.16, 0.1, 0.16), { pos: [gx + px, roofY + 0.05, gz + pz] });
+        topBatch.addRepeated(pastelMaterial(c), new THREE.SphereGeometry(0.11, 12, 10), { pos: [gx + px, roofY + 0.2, gz + pz] });
+      }
+      topBatch.addRepeated(trim, new THREE.CylinderGeometry(0.008, 0.008, 0.3, 6), { pos: [gx + 0.42, roofY + 0.15, gz + 0.42] });
+      topBatch.addRepeated(pastelMaterial(PASTEL.coral), new THREE.ConeGeometry(0.18, 0.06, 10), { pos: [gx + 0.42, roofY + 0.32, gz + 0.42] });
+    }
+
+    // Rooftop life
+    const roofRoll = rng();
+    if (adjacency?.roofGarden) {
+      // The garden is the roof.
+    } else if (tallerNeighbour) {
+      if (roofRoll > 0.45) {
+        // A lone garden chair under a parasol on an empty terrace
+        const px = (rng() - 0.5) * 0.3, pz = (rng() - 0.5) * 0.3;
+        topBatch.addRepeated(trim, new THREE.CylinderGeometry(0.008, 0.008, 0.26, 6), { pos: [px, roofY + 0.13, pz] });
+        topBatch.addRepeated(pastelMaterial(PASTEL.coral), new THREE.ConeGeometry(0.16, 0.06, 10), { pos: [px, roofY + 0.28, pz] });
+        topBatch.addRepeated(pastelMaterial(PASTEL.cream), new THREE.BoxGeometry(0.07, 0.05, 0.07), { pos: [px + 0.1, roofY + 0.04, pz] });
+      } else {
+        topBatch.addRepeated(pastelMaterial(PASTEL.peach), new THREE.BoxGeometry(0.16, 0.08, 0.16), { pos: [0.12, roofY + 0.04, -0.12] });
+      }
+    } else if (roofRoll < 0.22) {
+      // Rounded rooftop water tank
+      topBatch.add(accent, new THREE.CylinderGeometry(0.1, 0.1, 0.18, 14), { pos: [-0.12, roofY + 0.09, -0.1] });
+      topBatch.add(trim, new THREE.CylinderGeometry(0.11, 0.11, 0.025, 14), { pos: [-0.12, roofY + 0.19, -0.1] });
+    } else if (roofRoll < 0.42) {
+      // Skylight box
+      topBatch.add(trim, new THREE.BoxGeometry(0.22, 0.07, 0.16), { pos: [0.08, roofY + 0.035, 0.06] });
+      topBatch.add(sharedWindowMaterial, new THREE.BoxGeometry(0.18, 0.012, 0.12), { pos: [0.08, roofY + 0.075, 0.06] });
+    }
+  }
+
+  // A free-standing one- or two-storey module gets an outside stair to its roof.
+  const standalone = (adjacency?.ensemble?.size ?? 1) === 1;
+  if (standalone && !adjacency?.upperSection && !adjacency?.coveredSection && floors <= 2 && rng() > 0.45) {
+    const side = [1, 3, 0, 2].find(i => i !== doorSide && !mergedAt(i, 0)) ?? -1;
+    if (side >= 0) {
+      const { dx, dz } = SIDES[side];
+      const steps = 6 * floors;
+      const run = 0.8;
+      for (let s = 0; s < steps; s++) {
+        const t = (s + 0.5) / steps;
+        const along = run / 2 - t * run;
+        const off = 0.5 - INSET + 0.05;
+        const p: [number, number, number] = dx ? [dx * off, roofY * t, along] : [along, roofY * t, dz * off];
+        batch.add(trim, dx ? new THREE.BoxGeometry(0.1, 0.035, run / steps + 0.01) : new THREE.BoxGeometry(run / steps + 0.01, 0.035, 0.1), { pos: p });
+      }
+    }
+  }
+
+  // Dreamcore break: an outside stair that climbs into a blank wall and stops
+  if (!adjacency?.upperSection && !adjacency?.coveredSection && (!standalone || floors > 2)) {
+    const stairSide = [1, 3, 0, 2].find(i => i !== doorSide && !arcadeAt(i) && !mergedAt(i, 0) && !mergedAt(i, 1)) ?? -1;
+    if (floors >= 2 && stairSide >= 0 && createRng(seed * 7 + 3)() < 0.2) {
+      const { dx, dz } = SIDES[stairSide];
+      const steps = 8, run = 0.56, rise = STOREY * 1.3;
+      const off = 0.5 - INSET + 0.05;
+      for (let s = 0; s < steps; s++) {
+        const t = (s + 0.5) / steps;
+        const along = 0.3 - t * run;
+        const p: [number, number, number] = dx ? [dx * off, rise * t, along] : [along, rise * t, dz * off];
+        batch.add(trim, dx ? new THREE.BoxGeometry(0.1, 0.035, run / steps + 0.01) : new THREE.BoxGeometry(run / steps + 0.01, 0.035, 0.1), { pos: p });
+      }
+    }
+  }
+
+  // Fountain with a hovering orb in an empty enclosed courtyard (the tile south of here)
+  if (adjacency?.courtFountain) {
+    batch.add(trim, new THREE.CylinderGeometry(0.32, 0.34, 0.09, 24), { pos: [0, 0.045, 1] });
+    batch.add(pastelMaterial(0x8fcfe0), new THREE.CylinderGeometry(0.27, 0.27, 0.02, 24), { pos: [0, 0.09, 1] });
+    const orb = new THREE.Mesh(new THREE.SphereGeometry(0.1, 18, 14), orbMaterial(0xffa25a));
+    orb.position.set(0, 0.58, 1);
+    orb.userData.isFloatingOrb = true;
+    orb.userData.orbPhase = seed % 7;
+    group.add(orb);
+  }
+
+  // Small blossom trees in the free inner corners of L-shaped ensembles
+  for (const [dx, dz] of adjacency?.cornerGardens ?? []) {
+    const px = dx * 0.72, pz = dz * 0.72;
+    batch.addRepeated(trim, new THREE.BoxGeometry(0.24, 0.08, 0.24), { pos: [px, 0.04, pz] });
+    batch.addRepeated(pastelMaterial(0x8a6f6a), new THREE.CylinderGeometry(0.02, 0.028, 0.34, 6), { pos: [px, 0.25, pz] });
+    batch.addRepeated(pastelMaterial(PASTEL.pink), new THREE.SphereGeometry(0.16, 12, 10), { pos: [px, 0.48, pz] });
+    batch.addRepeated(pastelMaterial(PASTEL.rose), new THREE.SphereGeometry(0.1, 12, 10), { pos: [px + 0.08, 0.58, pz - 0.05] });
+  }
+
+  batch.flushInto(group);
+  if (floating) {
+    topBatch.flushInto(floater);
+    group.add(floater);
+  }
+
+  // Cancel the placed rotation: the module is laid out in grid directions.
+  const angle = (adjacency?.rotation ?? 0) * Math.PI / 2;
+  const up = new THREE.Vector3(0, 1, 0);
+  for (const mesh of group.children) {
+    mesh.position.applyAxisAngle(up, angle);
+    mesh.rotateOnWorldAxis(up, angle);
+  }
+  for (const mesh of group.children) {
+    if (mesh.userData.isFloatingOrb) mesh.userData.baseY = mesh.position.y;
+  }
+  group.userData.nightLightOffset = lightOffset.applyAxisAngle(up, angle);
+  group.userData.nightLightColor = 0xffb27a;
+  group.userData.nightLightPriority = 1;
+  return group;
+}

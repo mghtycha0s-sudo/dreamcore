@@ -1,21 +1,43 @@
 import type { AdjacencyContext } from './AdjacencyResolver';
 import * as THREE from 'three';
-import { buildSandstonePathMesh } from './builders/sandstonePathBuilder';
-import { buildPalmGroveMesh } from './builders/natureBuilder';
+import { buildHouseModuleMesh } from './builders/houseModuleBuilder';
+import { buildGlassHallMesh } from './builders/glassHallBuilder';
+import { buildDreamPathMesh } from './builders/dreamPathBuilder';
+import { buildDreamGroveMesh } from './builders/natureBuilder';
 import {
-  buildCanalBridgeMesh,
-  buildColumnTempleMesh,
-  buildMarketplaceMesh,
-  buildMudHouseMesh,
-  buildNileDockMesh,
-  buildOasisFarmMesh,
-  buildObeliskMesh,
-  buildPyramidMesh,
-  buildSphinxMesh
+  buildFerrisWheel,
+  buildParkCarousel,
+  buildParkGate,
+  buildRollerCoaster,
+  buildSlidePool,
+  buildSlideTower,
+  buildSlideTrack,
+  buildSlideTube,
+  buildSpiralSlide,
+  buildWaveSlides
+} from './builders/parkBuilders';
+import { SLIDE_CHANNEL, SLIDE_POOL, SLIDE_TOWER, SLIDE_TUBE } from './slideNetwork';
+import {
+  buildDreamBridgeMesh,
+  buildDreamDoorMesh,
+  buildFloatingOrbMesh,
+  buildMonolithArchMesh,
+  buildPinkSpireMesh
 } from './builders/buildingBuilders';
+import {
+  buildBlossomTreeMesh,
+  buildDreamPoolMesh,
+  buildFloatingRockMesh,
+  buildPearlSphereMesh,
+  buildStairTowerMesh,
+  buildVendingMachineMesh,
+  buildWaterColumnMesh,
+  buildWoodenPierMesh
+} from './builders/liminalBuilders';
 
-export type BuildingCategory = 'city' | 'monument' | 'nature' | 'water';
-export type PlacementRule = 'land' | 'water' | 'shore';
+export type BuildingCategory = 'city' | 'monument' | 'nature' | 'water' | 'park';
+// 'any' = hovers above meadow or water alike (floating orbs).
+export type PlacementRule = 'land' | 'water' | 'shore' | 'any';
 
 export interface BuildingDefinition {
   id: string;
@@ -28,168 +50,380 @@ export interface BuildingDefinition {
   maxLevel: number;
   providesMoisture?: number;
   isWalkable?: boolean;
-  spawnsResidents?: number;
   autoOrientToWater?: boolean;
   autoSpanBanks?: boolean;
   supportsVariantCycle?: boolean;
+  /** Levels are storeys: demolishing removes the top storey first. */
+  stackable?: boolean;
+  /** Height of the dashed preview box while placing. */
+  previewHeight?: number;
   buildMesh: (seed: number, level: number, adjacency?: AdjacencyContext) => THREE.Group;
 }
 
-// Central Single Source of Truth for all placeable structures.
+const ICON = (d: string) =>
+  `<path d="${d}" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
+
+// Central Single Source of Truth for all placeable dream structures.
 export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
-  mud_house: {
-    id: 'mud_house',
-    label: 'Lehmhaus',
-    description: 'Lehmziegel-Wohnhaus mit Flachdach, Leiter & buntem Sonnensegel (Land, 1×1)',
-    iconSvg:
-      '<path d="M4 20h16V9.5L18 6H6L4 9.5V20zm5.5-6h5v6h-5v-6zM7 10h2.5v2H7v-2zm7.5 0H17v2h-2.5v-2z" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linejoin="round"/>',
+  pastel_house: {
+    id: 'pastel_house',
+    label: 'Wohnmodul',
+    description: 'Pastell-Kubus mit Dachterrassen. Auf ein Wohnmodul oder eine Glashalle klicken, um ein Wohngeschoss aufzusetzen (bis 4 Geschosse).',
+    iconSvg: ICON('M4 20h16V10H4v10zm3-7h3v3H7v-3zm7 0h3v3h-3v-3zM4 10h16M9 20v-3h2v3M14 10V6h6v4'),
     category: 'city',
     footprint: { w: 1, d: 1 },
     placementRule: 'land',
-    maxLevel: 1,
-    spawnsResidents: 2,
+    maxLevel: 4,
+    stackable: true,
     supportsVariantCycle: true,
-    buildMesh: buildMudHouseMesh
+    previewHeight: 0.7,
+    buildMesh: buildHouseModuleMesh
   },
-  marketplace: {
-    id: 'marketplace',
-    label: 'Marktplatz',
-    description: 'Bunter Basar mit Stoffzelten, Teppichen, Gewürzkörben & Amphoren (Land, 2×1)',
-    iconSvg:
-      '<path d="M3 10l2-5h14l2 5M4 10v9h16v-9M9 19v-5h6v5M3 10c1.5 2 3.5 2 5 0 1.5 2 3.5 2 5 0 1.5 2 3.5 2 5 0 1.2 1.6 2.3 1.8 3 0" stroke="currentColor" stroke-width="1.65" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+  glass_hall: {
+    id: 'glass_hall',
+    label: 'Glashalle',
+    description: 'Geriffeltes Glas, Galerien und Balkone. Auf eine Glashalle oder ein Wohnmodul klicken, um ein Glasgeschoss aufzusetzen (bis 4 Geschosse). Zwei erhöhte Galerien über einer freien Kachel verbinden sich per Glassteg.',
+    iconSvg: ICON('M3 20h18M4 20V9l8-5 8 5v11M4 9h16M4 14h16m-12-5v11m8-11v11m-4-16v16'),
     category: 'city',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 4,
+    stackable: true,
+    previewHeight: 0.73,
+    buildMesh: buildGlassHallMesh
+  },
+  pink_spire: {
+    id: 'pink_spire',
+    label: 'Spire-Turm',
+    description: 'Gerippter Retro-Turm in Rosa & Koralle – erneuter Klick erhöht ihn, vier Türme im 2×2 verschmelzen zum Mega-Spire (Land, 1×1)',
+    iconSvg: ICON('M12 2l2 6v12h-4V8l2-6zM10 11h4M10 14h4M10 17h4M7 20h10'),
+    category: 'monument',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 2,
+    supportsVariantCycle: true,
+    previewHeight: 2.6,
+    buildMesh: buildPinkSpireMesh
+  },
+  monolith_arch: {
+    id: 'monolith_arch',
+    label: 'Monolith-Bogen',
+    description: 'Übergroßer, glatter Torbogen, aus dessen Innerem warm-oranges Licht schimmert (Land, 2×1)',
+    iconSvg: ICON('M4 20V11a8 8 0 0 1 16 0v9h-4v-9a4 4 0 0 0-8 0v9H4z'),
+    category: 'monument',
     footprint: { w: 2, d: 1 },
     placementRule: 'land',
     maxLevel: 1,
-    spawnsResidents: 1,
     supportsVariantCycle: true,
-    buildMesh: buildMarketplaceMesh
+    previewHeight: 2.2,
+    buildMesh: buildMonolithArchMesh
   },
-  sandstone_path: {
-    id: 'sandstone_path',
-    label: 'Sandstein-Weg',
-    description: 'Gepflasterter Weg mit automatischen Anschlüssen. Vier Wegkacheln bilden einen Dorfplatz.',
-    iconSvg: '<path d="M3 19l4-14h10l4 14H3zm2-6h14M6 9h12m-7-4v4m3 0v4m-5 0-1 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>',
+  floating_orb: {
+    id: 'floating_orb',
+    label: 'Schwebender Orb',
+    description: 'Warm leuchtende Kugel, die über einem Sockel oder frei über dem Wasser pulsiert (Land & Wasser, 1×1)',
+    iconSvg: ICON('M12 4a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM8 18h8M10 21h4M12 13v2'),
+    category: 'monument',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'any',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 1.5,
+    buildMesh: buildFloatingOrbMesh
+  },
+  dream_door: {
+    id: 'dream_door',
+    label: 'Tür ins Nichts',
+    description: 'Freistehender Türrahmen – dahinter liegt ein anderer Himmel in der entgegengesetzten Stimmung (Land, 1×1)',
+    iconSvg: ICON('M6 21V4h10v17M6 21h12M16 4l3 2v13l-3 2M13 12h.5M3 21h18'),
+    category: 'monument',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 1.3,
+    buildMesh: buildDreamDoorMesh
+  },
+  dream_path: {
+    id: 'dream_path',
+    label: 'Traum-Pfad',
+    description: 'Glatter Flieder-Steinweg mit leuchtenden Pollern – schließt nahtlos an Bauten an, vier Kacheln bilden einen Platz',
+    iconSvg: ICON('M3 19l4-14h10l4 14H3zm2-6h14M6 9h12M7.5 5.5v1M16.5 5.5v1'),
     category: 'city',
     footprint: { w: 1, d: 1 },
     placementRule: 'land',
     maxLevel: 1,
     isWalkable: true,
     supportsVariantCycle: true,
-    buildMesh: buildSandstonePathMesh
+    previewHeight: 0.14,
+    buildMesh: buildDreamPathMesh
   },
-  canal_bridge: {
-    id: 'canal_bridge',
-    label: 'Kanalbrücke',
-    description: 'Geschwungene Sandstein-Bogenbrücke über Kanäle (Wasser, 1×1)',
-    iconSvg:
-      '<path d="M2 16c4-5 16-5 20 0M2 12c4-5 16-5 20 0M5 10v7M12 8.5v7M19 10v7" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/>',
+  dream_bridge: {
+    id: 'dream_bridge',
+    label: 'Bogenbrücke',
+    description: 'Schlichte Stein-Bogenbrücke mit Laternen über Wasserläufe (Wasser, 1×1)',
+    iconSvg: ICON('M2 16c4-5 16-5 20 0M2 12h20M5 12v7M19 12v7M5 9v3M19 9v3'),
     category: 'water',
     footprint: { w: 1, d: 1 },
     placementRule: 'water',
     maxLevel: 1,
     isWalkable: true,
     autoSpanBanks: true,
-    buildMesh: buildCanalBridgeMesh
+    previewHeight: 0.8,
+    buildMesh: buildDreamBridgeMesh
   },
-  nile_dock: {
-    id: 'nile_dock',
-    label: 'Nil-Anlegestelle',
-    description: 'Holzsteg mit Kisten, Amphoren & Sonnensegel direkt am Ufer (Ufer, 1×2)',
-    iconSvg:
-      '<path d="M3 16h18M6 16v4M12 16v4M18 16v4M5 12h8l-1-4H6l-1 4zm9 1h4v3h-4v-3z" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
-    category: 'water',
-    footprint: { w: 1, d: 2 },
-    placementRule: 'shore',
+  dream_pool: {
+    id: 'dream_pool',
+    label: 'Poolcore-Becken',
+    description: 'Gekacheltes Becken mit flirrenden Lichtnetzen, nachts von innen beleuchtet – manchmal leer, mit einem vergessenen Orb (Land, 2×2)',
+    iconSvg: ICON('M3 8h18v10H3V8zm3 0V5m0 2h3M6 5h3M3 13c2-1.3 4-1.3 6 0s4 1.3 6 0 4-1.3 6 0'),
+    category: 'city',
+    footprint: { w: 2, d: 2 },
+    placementRule: 'land',
     maxLevel: 1,
-    spawnsResidents: 1,
-    autoOrientToWater: true,
     supportsVariantCycle: true,
-    buildMesh: buildNileDockMesh
+    previewHeight: 0.5,
+    buildMesh: buildDreamPoolMesh
   },
-  obelisk: {
-    id: 'obelisk',
-    label: 'Obelisk',
-    description: 'Schlanker Sandstein-Monolith auf gestuftem Sockel (Land, 1×1)',
-    iconSvg:
-      '<path d="M12 3l2.2 3.2L15 18H9l.8-11.8L12 3zm-4.5 15h9v3h-9v-3z" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linejoin="round"/>',
-    category: 'monument',
+  vending_machine: {
+    id: 'vending_machine',
+    label: 'Leuchtautomat',
+    description: 'Summender Getränkeautomat mitten in der Wiese, Neonschrift in unlesbaren Zeichen (Land, 1×1)',
+    iconSvg: ICON('M6 3h12v18H6V3zm2 3h8M8 9h8v6H8V9zm2 0v6m4-6v6M9 18h4'),
+    category: 'city',
     footprint: { w: 1, d: 1 },
     placementRule: 'land',
     maxLevel: 1,
     supportsVariantCycle: true,
-    buildMesh: buildObeliskMesh
+    previewHeight: 0.9,
+    buildMesh: buildVendingMachineMesh
   },
-  column_temple: {
-    id: 'column_temple',
-    label: 'Säulentempel',
-    description: 'Eingangspylon, Papyrus-Säulenreihe & zwei flackernde Feuerschalen (Land, 2×2)',
-    iconSvg:
-      '<path d="M3 20h18M5 20V9l2-4h2l1 15M19 20V9l-2-4h-2l-1 15M9.5 11h5M12 11v9" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+  stair_tower: {
+    id: 'stair_tower',
+    label: 'Treppe ins Nirgendwo',
+    description: 'Wendeltreppe, die oben einfach aufhört – erneuter Klick lässt sie weiter in den Himmel wachsen (Land, 1×1)',
+    iconSvg: ICON('M12 3v18M7 19h5M9 16h7M8 13h5M10 10h6M8 7h5M10 4h4'),
+    category: 'monument',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 2,
+    supportsVariantCycle: true,
+    previewHeight: 1.6,
+    buildMesh: buildStairTowerMesh
+  },
+  pearl_sphere: {
+    id: 'pearl_sphere',
+    label: 'Versunkene Perle',
+    description: 'Riesige Perle, halb in Moos gesunken, die Farben wandern wie auf einer Seifenblase (Land, 2×2)',
+    iconSvg: ICON('M4 17a8 8 0 1 1 16 0M2 17h20M9 9.5a3.5 3.5 0 0 1 3-1.5'),
     category: 'monument',
     footprint: { w: 2, d: 2 },
     placementRule: 'land',
     maxLevel: 1,
-    buildMesh: buildColumnTempleMesh
+    supportsVariantCycle: true,
+    previewHeight: 1.0,
+    buildMesh: buildPearlSphereMesh
   },
-  sphinx: {
-    id: 'sphinx',
-    label: 'Sphinx',
-    description: 'Monumentale Löwenstatue mit Pharaonenhaupt, Nemes-Kopftuch & Opferstele (Land, 2×1)',
-    iconSvg:
-      '<path d="M3 19h18v-2H3v2zm2-2v-3c0-1.5 1.2-2.5 3-2.5h4l1.5-4.5c.4-1.2 1.5-2 2.8-2 1.5 0 2.7 1.2 2.7 2.7V13h1.5c.8 0 1.5.7 1.5 1.5V17H5z" stroke="currentColor" stroke-width="1.65" fill="none" stroke-linejoin="round"/>',
-    category: 'monument',
+  floating_rock: {
+    id: 'floating_rock',
+    label: 'Schwebefels',
+    description: 'Kleine Felsinsel mit Zypresse, die lautlos über Wiese oder Wasser schwebt (Land & Wasser, 1×1)',
+    iconSvg: ICON('M5 9h14l-4 8h-6L5 9zm7-6c1.2 2 1.5 3.6 1.5 5h-3c0-1.4.3-3 1.5-5zM9 20h1M14 21h1'),
+    category: 'nature',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'any',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 1.8,
+    buildMesh: buildFloatingRockMesh
+  },
+  blossom_tree: {
+    id: 'blossom_tree',
+    label: 'Blütenbaum',
+    description: 'Pastellfarbene Blütenkrone, die sich im Traumwind wiegt – nachts glimmen einzelne Blüten (Land, 1×1)',
+    iconSvg: ICON('M12 21v-7m0 0l-3-3m3 3l3-2M7 9a3 3 0 0 1 5-3 3 3 0 0 1 5 3 3 3 0 0 1-2 5H9a3 3 0 0 1-2-5z'),
+    category: 'nature',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    providesMoisture: 0.8,
+    supportsVariantCycle: true,
+    previewHeight: 1.0,
+    buildMesh: buildBlossomTreeMesh
+  },
+  water_column: {
+    id: 'water_column',
+    label: 'Wassersäule',
+    description: 'Wasser, das in einer Glasröhre nach oben fließt und in einer kleinen Wolke verschwindet (Wasser, 1×1)',
+    iconSvg: ICON('M10 21V6m4 15V6M8 4c1-1.5 7-1.5 8 0M10 15l2-2 2 2M10 10l2-2 2 2M5 21h14'),
+    category: 'water',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'water',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 2.8,
+    buildMesh: buildWaterColumnMesh
+  },
+  wooden_pier: {
+    id: 'wooden_pier',
+    label: 'Holzsteg',
+    description: 'Verwitterter Bootssteg mit Laterne, manchmal liegt ein leeres Ruderboot daneben (Wasser, 1×1)',
+    iconSvg: ICON('M8 3v18M16 3v18M8 6h8M8 10h8M8 14h8M8 18h8M3 20c1.5-1 3-1 4.5 0'),
+    category: 'water',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'water',
+    maxLevel: 1,
+    isWalkable: true,
+    supportsVariantCycle: true,
+    previewHeight: 0.4,
+    buildMesh: buildWoodenPierMesh
+  },
+  [SLIDE_TOWER]: {
+    id: SLIDE_TOWER,
+    label: 'Rutschenturm',
+    description: 'Start einer eigenen Wasserrutsche. Die Höhe passt sich der Strecke und dem Gelände an.',
+    iconSvg: ICON('M3 21h18M6 21V6h9m-9 4h3m-3 4h3m-3 4h3m0-16h7l3 4H6zM15 6c0 3 6 2 6 7'),
+    category: 'park',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 1.95,
+    buildMesh: buildSlideTower
+  },
+  [SLIDE_CHANNEL]: {
+    id: SLIDE_CHANNEL,
+    label: 'Rutschenrinne',
+    description: 'Offene Rinne ziehen. Kurven, Gefälle und Stützen entstehen entlang der Strecke. Schließt auch an geschlossene Röhren an.',
+    iconSvg: ICON('M3 5h4c6 0 2 9 8 9h6m-18-5h4c3 0 0 9 8 9h6m-14-1v4m9-3v3'),
+    category: 'park',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'any',
+    maxLevel: 1,
+    previewHeight: 0.63,
+    buildMesh: buildSlideTrack
+  },
+  [SLIDE_TUBE]: {
+    id: SLIDE_TUBE,
+    label: 'Rutschenröhre',
+    description: 'Geschlossene, lichtdurchlässige Röhre ziehen. Kann mitten in eine offene Rinnenstrecke übergehen.',
+    iconSvg: ICON('M3 5h4c6 0 2 9 8 9h6m-18-5h4c3 0 0 9 8 9h6M3 5v4m18 5v4M9 10l3-1m1 6l3-1'),
+    category: 'park',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'any',
+    maxLevel: 1,
+    previewHeight: 0.72,
+    buildMesh: buildSlideTube
+  },
+  [SLIDE_POOL]: {
+    id: SLIDE_POOL,
+    label: 'Auslaufbecken',
+    description: 'Ende für eine eigene Wasserrutsche. Das Wasser läuft, sobald die Rinne den Turm mit dem Becken verbindet.',
+    iconSvg: ICON('M3 11c0-3 4-5 9-5s9 2 9 5-4 5-9 5-9-2-9-5zm0 0v3c0 3 4 5 9 5s9-2 9-5v-3m-14 0c2-2 3 2 5 0s3-2 5 0'),
+    category: 'park',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    previewHeight: 0.36,
+    buildMesh: buildSlidePool
+  },
+  park_spiral_slide: {
+    id: 'park_spiral_slide',
+    label: 'Spiralrutsche',
+    description: 'Eine glänzende Rutsche windet sich um eine beleuchtete Säule und mündet ins eigene Becken.',
+    iconSvg: ICON('M7 3h7a4 4 0 010 8H9a2 2 0 000 4h6a3 3 0 013 3v2M7 3v17m-3 0h16'),
+    category: 'park',
+    footprint: { w: 2, d: 3 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 2.4,
+    buildMesh: buildSpiralSlide
+  },
+  park_wave_slides: {
+    id: 'park_wave_slides',
+    label: 'Wellenrutschen',
+    description: 'Zwei nebeneinanderliegende Wasserbahnen mit gemeinsamem Auslaufbecken.',
+    iconSvg: ICON('M4 5c6-1 4 6 8 6s3 8 8 8M4 9c4 0 2 6 6 6s3 5 5 5m-11 0h16'),
+    category: 'park',
+    footprint: { w: 2, d: 3 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 1.9,
+    buildMesh: buildWaveSlides
+  },
+  park_coaster: {
+    id: 'park_coaster',
+    label: 'Achterbahn',
+    description: 'Eine geschlossene Rundstrecke mit zwei Hügeln. Leere Wagen kraxeln hinauf und beschleunigen in der Abfahrt.',
+    iconSvg: ICON('M3 17c5 0 4-10 8-10s3 9 10 9M3 20h18M7 20v-6m4 6V7m4 13v-7m4 7v-4'),
+    category: 'park',
+    footprint: { w: 4, d: 3 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 2.85,
+    buildMesh: buildRollerCoaster
+  },
+  park_ferris_wheel: {
+    id: 'park_ferris_wheel',
+    label: 'Riesenrad',
+    description: 'Zehn leere Gondeln drehen langsam ihre Runden. Nachts zeichnet ein Ring aus Lampen den Radkranz nach.',
+    iconSvg: ICON('M12 3a8 8 0 100 16 8 8 0 000-16zm0 0v16M4 11h16M6.3 5.3l11.4 11.4m0-11.4L6.3 16.7M8 21l4-10 4 10'),
+    category: 'park',
+    footprint: { w: 3, d: 2 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 2.8,
+    buildMesh: buildFerrisWheel
+  },
+  park_carousel: {
+    id: 'park_carousel',
+    label: 'Karussell',
+    description: 'Unter einem beleuchteten Dach kreisen leere Schaukeln dicht über dem Boden.',
+    iconSvg: ICON('M3 9l9-5 9 5H3zm9-5V2m0 7v11M7 9v8m10-8v8M4 17h6m4 0h6M5 21h14'),
+    category: 'park',
+    footprint: { w: 2, d: 2 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 2,
+    buildMesh: buildParkCarousel
+  },
+  park_gate: {
+    id: 'park_gate',
+    label: 'Parktor',
+    description: 'Ein Eingang aus lackierten Säulen. Im runden Oberlicht hängt ein fremder Himmel. Traumpfade können an beiden Seiten anschließen.',
+    iconSvg: ICON('M3 21h18M5 21V10m14 11V10M5 10c3-4 11-4 14 0M3 7l2-4 2 4H3zm14 0l2-4 2 4h-4z'),
+    category: 'park',
     footprint: { w: 2, d: 1 },
     placementRule: 'land',
     maxLevel: 1,
-    isWalkable: false,
-    buildMesh: buildSphinxMesh
+    isWalkable: true,
+    supportsVariantCycle: true,
+    previewHeight: 1.6,
+    buildMesh: buildParkGate
   },
-  pyramid: {
-    id: 'pyramid',
-    label: 'Pyramide',
-    description: 'Monumentalgrab (Land, 3×3) – erneuter Klick baut bis Stufe 3 aus!',
-    iconSvg:
-      '<path d="M12 4L3 19h18L12 4zm0 0l4 15M9.2 9h5.6" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linejoin="round"/>',
-    category: 'monument',
-    footprint: { w: 3, d: 3 },
-    placementRule: 'land',
-    maxLevel: 3,
-    buildMesh: buildPyramidMesh
-  },
-  oasis_farm: {
-    id: 'oasis_farm',
-    label: 'Oasen-Acker',
-    description: 'Fruchtbare Getreide- & Gemüsefurchen mit Bewässerungsrinne (Land, 1×1)',
-    iconSvg:
-      '<path d="M3 19h18M4 15c2-2 4-2 6 0s4 2 6 0 3-1.5 4-.5M7 12V7m0 0L5 9m2-2l2 2m5 3V6m0 0l-2 2m2-2l2 2m4 4V8" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+  dream_grove: {
+    id: 'dream_grove',
+    label: 'Zypressenhain',
+    description: 'Dunkle Zypressen & Nadelbäume als Kontrast zu den Pastellbauten – lässt die Wiese satter wachsen (Land, 1×1)',
+    iconSvg: ICON('M12 2c2.2 3.5 3 7 3 10s-1.3 5-3 5-3-2-3-5 .8-6.5 3-10zM12 17v4M6 21V11c-1.5 2-2 4-2 5.5S5 19 6 19M18 21v-8c1.5 2 2 3.5 2 4.5'),
     category: 'nature',
     footprint: { w: 1, d: 1 },
     placementRule: 'land',
     maxLevel: 1,
-    providesMoisture: 1.4,
+    providesMoisture: 1.6,
     supportsVariantCycle: true,
-    buildMesh: buildOasisFarmMesh
-  },
-  palm_grove: {
-    id: 'palm_grove',
-    label: 'Palmenhain',
-    description: 'Prozeduraler Dattelpalmenhain – spendet sanfte Oasenfeuchtigkeit (Land, 1×1)',
-    iconSvg:
-      '<path d="M12 21v-9m0 0c-2-4-6-5-8-3 2-1 5 0 8 3zm0 0c2-4 6-5 8-3-2-1-5 0-8 3zm0 0c-1-5-4-8-7-8 3 1 5 4 7 8zm0 0c1-5 4-8 7-8-3 1-5 4-7 8z" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"/>',
-    category: 'nature',
-    footprint: { w: 1, d: 1 },
-    placementRule: 'land',
-    maxLevel: 1,
-    providesMoisture: 2.4,
-    supportsVariantCycle: true,
-    buildMesh: buildPalmGroveMesh
+    previewHeight: 1.3,
+    buildMesh: buildDreamGroveMesh
   }
 };
 
 export function getBuildingDefinition(id: string): BuildingDefinition | undefined {
-  const key = id === 'market' ? 'marketplace' : id === 'temple' ? 'column_temple' : id;
-  return Object.hasOwn(BUILDING_REGISTRY, key) ? BUILDING_REGISTRY[key] : undefined;
+  return Object.hasOwn(BUILDING_REGISTRY, id) ? BUILDING_REGISTRY[id] : undefined;
 }
 
 export function getAllBuildingDefinitions(): BuildingDefinition[] {
@@ -209,4 +443,9 @@ export function getEffectiveFootprint(
     return { w: def.footprint.d, d: def.footprint.w };
   }
   return { w: def.footprint.w, d: def.footprint.d };
+}
+
+/** Base height a structure stands on: water structures sit at the water plane. */
+export function isWaterBased(def: BuildingDefinition): boolean {
+  return def.placementRule === 'water';
 }
