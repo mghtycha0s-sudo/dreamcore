@@ -4,6 +4,7 @@ import type { AdjacencyContext } from '../AdjacencyResolver';
 import { TERRACE_STEP } from '../../state/worldState';
 import { createDeepWindow, createRibbedGlass } from '../shaders/architectureGlass';
 import { dreamFxUniforms, elsewhereMaterial, pastelMaterial, sharedLampMaterial, StaticGeometryBatcher } from './buildingBuilders';
+import { buildPenthouse } from './penthouseBuilder';
 
 const SIDES = [
   { dx: 0, dz: -1, angle: Math.PI },
@@ -49,6 +50,23 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
     const shape = new THREE.CatmullRomCurve3(points);
     batch.add(material, new THREE.TubeGeometry(shape, 12, radius, 6, false));
   };
+
+  const addGlazing = () => {
+    if (!panes.length) return;
+    glass ??= createRibbedGlass(dreamFxUniforms.uTime, dreamFxUniforms.uGlow);
+    const glazing = new THREE.Mesh(mergeGeometries(panes), glass);
+    glazing.name = 'glass-hall-glazing';
+    glazing.userData.noAO = true;
+    hall.add(glazing);
+    for (const geometry of panes) geometry.dispose();
+  };
+
+  // On top of a Wohnmodul the glass storey becomes a penthouse with a roof terrace.
+  if (ctx?.penthouse) {
+    buildPenthouse(hall, seed, level, ctx, pane);
+    addGlazing();
+    return root;
+  }
 
   box(floorTile, 1, 0.046, 1, 0, 0.012, 0);
   for (const x of [-0.454, 0.454]) {
@@ -234,13 +252,6 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
   }
 
   batch.flushInto(hall);
-  if (panes.length) {
-    glass ??= createRibbedGlass(dreamFxUniforms.uTime, dreamFxUniforms.uGlow);
-    const glazing = new THREE.Mesh(mergeGeometries(panes), glass);
-    glazing.name = 'glass-hall-glazing';
-    glazing.userData.noAO = true;
-    hall.add(glazing);
-    for (const geometry of panes) geometry.dispose();
-  }
+  addGlazing();
   return root;
 }

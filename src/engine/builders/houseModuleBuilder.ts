@@ -50,6 +50,21 @@ function tint(color: number, towardsCream: number): number {
   return new THREE.Color(q(c.r), q(c.g), q(c.b)).getHex();
 }
 
+// Pastel families for larger ensembles: each house takes its own tone, the
+// cream plinth, bands and roofs keep the row together.
+const WALL_FAMILIES = [
+  [PASTEL.peach, PASTEL.pink, PASTEL.mustard, PASTEL.coral],
+  [PASTEL.salmon, PASTEL.lilac, PASTEL.rose, PASTEL.apricot],
+  [PASTEL.mint, PASTEL.peach, PASTEL.lilac, PASTEL.mustard],
+  [PASTEL.pink, PASTEL.mint, PASTEL.apricot, PASTEL.lilac]
+];
+
+/** Wall colour of one house module; shops fused to it adopt the same tone. */
+export function ensembleWallColor(ensembleSeed: number, slot?: number): number {
+  if (slot !== undefined) return WALL_FAMILIES[ensembleSeed % WALL_FAMILIES.length][slot & 3];
+  return tint(pick(createRng(ensembleSeed), WALL_COLORS), 0);
+}
+
 function rotateMask(mask: number, rotation: number): number {
   return ((mask >> rotation) | (mask << (4 - rotation))) & 15;
 }
@@ -63,8 +78,12 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
 
   // One palette per connected ensemble keeps it readable as one building.
   const pal = createRng(adjacency?.ensemble?.seed ?? seed);
-  const baseWall = pick(pal, WALL_COLORS);
-  const altWall = pick(pal, WALL_COLORS.filter(c => c !== baseWall));
+  const ensembleSeed = adjacency?.ensemble?.seed ?? seed;
+  const slot = adjacency?.colorSlot;
+  const ensembleWall = pick(pal, WALL_COLORS);
+  const baseWall = slot !== undefined ? ensembleWallColor(ensembleSeed, slot) : ensembleWall;
+  // One colour per house: an odd storey only in small ensembles, never in a coloured row
+  const altWall = slot !== undefined ? (pick(pal, WALL_COLORS), baseWall) : pick(pal, WALL_COLORS.filter(c => c !== baseWall));
   const accent = pastelMaterial(pick(pal, ACCENTS));
   const trim = pastelMaterial(PASTEL.cream);
 
@@ -75,21 +94,24 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
     const n = ms[side];
     return Boolean(n && n[0] <= storey && n[1] >= storey + 1);
   };
-  const extent = (side: number, storey: number) => (mergedAt(side, storey) ? 0.5 : 0.5 - INSET);
+  // A shop storey beside this one fuses with it into one Geschäftshaus: flush, no facade between.
+  const fusedAt = (side: number, storey: number) => ((adjacency?.fusedStoreys?.[storey] ?? 0) & (1 << side)) !== 0;
+  const closedAt = (side: number, storey: number) => mergedAt(side, storey) || fusedAt(side, storey);
+  const extent = (side: number, storey: number) => (closedAt(side, storey) ? 0.5 : 0.5 - INSET);
 
   // Door side: towards a path if possible, otherwise the placed front.
   let doorSide = -1;
   const pathSides = (adjacency?.pavedNeighborMask ?? 0) | (adjacency?.pathConnectMask ?? 0);
-  for (let i = 0; i < 4; i++) if (pathSides & (1 << i) && !mergedAt(i, 0)) { doorSide = i; break; }
+  for (let i = 0; i < 4; i++) if (pathSides & (1 << i) && !closedAt(i, 0)) { doorSide = i; break; }
   if (doorSide < 0) {
     const rotation = adjacency?.rotation ?? 0;
-    for (let i = 0; i < 4; i++) if (rotateMask(1 << i, rotation) === 4 && !mergedAt(i, 0)) doorSide = i;
+    for (let i = 0; i < 4; i++) if (rotateMask(1 << i, rotation) === 4 && !closedAt(i, 0)) doorSide = i;
   }
-  if (doorSide < 0) for (let i = 0; i < 4; i++) if (!mergedAt(i, 0)) { doorSide = i; break; }
+  if (doorSide < 0) for (let i = 0; i < 4; i++) if (!closedAt(i, 0)) { doorSide = i; break; }
 
   // Plinth under the exposed ground floor
   if (!adjacency?.upperSection) {
-    const e = [0, 1, 2, 3].map(i => (mergedAt(i, 0) ? 0.5 : 0.5 - INSET + 0.03));
+    const e = [0, 1, 2, 3].map(i => (closedAt(i, 0) ? 0.5 : 0.5 - INSET + 0.03));
     batch.add(trim, new THREE.BoxGeometry(e[1] + e[3], PLINTH, e[0] + e[2]), {
       pos: [(e[1] - e[3]) / 2, PLINTH / 2, (e[2] - e[0]) / 2]
     });
@@ -114,7 +136,7 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
   let lightOffset = new THREE.Vector3(0, 0.3, 0);
 
   const arcadeMask = adjacency?.arcadeMask ?? 0;
-  const arcadeAt = (side: number) => (arcadeMask & (1 << side)) !== 0 && !mergedAt(side, 0);
+  const arcadeAt = (side: number) => (arcadeMask & (1 << side)) !== 0 && !closedAt(side, 0);
 
   for (let k = 0; k < floors; k++) {
     const y0 = k * STOREY;
@@ -133,7 +155,7 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
 
     // Storey band: overhangs on the outside, flush where the building continues.
     // Over an arcade it spans the full depth and forms the gallery ceiling.
-    const o = [0, 1, 2, 3].map(i => (mergedAt(i, k) ? 0 : 0.018));
+    const o = [0, 1, 2, 3].map(i => (closedAt(i, k) ? 0 : 0.018));
     const bx = full[1] + full[3], bz = full[0] + full[2];
     const bcx = (full[1] - full[3]) / 2, bcz = (full[2] - full[0]) / 2;
     // The band rises a few millimetres above the wall top so the two never share a plane
@@ -158,7 +180,7 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
 
     // Facades on every exposed side of this storey
     for (let i = 0; i < 4; i++) {
-      if (mergedAt(i, k)) continue;
+      if (closedAt(i, k)) continue;
       const { dx, dz } = SIDES[i];
       const span = dx ? sz : sx;
       const mid = dx ? cz : cx;
@@ -302,7 +324,7 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
   // A free-standing one- or two-storey module gets an outside stair to its roof.
   const standalone = (adjacency?.ensemble?.size ?? 1) === 1;
   if (standalone && !adjacency?.upperSection && !adjacency?.coveredSection && floors <= 2 && rng() > 0.45) {
-    const side = [1, 3, 0, 2].find(i => i !== doorSide && !mergedAt(i, 0)) ?? -1;
+    const side = [1, 3, 0, 2].find(i => i !== doorSide && !closedAt(i, 0)) ?? -1;
     if (side >= 0) {
       const { dx, dz } = SIDES[side];
       const steps = 6 * floors;
@@ -319,7 +341,7 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
 
   // Dreamcore break: an outside stair that climbs into a blank wall and stops
   if (!adjacency?.upperSection && !adjacency?.coveredSection && (!standalone || floors > 2)) {
-    const stairSide = [1, 3, 0, 2].find(i => i !== doorSide && !arcadeAt(i) && !mergedAt(i, 0) && !mergedAt(i, 1)) ?? -1;
+    const stairSide = [1, 3, 0, 2].find(i => i !== doorSide && !arcadeAt(i) && !closedAt(i, 0) && !closedAt(i, 1)) ?? -1;
     if (floors >= 2 && stairSide >= 0 && createRng(seed * 7 + 3)() < 0.2) {
       const { dx, dz } = SIDES[stairSide];
       const steps = 8, run = 0.56, rise = STOREY * 1.3;

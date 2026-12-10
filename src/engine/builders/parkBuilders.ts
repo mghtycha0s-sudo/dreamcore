@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { addSeat } from '../seats';
 import { PAVING_HEIGHT, StaticGeometryBatcher, dreamFxUniforms, elsewhereMaterial, pastelMaterial, pavingMaterial, sharedLampMaterial } from './buildingBuilders';
 import { poolWaterMaterial } from './liminalBuilders';
 import type { AdjacencyContext } from '../AdjacencyResolver';
@@ -472,6 +473,8 @@ export function buildFerrisWheel(seed: number): THREE.Group {
     box(parts, trim, [0.04, 0.091, 0.06], [0, -0.04, 0]);
     parts.flushInto(pod);
     root.add(pod);
+    // Every other cabin can carry a Träumer
+    if (i % 2 === 0) addSeat(root, { object: pod, local: new THREE.Vector3(0, -0.2, 0.02), face: new THREE.Vector3(0, 0, 1), pose: 'pod' });
     return pod;
   });
   setMotion(root, elapsed => {
@@ -520,6 +523,14 @@ export function buildParkCarousel(seed: number): THREE.Group {
   base.flushInto(root);
   moving.flushInto(rotor);
   root.add(rotor);
+  for (let i = 0; i < 6; i++) {
+    const angle = i * Math.PI / 3;
+    const dx = Math.cos(angle), dz = Math.sin(angle);
+    addSeat(root, {
+      object: rotor, local: new THREE.Vector3(dx * 0.69, 0.66 + (i % 2) * 0.104, dz * 0.69),
+      face: new THREE.Vector3(dz, 0, -dx), pose: 'ride'
+    });
+  }
   setMotion(root, elapsed => { rotor.rotation.y = -elapsed * 0.37 - seed % 12; });
   return root;
 }

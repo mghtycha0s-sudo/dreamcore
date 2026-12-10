@@ -68,7 +68,9 @@ import { BuildingBatches } from './BuildingBatches';
 import { InstancedPropManager } from './InstancedPropManager';
 import { AtmosphereParticles } from './AtmosphereParticles';
 import { AmbientMotion } from './AmbientMotion';
-import { mirrorMood, moodLook } from './dreamMoods';
+import { DreamerSystem, type DreamerInfo, type DreamerStats } from './Dreamers';
+import type { SeatAnchor } from './seats';
+import { moodLook } from './dreamMoods';
 import { cloudFx } from './shaders/cloudShadow';
 import type { ActionSound, ActionSoundDetails } from './AudioManager';
 
@@ -152,6 +154,7 @@ export interface RenderStats {
   calls: number;
   triangles: number;
   bloomActive: boolean;
+  dreamers?: DreamerStats;
 }
 
 export interface SceneCallbacks {
@@ -160,6 +163,8 @@ export interface SceneCallbacks {
   onPerfStats?: (stats: RenderStats) => void;
   onActionSound?: (kind: ActionSound, details?: ActionSoundDetails) => void;
   onVendingProximity?: (level: number, pan: number) => void;
+  /** The selected Träumer's info card (null when nobody is selected). */
+  onDreamerInfo?: (info: DreamerInfo | null) => void;
 }
 
 const MAX_BURST_PARTICLES = 220;
@@ -243,6 +248,9 @@ export class SceneManager {
   private propManager: InstancedPropManager;
   private atmosphere: AtmosphereParticles;
   private ambient = new AmbientMotion();
+  private dreamers = new DreamerSystem();
+  private nextDreamerInfo = 0;
+  private followPoint = new THREE.Vector3();
 
   private renderKeys = new Map<string, string>();
   private lastResolver: AdjacencyResolver | null = null;
@@ -475,6 +483,7 @@ export class SceneManager {
     this.scene.add(this.atmosphere.root);
     // Pollen/fireflies, blossom petals and soap bubbles
     this.scene.add(this.ambient.root);
+    this.scene.add(this.dreamers.root);
 
     // 10. Dashed 3D Selection / Preview Bounding Box + Tinted Footprint Pad
     this.dashedLineMat = new THREE.LineDashedMaterial({
@@ -621,6 +630,8 @@ export class SceneManager {
 
     (window as unknown as { __dreamGetRenderStats?: () => RenderStats }).__dreamGetRenderStats =
       () => this.getRenderStats();
+    // Debug handle for inspecting the Träumer simulation from the console
+    (window as unknown as { __dreamers?: DreamerSystem }).__dreamers = this.dreamers;
 
     const dom = this.renderer.domElement;
     dom.addEventListener('pointermove', this.onPointerMove);
@@ -658,8 +669,22 @@ export class SceneManager {
     this.callbacks.onActionSound?.('rotate');
   }
 
+  public setDreamerFollow(on: boolean): void {
+    this.dreamers.setFollow(on);
+    this.emitDreamerInfo();
+  }
+
+  public clearDreamerSelection(): void {
+    this.dreamers.select(null);
+    this.emitDreamerInfo();
+  }
+
+  private emitDreamerInfo(): void {
+    this.callbacks.onDreamerInfo?.(this.dreamers.getSelectedInfo());
+  }
+
   public getRenderStats(): RenderStats {
-    return { ...this.lastRenderStats };
+    return { ...this.lastRenderStats, dreamers: this.dreamers.getStats() };
   }
 
   public setGraphicsOption(option: GraphicsOption, enabled: boolean): void {
@@ -704,6 +729,7 @@ export class SceneManager {
   }
 
   public setActiveTool(tool: ToolId | null): void {
+    if (tool !== null) this.dreamers.hover(null, this.camera, 1, 1);
     this.finishStroke();
     this.activeTool = tool;
     this.setGridMode(this.gridMode);
@@ -844,7 +870,9 @@ export class SceneManager {
       : ensemble
       ? `${shopName || ensemble.label}${ensemble.size > 1 ? ` · ${ensemble.size} Module` : ''} · ${b.level}/${def.maxLevel} Geschosse`
       : def.maxLevel > 1 ? `${def.label} (Stufe ${b.level}/${def.maxLevel})` : def.label;
-    const clickHint = b.level < def.maxLevel ? (def.stackable ? 'Klick: Aufstocken • ' : 'Klick: Ausbauen • ')
+    const clickHint = def.stackable
+      ? b.level < def.maxLevel ? 'Mit Bauwerkzeug klicken: Aufstocken • ' : ''
+      : b.level < def.maxLevel ? 'Klick: Ausbauen • '
       : shopFloor < 0 && def.supportsVariantCycle ? 'Klick: Variante • ' : '';
     const status = context?.slideRoute
       ? context.slideRoute.flowing ? 'Wasser läuft · ' : 'Turm und Becken verbinden · '
@@ -1069,6 +1097,7 @@ export class SceneManager {
       if (this.draggingBuilding) {
         this.cancelBuildingDrag();
       }
+      if (this.dreamers.hasSelection()) this.clearDreamerSelection();
       this.setActiveTool(null);
     }
   };
@@ -1316,6 +1345,7 @@ export class SceneManager {
     }
     this.hasPointer = false;
     this.ghostRoot.visible = false;
+    this.dreamers.hover(null, this.camera, 1, 1);
     if (!this.selectedBuildingId) {
       this.selectionBoxGroup.visible = false;
       this.callbacks.onFloatingTooltip?.({
@@ -1356,6 +1386,17 @@ export class SceneManager {
 
     // Selection Mode: start Drag-to-Move if pressing Left-Button on an existing building!
     if (e.button === 0 && this.activeTool === null) {
+      // A Träumer near the pointer wins over the building behind it
+      const { width, height } = this.renderer.domElement.getBoundingClientRect();
+      if (this.dreamers.pick(this.pointerNdc, this.camera, width, height)) {
+        this.selectedBuildingId = null;
+        this.emitDreamerInfo();
+        return;
+      }
+      if (this.dreamers.hasSelection()) {
+        this.dreamers.select(null);
+        this.emitDreamerInfo();
+      }
       const picked = this.pickPlacedBuildingUnderCursor();
       if (picked) {
         const def = getBuildingDefinition(picked.type)!;
@@ -1437,6 +1478,8 @@ export class SceneManager {
         const b = this.world.getData().buildings.find(item => item.id === drag.id);
         if (b && e.shiftKey && topShopFloor(b) >= 0) {
           if (this.world.cycleVariant(drag.id)) this.callbacks.onActionSound?.('rotate');
+        } else if (b && def && def.stackable) {
+          // Modules only grow with a building tool: a plain click leaves them as they are.
         } else if (b && def && b.level < def.maxLevel) {
           const type = storeyType(b, b.level - 1);
           const variant = type === SHOP_TYPE ? shopVariantAt(b, b.level - 1) : undefined;
@@ -1525,6 +1568,25 @@ export class SceneManager {
         label: '',
         hint: ''
       });
+
+      // A Träumer under the pointer takes the hover from the path or building behind it
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      const dreamer = this.draggingBuilding ? null
+        : this.dreamers.hover(this.hasPointer ? this.pointerNdc : null, this.camera, rect.width, rect.height);
+      if (dreamer) {
+        this.hoveredBuildingId = null;
+        this.selectionBoxGroup.visible = false;
+        this.renderer.domElement.style.cursor = 'pointer';
+        const screen = this.projectWorldToScreen(dreamer.position);
+        this.callbacks.onFloatingTooltip?.({
+          visible: true,
+          x: THREE.MathUtils.clamp(screen.x, 110, Math.max(120, this.container.clientWidth - 110)),
+          y: THREE.MathUtils.clamp(screen.y + 30, 50, Math.max(60, this.container.clientHeight - 105)),
+          title: dreamer.name,
+          subtitle: `${dreamer.activity} • Klick: ansehen`
+        });
+        return;
+      }
 
       const hoveredBld = this.hasPointer ? this.pickPlacedBuildingUnderCursor() : undefined;
       this.hoveredBuildingId = hoveredBld?.id ?? null;
@@ -2041,6 +2103,25 @@ export class SceneManager {
     this.collectAnimatedSceneNodes();
     this.rebuildNightLightAnchors();
     this.refreshAmbientEmitters();
+    // Chairs, benches and ride seats the Träumer can use
+    const seats = new Map<string, SeatAnchor[]>();
+    for (const [id, mesh] of this.buildingMeshes) {
+      mesh.traverse(node => {
+        const list = node.userData.seats as SeatAnchor[] | undefined;
+        if (list) seats.set(id, [...(seats.get(id) ?? []), ...list]);
+      });
+    }
+    this.dreamers.setSeats(seats);
+    this.dreamers.rebuild(data, b => {
+      const def = getBuildingDefinition(b.type);
+      const shopFloor = topShopFloor(b);
+      const shop = shopFloor >= 0 ? shopVariantLabel(shopVariantAt(b, 0)) : '';
+      const ensemble = resolver.contexts.get(b.id)?.ensemble?.label;
+      return {
+        place: shop || def?.label || b.type,
+        home: shop ? `Wohnung über dem Laden (${shop})` : ensemble ?? def?.label ?? 'Wohnmodul'
+      };
+    });
   }
 
   /** Blossom trees shed petals, filled pools release soap bubbles. */
@@ -2109,8 +2190,6 @@ export class SceneManager {
   private applyAtmosphere(): void {
     const { timeOfDay, windStrength } = this.world.getData().atmosphere;
     const look = moodLook(timeOfDay);
-    // The false mirror: water reflects the sky of the opposite mood.
-    const mirror = moodLook(mirrorMood(timeOfDay));
 
     this.currentGlow = look.glow;
     this.activeLightDir.copy(look.sunDir);
@@ -2146,10 +2225,13 @@ export class SceneManager {
     this.waterUniforms.uSunColor.value.copy(look.sunColor);
     this.waterUniforms.uWindStrength.value = windStrength;
     this.waterUniforms.uNightFactor.value = look.night;
-    this.waterUniforms.uMirrorZenith.value.copy(mirror.skyTop);
-    this.waterUniforms.uMirrorHorizon.value.copy(mirror.skyBottom).lerp(mirror.skyGlow, 0.35);
-    this.waterUniforms.uMirrorStars.value = Math.max(0.15, mirror.stars);
-    this.waterUniforms.uMirrorMoon.value.copy(mirror.skyGlow).lerp(new THREE.Color(1, 1, 1), 0.5);
+    // The water mirrors the real sky. Only the moon refuses: its reflection stays
+    // in the water by day too, a pale ghost with a few stars around it.
+    this.waterUniforms.uMirrorZenith.value.copy(look.skyTop);
+    this.waterUniforms.uMirrorHorizon.value.copy(look.skyBottom).lerp(look.skyGlow, 0.35);
+    this.waterUniforms.uMirrorStars.value = look.stars;
+    this.waterUniforms.uMirrorMoon.value.copy(look.skyGlow).lerp(new THREE.Color(1, 1, 1), 0.5)
+      .multiplyScalar(0.45 + 0.55 * look.night);
     this.terrainUniforms.uNightTint.value = look.night;
 
     this.gradeUniforms.uTint.value.copy(look.gradeTint);
@@ -2161,6 +2243,7 @@ export class SceneManager {
       dustOpacity: look.dustOpacity
     });
     this.ambient.setLook({ night: Math.min(1, look.night * 1.25), wind: windStrength });
+    this.dreamers.setLook(timeOfDay, Math.min(1, look.night * 1.25));
 
     this.bloomStrength = look.bloomStrength;
     this.dayGlowStrength = 1 - THREE.MathUtils.smoothstep(look.night, 0.05, 0.55);
@@ -2255,6 +2338,14 @@ export class SceneManager {
     this.controls.target.z = THREE.MathUtils.clamp(this.controls.target.z, -22, 22);
     this.controls.target.y = THREE.MathUtils.clamp(this.controls.target.y, -0.3, 2.5);
     const panned = !this.stroke && this.panCamera(dt);
+    if (panned) this.dreamers.setFollow(false);
+    // Follow the selected Träumer: the camera drifts after it
+    const follow = this.stroke ? null : this.dreamers.followTarget(this.followPoint);
+    if (follow) {
+      const shift = follow.sub(this.controls.target).setY(0).multiplyScalar(Math.min(1, dt * 2.5));
+      this.controls.target.add(shift);
+      this.camera.position.add(shift);
+    }
     if (!this.stroke) this.controls.update();
 
     this.logicalCamPos.copy(this.camera.position);
@@ -2332,6 +2423,13 @@ export class SceneManager {
     for (const animateRide of this.rideAnimations) animateRide(elapsed);
     this.atmosphere.update(elapsed, wind);
     this.ambient.update(elapsed);
+    this.dreamers.update(dt, elapsed);
+    if (elapsed >= this.nextDreamerInfo) {
+      this.nextDreamerInfo = elapsed + 0.3;
+      if (this.dreamers.hasSelection()) this.emitDreamerInfo();
+      // Träumer walk in and out from under a resting pointer
+      if (this.activeTool === null && this.hasPointer && !this.draggingBuilding) this.updateHoverAndPreview();
+    }
     if (this.currentGlow > 0.05) {
       this.updateNightPointLights(elapsed);
     }
@@ -2416,6 +2514,7 @@ export class SceneManager {
     this.propManager.dispose();
     this.atmosphere.dispose();
     this.ambient.dispose();
+    this.dreamers.dispose();
     this.controls.dispose();
     this.fxaaPass.dispose();
     this.mistPass.dispose();

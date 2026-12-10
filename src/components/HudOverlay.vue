@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { DreamerInfo } from '../engine/Dreamers';
 import { computed, ref, watch } from 'vue';
 import {
   BuildingCategory,
@@ -43,6 +44,8 @@ const props = defineProps<{
   canRedo: boolean;
   isMuted: boolean;
   drawCalls?: number;
+  dreamers?: { residents: number; outside: number } | null;
+  dreamerInfo?: DreamerInfo | null;
   fps: number | null;
   hoverInfo: HoverInfo;
   floatingTooltip?: FloatingTooltipState;
@@ -65,6 +68,8 @@ const emit = defineEmits<{
   (e: 'update-graphics', option: GraphicsOption, enabled: boolean): void;
   (e: 'update-mist', val: boolean): void;
   (e: 'update-mood-cycle', val: boolean): void;
+  (e: 'dreamer-follow', on: boolean): void;
+  (e: 'dreamer-close'): void;
 }>();
 
 const gridModes = { auto: 'Auto', on: 'An', off: 'Aus' } as const;
@@ -107,12 +112,33 @@ const CATEGORY_TABS: { id: BuildingCategory; label: string }[] = [
   { id: 'park', label: 'Vergnügungspark' }
 ];
 const activeCategory = ref<BuildingCategory>('city');
+
+// Both panels fold away so the diorama keeps the screen; the choice is remembered.
+function storedFlag(key: string, fallback: boolean): boolean {
+  const v = localStorage.getItem(key);
+  return v === null ? fallback : v === '1';
+}
+const atmoOpen = ref(storedFlag('dreamcore_hud_atmo_open', false));
+const dockOpen = ref(storedFlag('dreamcore_hud_dock_open', true));
+watch(atmoOpen, v => localStorage.setItem('dreamcore_hud_atmo_open', v ? '1' : '0'));
+watch(dockOpen, v => localStorage.setItem('dreamcore_hud_dock_open', v ? '1' : '0'));
+function pickCategory(id: BuildingCategory) {
+  if (activeCategory.value === id && dockOpen.value) {
+    dockOpen.value = false;
+    return;
+  }
+  activeCategory.value = id;
+  dockOpen.value = true;
+}
 const visibleItems = computed(() => registryItems.value.filter(i => i.category === activeCategory.value));
 const categoryCount = (c: BuildingCategory) => registryItems.value.filter(i => i.category === c).length;
 // Selecting a building elsewhere (shortcut, eyedropper) opens its tab.
 watch(() => props.activeTool, (tool) => {
   const item = registryItems.value.find(i => i.id === tool);
-  if (item) activeCategory.value = item.category;
+  if (item) {
+    activeCategory.value = item.category;
+    dockOpen.value = true;
+  }
 });
 
 interface TerrainTool { id: ToolId; label: string; title: string; kind: string; path: string }
@@ -278,14 +304,39 @@ function selectOrToggle(id: ToolId) {
           </svg>
         </button>
       </div>
+
+      <transition name="fade">
+        <div v-if="dreamerInfo" class="dreamer-card" role="status" aria-live="polite">
+          <div class="dreamer-card-head">
+            <span class="dreamer-dot" aria-hidden="true"></span>
+            <strong>{{ dreamerInfo.name }}</strong>
+            <span class="dreamer-mood">{{ dreamerInfo.mood }}</span>
+            <button type="button" class="dreamer-close" title="Auswahl aufheben (Esc)"
+              aria-label="Auswahl aufheben" @click="emit('dreamer-close')">×</button>
+          </div>
+          <p class="dreamer-activity">{{ dreamerInfo.activity }}</p>
+          <p class="dreamer-home">Wohnt in: {{ dreamerInfo.home }}</p>
+          <button type="button" class="pill-toggle dreamer-follow" :class="{ on: dreamerInfo.following }"
+            :disabled="dreamerInfo.atHome"
+            :title="dreamerInfo.atHome ? 'Ist gerade zu Hause' : 'Die Kamera folgt diesem Träumer (WASD beendet)'"
+            @click="emit('dreamer-follow', !dreamerInfo.following)">
+            {{ dreamerInfo.following ? 'Kamera folgt' : 'Folgen' }}
+          </button>
+        </div>
+      </transition>
     </div>
 
     <!-- Top Right Atmosphere Panel -->
-    <div class="atmo-panel">
-      <div class="atmo-header">
-        <span class="panel-section-label">Atmosphäre & Grafik</span>
+    <div class="atmo-panel" :class="{ collapsed: !atmoOpen }">
+      <button type="button" class="atmo-header" :aria-expanded="atmoOpen"
+        :title="atmoOpen ? 'Atmosphäre & Grafik einklappen' : 'Atmosphäre & Grafik ausklappen'"
+        @click="atmoOpen = !atmoOpen">
+        <span class="panel-section-label">Atmosphäre</span>
         <span class="atmo-badge">{{ moodLabel }}</span>
-      </div>
+        <svg class="fold-chevron" :class="{ open: atmoOpen }" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
 
       <label class="slider-row">
         <span>Stimmung</span>
@@ -298,6 +349,8 @@ function selectOrToggle(id: ToolId) {
           @input="emit('update-time', parseFloat(($event.target as HTMLInputElement).value))"
         />
       </label>
+
+      <template v-if="atmoOpen">
 
       <div class="mood-presets" role="group" aria-label="Stimmungs-Voreinstellungen">
         <button v-for="preset in MOOD_PRESETS" :key="preset.value" type="button"
@@ -374,11 +427,17 @@ function selectOrToggle(id: ToolId) {
           @click="emit('update-graphics', effect.id, !graphicsOptions[effect.id])">{{ effect.label }}</button>
       </div>
 
+      </template>
+
       <div class="perf-meta-row">
-        <span>FPS</span>
-        <strong>{{ fps ?? '–' }}</strong>
+        <span v-if="dreamers && dreamers.residents > 0"
+          title="Träumer: wie viele gerade unterwegs sind und wie viele insgesamt in den Häusern wohnen">
+          Träumer <strong>{{ dreamers.outside }} / {{ dreamers.residents }}</strong>
+        </span>
+        <span v-else></span>
+        <span>FPS <strong>{{ fps ?? '–' }}</strong></span>
       </div>
-      <div v-if="drawCalls !== undefined && drawCalls > 0" class="perf-meta-row">
+      <div v-if="atmoOpen && drawCalls !== undefined && drawCalls > 0" class="perf-meta-row">
         <span>Draw-Calls</span>
         <strong>{{ drawCalls }}</strong>
       </div>
@@ -402,25 +461,25 @@ function selectOrToggle(id: ToolId) {
         </div>
       </transition>
 
-      <div class="toolbar-glass" :class="{ 'toolbar-park': activeCategory === 'park' }">
-        <!-- Terrain tools: compact 2×2 grid -->
-        <div class="terrain-tools">
+      <div class="toolbar-glass" :class="{ collapsed: !dockOpen }">
+        <!-- Terrain tools: compact 2×2 icon grid, names in the tooltip -->
+        <div v-if="dockOpen" class="terrain-tools">
           <button
             v-for="t in TERRAIN_TOOLS"
             :key="t.id"
             class="tool-chip"
             :class="[t.kind, { active: activeTool === t.id }]"
-            :title="t.title"
+            :title="`${t.label}: ${t.title}`"
+            :aria-label="t.label"
             @click="selectOrToggle(t.id)"
           >
             <svg viewBox="0 0 24 24" class="tool-icon">
               <path :d="t.path" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
-            <span>{{ t.label }}</span>
           </button>
         </div>
 
-        <div class="toolbar-divider"></div>
+        <div v-if="dockOpen" class="toolbar-divider"></div>
 
         <!-- Buildings, one category at a time (generated from BUILDING_REGISTRY) -->
         <div class="building-dock">
@@ -433,26 +492,32 @@ function selectOrToggle(id: ToolId) {
               class="category-tab"
               :class="{ active: activeCategory === c.id }"
               :aria-selected="activeCategory === c.id"
-              @click="activeCategory = c.id"
+              @click="pickCategory(c.id)"
             >
               {{ c.label }} <span class="count">{{ categoryCount(c.id) }}</span>
             </button>
+            <button type="button" class="dock-fold" :aria-expanded="dockOpen"
+              :title="dockOpen ? 'Bauleiste einklappen' : 'Bauleiste ausklappen'"
+              @click="dockOpen = !dockOpen">
+              <svg class="fold-chevron" :class="{ open: !dockOpen }" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
           </div>
-          <div class="building-cards">
+          <div v-if="dockOpen" class="building-cards">
             <button
               v-for="item in visibleItems"
               :key="item.id"
               class="tool-card"
               :class="{ active: activeTool === item.id }"
-              :title="item.description"
+              :title="`${item.placementBadge} · ${item.footprintText} — ${item.description}`"
               @click="selectOrToggle(item.id)"
             >
-              <span class="tool-badge">{{ item.placementBadge }} · {{ item.footprintText }}</span>
               <svg viewBox="0 0 24 24" class="tool-icon" v-html="item.iconSvg"></svg>
               <span class="tool-label">{{ item.label }}</span>
             </button>
           </div>
-          <div v-if="activeCategory === 'city' && activeTool === SHOP_TYPE"
+          <div v-if="dockOpen && activeCategory === 'city' && activeTool === SHOP_TYPE"
             class="shop-variants" role="group" aria-labelledby="shop-variants-label">
             <span id="shop-variants-label">Ladenart</span>
             <button v-for="variant in SHOP_VARIANTS" :key="variant.id" type="button"

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { addSeat } from '../seats';
 import { createRng } from '../../utils/prng';
 import {
   PAVING_HEIGHT, StaticGeometryBatcher, elsewhereMaterial, orbMaterial, pastelMaterial,
@@ -90,6 +91,12 @@ export function buildLanternPavilion(seed: number): THREE.Group {
   group.userData.nightLightOffset = new THREE.Vector3(0, 0.88, 0.18);
   group.userData.nightLightColor = 0xffad73;
   group.userData.nightLightPriority = 1.0;
+  // Two places on each cushioned bench, facing the glowing stone
+  for (const x of [-0.62, 0.62]) {
+    for (const z of [-0.18, 0.18]) {
+      addSeat(group, { object: group, local: new THREE.Vector3(x, 0.245, z), face: new THREE.Vector3(-Math.sign(x), 0, 0), pose: 'sit' });
+    }
+  }
   return group;
 }
 

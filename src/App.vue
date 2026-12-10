@@ -3,6 +3,7 @@ import { onMounted, onBeforeUnmount, ref } from 'vue';
 import { ToolId, WorldStateManager } from './state/worldState';
 import { DEFAULT_GRAPHICS_OPTIONS, type GraphicsOption, type GridMode, HoverInfo, SceneManager } from './engine/SceneManager';
 import { AudioManager } from './engine/AudioManager';
+import type { DreamerInfo } from './engine/Dreamers';
 import { DEFAULT_SHOP_VARIANT, type ShopVariant } from './engine/shopVariants';
 import HudOverlay, { FloatingTooltipState } from './components/HudOverlay.vue';
 
@@ -28,6 +29,8 @@ const canUndo = ref(false);
 const canRedo = ref(false);
 const isMuted = ref(false);
 const drawCalls = ref(0);
+const dreamers = ref<{ residents: number; outside: number } | null>(null);
+const dreamerInfo = ref<DreamerInfo | null>(null);
 const fps = ref<number | null>(null);
 const toastMessage = ref('');
 
@@ -209,6 +212,7 @@ onMounted(() => {
     },
     onPerfStats(stats) {
       drawCalls.value = stats.calls;
+      dreamers.value = stats.dreamers ?? null;
       fps.value = stats.fps;
     },
     onActionSound(kind, details) {
@@ -216,6 +220,9 @@ onMounted(() => {
     },
     onVendingProximity(level, pan) {
       audioManager?.setVendingProximity(level, pan);
+    },
+    onDreamerInfo(info) {
+      dreamerInfo.value = info;
     }
   });
 
@@ -268,6 +275,8 @@ onBeforeUnmount(() => {
       :can-redo="canRedo"
       :is-muted="isMuted"
       :draw-calls="drawCalls"
+      :dreamers="dreamers"
+      :dreamer-info="dreamerInfo"
       :fps="fps"
       :hover-info="hoverInfo"
       :floating-tooltip="floatingTooltip"
@@ -287,6 +296,8 @@ onBeforeUnmount(() => {
       @update-graphics="handleGraphicsOption"
       @update-mist="handleUpdateMist"
       @update-mood-cycle="handleUpdateMoodCycle"
+      @dreamer-follow="(on: boolean) => sceneManager?.setDreamerFollow(on)"
+      @dreamer-close="sceneManager?.clearDreamerSelection()"
     />
   </div>
 </template>

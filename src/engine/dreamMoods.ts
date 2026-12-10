@@ -172,7 +172,3 @@ export function describeMood(t: number): string {
   return MOOD_PRESETS[Math.round(THREE.MathUtils.clamp(t, 0, 1) * (MOOD_PRESETS.length - 1))].label;
 }
 
-/** The false mirror reflects the mood half a day away (night shows golden light, day shows dusk). */
-export function mirrorMood(t: number): number {
-  return (THREE.MathUtils.clamp(t, 0, 1) + 0.5) % 1;
-}

@@ -47,6 +47,21 @@ export interface AdjacencyContext {
   glassBridges?: { side: number; floor: number; ownsSpan: boolean }[];
   joinedStoreys?: number[];
   mixedStoreys?: number[];
+  /**
+   * Sides where a shop and a house storey meet at the same height: they fuse
+   * into one Geschäftshaus (flush walls, shared bands, one colour).
+   */
+  fusedStoreys?: number[];
+  /**
+   * Colour slot of this module inside a larger ensemble: neighbouring houses
+   * pick different tones from one pastel family, like a row of harbour houses.
+   */
+  colorSlot?: number;
+  /** Ensemble seed and colour slot of the house whose colour a shop adopts (Geschäftshaus). */
+  hostSeed?: number;
+  hostSlot?: number;
+  /** A glass section set directly on a house: built as a penthouse with a roof terrace. */
+  penthouse?: boolean;
   /** Doors that join a shop to a glass hall at the same physical height. */
   retailPassages?: number[];
   shopVariants?: readonly (ShopVariant | null)[];
@@ -322,6 +337,7 @@ export class AdjacencyResolver {
       const joined = new Array<number>(b.level).fill(0);
       const mixed = new Array<number>(b.level).fill(0);
       const retail = new Array<number>(b.level).fill(0);
+      const fused = new Array<number>(b.level).fill(0);
       for (let k = 0; k < b.level; k++) {
         const ownType = storeyType(b, k);
         neighbours.forEach((neighbor, side) => {
@@ -329,6 +345,10 @@ export class AdjacencyResolver {
           if (type === undefined) return;
           if (type === ownType) joined[k] |= 1 << side;
           else mixed[k] |= 1 << side;
+          if ((ownType === 'market_shop' && type === 'pastel_house') ||
+              (ownType === 'pastel_house' && type === 'market_shop')) {
+            fused[k] |= 1 << side;
+          }
           if ((ownType === 'market_shop' && type === 'glass_hall') ||
               (ownType === 'glass_hall' && type === 'market_shop')) {
             retail[k] |= 1 << side;
@@ -344,6 +364,23 @@ export class AdjacencyResolver {
       };
       ctx.joinedStoreys = joined;
       if (mixed.some(Boolean)) ctx.mixedStoreys = mixed;
+      if (fused.some(Boolean)) ctx.fusedStoreys = fused;
+      // A shop takes the colour of a house it carries or touches
+      if (b.storeys?.includes('pastel_house')) {
+        ctx.hostSeed = ctx.ensemble?.seed ?? b.seed;
+        ctx.hostSlot = ctx.colorSlot;
+      } else {
+        fused.forEach((mask, k) => {
+          if (ctx.hostSeed !== undefined || storeyType(b, k) !== 'market_shop') return;
+          neighbours.forEach((neighbor, side) => {
+            if (ctx.hostSeed === undefined && neighbor && mask & (1 << side)) {
+              const host = this.contexts.get(neighbor.b.id);
+              ctx.hostSeed = host?.ensemble?.seed ?? neighbor.b.seed;
+              ctx.hostSlot = host?.colorSlot;
+            }
+          });
+        });
+      }
       if (retail.some(Boolean)) ctx.retailPassages = retail;
       if (!b.storeys) {
         if (b.type === 'glass_hall') ctx.glassRoof = roof(b.level - 1);
@@ -363,6 +400,8 @@ export class AdjacencyResolver {
             ...ctx,
             joinedStoreys: joined.slice(offset, end),
             mixedStoreys: mixed.slice(offset, end),
+            fusedStoreys: fused.slice(offset, end),
+            penthouse: type === 'glass_hall' && lower && storeyType(b, offset - 1) === 'pastel_house' ? true : undefined,
             retailPassages: ctx.retailPassages?.slice(offset, end),
             shopVariants: ctx.shopVariants?.slice(offset, end),
             moduleSides: neighbours.map(neighbor => {
@@ -488,6 +527,8 @@ export class AdjacencyResolver {
     for (const b of group) {
       const ctx = this.contexts.get(b.id)!;
       ctx.ensemble = { ...ensemble };
+      // x + 2z mod 4 differs for all four grid neighbours
+      if (group.length >= 3) ctx.colorSlot = (b.gridX + 2 * b.gridZ) & 3;
       const own = levelOf(b.gridX, b.gridZ);
       let courtMask = 0;
       sides.forEach(([dx, dz, side]) => { if (court.has(key(b.gridX + dx, b.gridZ + dz))) courtMask |= side; });

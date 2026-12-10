@@ -76,6 +76,9 @@ const WATER_FRAG = /* glsl */ `
     vec3 col = mix(uMirrorHorizon, uMirrorZenith, clamp(r.y * 0.56 + band * 0.36, 0.0, 1.0));
     float veil = exp(-abs(band - 0.56) * 6.0);
     col += mix(uMirrorHorizon, uMirrorMoon, 0.42) * veil * 0.11;
+    // Moon position first: by day a few ghost stars gather around its reflection
+    vec2 moon = wp - vec2(-11.0, 9.2);
+    float ghostStars = (1.0 - uNightFactor) * 0.55 * exp(-dot(moon, moon) * 0.035);
     // Fine pinprick stars
     vec2 sp = wp * 2.6;
     vec2 cell = floor(sp);
@@ -84,9 +87,8 @@ const WATER_FRAG = /* glsl */ `
     vec2 starOffset = vec2(s - 0.5, fract(s * 37.2) - 0.5) * 0.48;
     float radius = length(fract(sp) - 0.5 - starOffset);
     float star = step(0.961, s) * (1.0 - smoothstep(0.035, 0.11 + min(fwidth(sp.x), 0.07), radius)) * twinkle;
-    col += vec3(0.90, 0.94, 1.0) * star * uMirrorStars * 1.5;
+    col += vec3(0.90, 0.94, 1.0) * star * max(uMirrorStars, ghostStars) * 1.5;
     // The disk breaks into a soft reflection as the ripples cross its edge.
-    vec2 moon = wp - vec2(-11.0, 9.2);
     moon.x += 0.055 * sin(moon.y * 16.0 - uTime * 0.74);
     float md = length(moon);
     float disc = 1.0 - smoothstep(0.96, 1.14, md);

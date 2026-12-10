@@ -1,0 +1,986 @@
+import * as THREE from 'three';
+import {
+  GRID_SIZE,
+  TERRACE_STEP,
+  type PlacedBuilding,
+  type WorldData,
+  cellIndex,
+  gridToWorldCenter,
+  isInsideGrid,
+  storeyType,
+  terraceTopY
+} from '../state/worldState';
+import { getBuildingDefinition, getEffectiveFootprint } from './buildingRegistry';
+import { PAVING_HEIGHT } from './builders/buildingBuilders';
+import { createRng } from '../utils/prng';
+import type { SeatAnchor } from './seats';
+
+// ---------------------------------------------------------------------------
+// Träumer: faceless pastel figures who live in some of the houses and now and
+// then step outside. They walk the dream paths to a shop, a park or a quiet
+// sight and drift home again; at night most stay in, a rare sleepwalker
+// wanders with a faintly glowing head.
+//
+// Simulation (who goes where, on which tiles) is separate from drawing: two
+// instanced meshes (bodies, heads) take the positions every frame.
+// ---------------------------------------------------------------------------
+
+const MAX_FIGURES = 120;
+const WALK_SPEED = 0.42;      // world units per second
+const FIGURE_SCALE = 1;
+const SIDES = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
+
+// Soft, slightly unusual names: no one in Haven quite remembers where they came from.
+const NAMES = [
+  'Mira', 'Ilo', 'Fenna', 'Oskar', 'Luma', 'Ines', 'Tove', 'Juno', 'Nils', 'Elva', 'Rune', 'Liv',
+  'Ada', 'Moritz', 'Selma', 'Kaspar', 'Wanda', 'Emil', 'Nora', 'Leo', 'Ronja', 'Theo', 'Smilla', 'Arvid',
+  'Lotte', 'Bela', 'Yuna', 'Fritzi', 'Odin', 'Malu', 'Jette', 'Pim', 'Henni', 'Ivo', 'Lene', 'Otto'
+];
+
+const CLOTHES = [0xf3a7bb, 0xa9dcc0, 0xc9b6e4, 0xeccb6a, 0xf5ad84, 0x9fc6e8, 0xe98fae, 0xf6ead6];
+
+type DestKind = 'shop' | 'park' | 'sight' | 'water';
+
+interface Spot {
+  /** Path tile the figure stands on. */
+  node: number;
+  /** Where on that tile it stands (towards the building). */
+  x: number;
+  z: number;
+  /** Where it looks / vanishes into. */
+  faceX: number;
+  faceZ: number;
+}
+
+interface Destination extends Spot {
+  kind: DestKind;
+  id: string;
+  /** What the place is called in the info card, e.g. "Café" or "Karussell". */
+  label: string;
+}
+
+/** Names a building for the info card: where someone lives and what a place is. */
+export type BuildingLabeler = (b: PlacedBuilding) => { place: string; home: string };
+
+export interface DreamerInfo {
+  name: string;
+  activity: string;
+  home: string;
+  mood: string;
+  atHome: boolean;
+  following: boolean;
+}
+
+interface Home extends Spot {
+  /** Building id plus resident number: one key per resident. */
+  key: string;
+  /** Trampled way across the meadow: from the front door to the tile before the path. */
+  approach?: { x: number; z: number }[];
+  label: string;
+}
+
+type State = 'home' | 'walking' | 'visiting' | 'entering' | 'leaving'
+  | 'seated' | 'boarding' | 'alighting' | 'queued';
+
+interface Dreamer {
+  name: string;
+  home: Home;
+  /** Where it was last drawn, for picking and the camera. */
+  px: number;
+  py: number;
+  pz: number;
+  /** Night has fallen: already turned for home. */
+  headingHome: boolean;
+  /** Chair, bench or ride seat currently taken. */
+  seat: SeatAnchor | null;
+  /** What reaching the end of the route means. */
+  afterWalk: 'arrive' | 'sit' | 'stand';
+  color: THREE.Color;
+  /** Personal lane offset so figures on one path don't overlap. */
+  laneX: number;
+  laneZ: number;
+  speed: number;
+  state: State;
+  timer: number;
+  route: { x: number; z: number }[];
+  routeIndex: number;
+  target: Destination | Home | null;
+  stops: number;
+  sleepwalker: boolean;
+  x: number;
+  z: number;
+  heading: number;
+  phase: number;
+  fade: number;
+}
+
+/** Smooth 0..1 step. */
+function smooth(a: number, b: number, t: number): number {
+  const x = Math.min(1, Math.max(0, (t - a) / (b - a)));
+  return x * x * (3 - 2 * x);
+}
+
+export interface DreamerStats {
+  residents: number;
+  outside: number;
+}
+
+export class DreamerSystem {
+  readonly root = new THREE.Group();
+
+  private bodies: THREE.InstancedMesh;
+  private heads: THREE.InstancedMesh;
+  private headMaterial: THREE.MeshStandardMaterial;
+
+  private walkable = new Uint8Array(GRID_SIZE * GRID_SIZE);
+  private nodeHeight = new Float32Array(GRID_SIZE * GRID_SIZE);
+  private levels: number[] = [];
+  /** Bridge tiles: span axis 'x' | 'z', base height. */
+  private bridges = new Map<number, { axis: 'x' | 'z'; base: number }>();
+  /** Path tiles with a stair flight towards a side (bitmask N=1, E=2, S=4, W=8). */
+  private stairs = new Map<number, number>();
+  private homes: Home[] = [];
+  private seatsById = new Map<string, SeatAnchor[]>();
+  private taken = new Map<SeatAnchor, Dreamer>();
+  private queues = new Map<string, Dreamer[]>();
+  private seatPos = new THREE.Vector3();
+  private selected: Dreamer | null = null;
+  private hovered: Dreamer | null = null;
+  private hoverMarker: THREE.Mesh;
+  private following = false;
+  private marker: THREE.Mesh;
+  private pickPoint = new THREE.Vector3();
+  private seatDir = new THREE.Vector3();
+  private destinations: Destination[] = [];
+  private dreamers: Dreamer[] = [];
+
+  private activity = 1;
+  private night = 0;
+  private rng = createRng(90210);
+
+  private dummy = new THREE.Object3D();
+  private headDummy = new THREE.Object3D();
+  private tmpColor = new THREE.Color();
+
+  constructor() {
+    const body = new THREE.CapsuleGeometry(0.034, 0.07, 4, 10);
+    body.translate(0, 0.069, 0);
+    // A soft, slightly widening robe
+    const pos = body.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      const flare = 1 + Math.max(0, 0.07 - y) * 2.4;
+      pos.setX(i, pos.getX(i) * flare);
+      pos.setZ(i, pos.getZ(i) * flare);
+    }
+    body.computeVertexNormals();
+    const bodyMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
+    this.bodies = new THREE.InstancedMesh(body, bodyMaterial, MAX_FIGURES);
+    this.bodies.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_FIGURES * 3), 3);
+
+    // Faceless head: a smooth pale egg, glowing faintly after dusk
+    const head = new THREE.SphereGeometry(0.03, 14, 10);
+    head.scale(1, 1.12, 1);
+    this.headMaterial = new THREE.MeshStandardMaterial({
+      color: 0xf8efe6, roughness: 0.6, emissive: new THREE.Color(0xffd9f0), emissiveIntensity: 0
+    });
+    this.heads = new THREE.InstancedMesh(head, this.headMaterial, MAX_FIGURES);
+
+    // Soft glowing ring under the selected Träumer
+    this.marker = new THREE.Mesh(
+      new THREE.TorusGeometry(0.075, 0.009, 8, 32).rotateX(Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xffd2ec, transparent: true, opacity: 0.9, depthWrite: false })
+    );
+    this.marker.visible = false;
+    this.marker.renderOrder = 3;
+    this.root.add(this.marker);
+    this.hoverMarker = new THREE.Mesh(
+      this.marker.geometry,
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false })
+    );
+    this.hoverMarker.visible = false;
+    this.hoverMarker.renderOrder = 3;
+    this.root.add(this.hoverMarker);
+
+    for (const mesh of [this.bodies, this.heads]) {
+      mesh.count = 0;
+      mesh.castShadow = true;
+      mesh.frustumCulled = false;
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.root.add(mesh);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // World → walkable graph, homes and destinations
+  // -------------------------------------------------------------------------
+
+  rebuild(data: Readonly<WorldData>, labelOf: BuildingLabeler = b => ({ place: b.type, home: b.type })): void {
+    const N = GRID_SIZE * GRID_SIZE;
+    this.walkable.fill(0);
+    this.bridges.clear();
+    this.stairs.clear();
+    this.levels = data.levelMask;
+    const owner = new Map<number, PlacedBuilding>();
+    for (const b of data.buildings) {
+      const def = getBuildingDefinition(b.type);
+      if (!def) continue;
+      const fp = getEffectiveFootprint(def, b.rotation);
+      for (let dz = 0; dz < fp.d; dz++) for (let dx = 0; dx < fp.w; dx++) {
+        const x = b.gridX + dx, z = b.gridZ + dz;
+        if (!isInsideGrid(x, z)) continue;
+        const i = cellIndex(x, z);
+        owner.set(i, b);
+        if (def.isWalkable) {
+          this.walkable[i] = 1;
+          if (b.type === 'dream_bridge') {
+            this.bridges.set(i, { axis: b.rotation % 2 ? 'x' : 'z', base: (data.levelMask[i] ?? 0) * TERRACE_STEP });
+          }
+        }
+      }
+    }
+    const level = (i: number) => data.levelMask[i] ?? 0;
+    for (let i = 0; i < N; i++) {
+      if (!this.walkable[i]) continue;
+      this.nodeHeight[i] = this.bridges.has(i) ? this.bridges.get(i)!.base + 0.32 : terraceTopY(level(i)) + PAVING_HEIGHT;
+      const gx = i % GRID_SIZE, gz = Math.floor(i / GRID_SIZE);
+      let mask = 0;
+      SIDES.forEach(([dx, dz], side) => {
+        const x = gx + dx, z = gz + dz;
+        if (!isInsideGrid(x, z)) return;
+        const j = cellIndex(x, z);
+        if (this.walkable[j] && level(j) - level(i) === 1 &&
+          owner.get(i)?.type === 'dream_path' && owner.get(j)?.type === 'dream_path') mask |= 1 << side;
+      });
+      if (mask) this.stairs.set(i, mask);
+    }
+
+    // Homes and destinations: buildings with a path tile on the same level beside them
+    const spotFor = (b: PlacedBuilding): Spot | null => {
+      const def = getBuildingDefinition(b.type)!;
+      const fp = getEffectiveFootprint(def, b.rotation);
+      const own = level(cellIndex(b.gridX, b.gridZ));
+      const candidates: Spot[] = [];
+      for (let dz = 0; dz < fp.d; dz++) for (let dx = 0; dx < fp.w; dx++) {
+        const cx = b.gridX + dx, cz = b.gridZ + dz;
+        for (const [sx, sz] of SIDES) {
+          const x = cx + sx, z = cz + sz;
+          if (!isInsideGrid(x, z)) continue;
+          const j = cellIndex(x, z);
+          if (!this.walkable[j] || owner.get(j) === b || (!this.bridges.has(j) && level(j) !== own)) continue;
+          const c = gridToWorldCenter(x, z);
+          candidates.push({ node: j, x: c.x - sx * 0.34, z: c.z - sz * 0.34, faceX: c.x - sx, faceZ: c.z - sz });
+        }
+      }
+      if (!candidates.length) return null;
+      return candidates[(b.seed >>> 0) % candidates.length];
+    };
+
+    this.homes = [];
+    this.destinations = [];
+    const isHome = (b: PlacedBuilding) => b.type === 'pastel_house' || Boolean(b.storeys?.includes('pastel_house'));
+    const homeSpots = new Map<PlacedBuilding, Spot>();
+    const inner: PlacedBuilding[] = [];
+    for (const b of data.buildings) {
+      const def = getBuildingDefinition(b.type);
+      if (!def || def.isWalkable) continue;
+      const ground = storeyType(b, 0);
+      const kind: DestKind | null = ground === 'market_shop' ? 'shop'
+        : def.category === 'park' ? 'park'
+        : def.category === 'water' ? 'water'
+        : b.type === 'pastel_house' || b.type === 'glass_hall' || def.category === 'nature' && b.type !== 'blossom_tree' ? null
+        : 'sight';
+      if (!isHome(b) && !kind) continue;
+      const spot = spotFor(b);
+      if (spot && isHome(b)) homeSpots.set(b, spot);
+      else if (!spot && isHome(b)) inner.push(b);
+      if (spot && kind) this.destinations.push({ ...spot, kind, id: b.id, label: labelOf(b).place });
+    }
+
+    // Houses inside a block use the front door of the nearest house in their
+    // group that reaches a path (through the connected modules).
+    for (const b of inner) {
+      const seen = new Set<PlacedBuilding>([b]);
+      let frontier = [b];
+      for (let depth = 0; depth < 8 && frontier.length && !homeSpots.has(b); depth++) {
+        const next: PlacedBuilding[] = [];
+        for (const f of frontier) {
+          for (const [sx, sz] of SIDES) {
+            const x = f.gridX + sx, z = f.gridZ + sz;
+            if (!isInsideGrid(x, z)) continue;
+            const n = owner.get(cellIndex(x, z));
+            if (!n || seen.has(n) || !isHome(n)) continue;
+            seen.add(n);
+            const spot = homeSpots.get(n);
+            if (spot && !homeSpots.has(b)) homeSpots.set(b, spot);
+            next.push(n);
+          }
+        }
+        frontier = next;
+      }
+    }
+
+    // Houses out in the meadow: a short trampled way to the nearest path
+    const approaches = new Map<PlacedBuilding, { x: number; z: number }[]>();
+    for (const b of inner) {
+      if (homeSpots.has(b)) continue;
+      const start = cellIndex(b.gridX, b.gridZ);
+      const own = level(start);
+      const prev = new Map<number, number>([[start, start]]);
+      let frontier = [start];
+      let goal = -1;
+      for (let depth = 0; depth < 4 && frontier.length && goal < 0; depth++) {
+        const next: number[] = [];
+        for (const i of frontier) {
+          const gx = i % GRID_SIZE, gz = Math.floor(i / GRID_SIZE);
+          for (const [sx, sz] of SIDES) {
+            const x = gx + sx, z = gz + sz;
+            if (!isInsideGrid(x, z)) continue;
+            const j = cellIndex(x, z);
+            if (prev.has(j) || level(j) !== own || data.waterMask[j]) continue;
+            if (this.walkable[j] && !this.bridges.has(j)) { prev.set(j, i); goal = j; break; }
+            if (owner.has(j)) continue;
+            prev.set(j, i);
+            next.push(j);
+          }
+          if (goal >= 0) break;
+        }
+        frontier = next;
+      }
+      if (goal < 0) continue;
+      const cells: number[] = [];
+      for (let i = prev.get(goal)!; i !== start; i = prev.get(i)!) cells.push(i);
+      cells.reverse();
+      const centre = (i: number) => gridToWorldCenter(i % GRID_SIZE, Math.floor(i / GRID_SIZE));
+      const home = centre(start);
+      const first = centre(cells[0] ?? goal);
+      const dx = Math.sign(first.x - home.x), dz = Math.sign(first.z - home.z);
+      const last = centre(cells.length ? cells[cells.length - 1] : start);
+      const g = centre(goal);
+      const ex = Math.sign(last.x - g.x), ez = Math.sign(last.z - g.z);
+      homeSpots.set(b, { node: goal, x: g.x + ex * 0.34, z: g.z + ez * 0.34, faceX: home.x, faceZ: home.z });
+      approaches.set(b, [{ x: home.x + dx * 0.42, z: home.z + dz * 0.42 }, ...cells.map(centre)]);
+    }
+
+    // One resident per house, two in houses of three storeys or more
+    for (const [b, spot] of homeSpots) {
+      const count = b.level >= 3 ? 2 : 1;
+      for (let k = 0; k < count; k++) {
+        this.homes.push({ ...spot, key: `${b.id}#${k}`, approach: approaches.get(b), label: labelOf(b).home });
+      }
+    }
+
+    this.syncResidents();
+  }
+
+  /** Keeps residents whose home still stands; houses that just got a path may gain one. */
+  private syncResidents(): void {
+    const homeByKey = new Map(this.homes.map(h => [h.key, h]));
+    const kept = this.dreamers.filter(d => homeByKey.has(d.home.key));
+    for (const d of kept) {
+      d.home = homeByKey.get(d.home.key)!;
+      // Routes may cross tiles that changed: send walkers straight home.
+      if (d.state !== 'home') this.sendHome(d, true);
+    }
+    const housed = new Set(kept.map(d => d.home.key));
+    for (const home of this.homes) {
+      if (housed.has(home.key) || kept.length >= MAX_FIGURES) continue;
+      const r = createRng(hash(home.key));
+      kept.push({
+        name: NAMES[Math.floor(r() * NAMES.length)],
+        px: 0, py: 0, pz: 0,
+        headingHome: false,
+        home,
+        seat: null,
+        afterWalk: 'arrive',
+        color: new THREE.Color(CLOTHES[Math.floor(r() * CLOTHES.length)]),
+        laneX: (r() - 0.5) * 0.26,
+        laneZ: (r() - 0.5) * 0.26,
+        speed: WALK_SPEED * (0.8 + r() * 0.4),
+        state: 'home',
+        timer: 4 + r() * 60,
+        route: [],
+        routeIndex: 0,
+        target: null,
+        stops: 0,
+        sleepwalker: false,
+        x: home.x, z: home.z,
+        heading: 0,
+        phase: r() * 10,
+        fade: 0
+      });
+    }
+    this.dreamers = kept;
+    if (this.selected && !kept.includes(this.selected)) this.select(null);
+  }
+
+  // -------------------------------------------------------------------------
+  // Mood → how many go out
+  // -------------------------------------------------------------------------
+
+  /** Chairs, benches and ride seats per building id; call before rebuild(). */
+  setSeats(seats: Map<string, SeatAnchor[]>): void {
+    this.seatsById = seats;
+    this.taken.clear();
+    this.queues.clear();
+    for (const d of this.dreamers) {
+      d.seat = null;
+      d.afterWalk = 'arrive';
+    }
+  }
+
+  /** timeOfDay 0 = Morgen … 0.5 = Dämmerung … 1 = Tiefe Nacht. */
+  setLook(timeOfDay: number, night: number): void {
+    this.activity = 1 - smooth(0.55, 0.85, timeOfDay);
+    this.night = night;
+    this.headMaterial.emissiveIntensity = night * 0.9;
+  }
+
+  getStats(): DreamerStats {
+    return { residents: this.dreamers.length, outside: this.dreamers.filter(d => d.state !== 'home').length };
+  }
+
+  /** Only some are out at once: about one in four residents, between three and sixteen. */
+  private maxOutside(): number {
+    const day = Math.max(3, Math.min(16, Math.round(this.dreamers.length / 4)));
+    return this.activity > 0.2 ? Math.round(day * (0.4 + 0.6 * this.activity)) : 1;
+  }
+
+  // -------------------------------------------------------------------------
+  // Simulation
+  // -------------------------------------------------------------------------
+
+  update(dt: number, elapsed: number): void {
+    let outside = 0;
+    for (const d of this.dreamers) if (d.state !== 'home') outside++;
+    const limit = this.maxOutside();
+
+    const nightfall = this.activity < 0.2;
+    for (const d of this.dreamers) {
+      if (!nightfall) d.headingHome = false;
+      else if (!d.sleepwalker && d.state !== 'home' && !d.headingHome) {
+        // Night falls: finish quickly and turn for home
+        d.headingHome = true;
+        if (d.state === 'walking' && d.target !== d.home && d.afterWalk === 'arrive') this.sendHome(d, false);
+        else d.timer = Math.min(d.timer, 1 + this.rng() * 2);
+        d.stops = 1;
+      }
+      switch (d.state) {
+        case 'home':
+          d.timer -= dt;
+          if (d.timer <= 0) {
+            d.timer = 12 + this.rng() * 50 / Math.max(0.25, this.activity);
+            if (outside < limit && this.goOut(d)) outside++;
+          }
+          break;
+        case 'leaving':
+          d.fade = Math.min(1, d.fade + dt * 2.5);
+          if (d.fade >= 1) d.state = 'walking';
+          break;
+        case 'walking':
+          this.walk(d, dt);
+          break;
+        case 'visiting':
+          d.timer -= dt;
+          if (d.timer <= 0) this.nextStop(d);
+          break;
+        case 'boarding':
+          // Vanishes at the ride's entrance, reappears in the seat
+          d.fade -= dt * 2.5;
+          if (d.fade <= 0) {
+            d.fade = 0;
+            d.state = 'seated';
+            d.timer = d.seat?.pose === 'pod' ? 22 + this.rng() * 12 : 14 + this.rng() * 8;
+          }
+          break;
+        case 'seated':
+          if (d.seat && d.seat.pose !== 'sit') d.fade = Math.min(1, d.fade + dt * 2.5);
+          d.timer -= dt;
+          if (d.timer <= 0) this.leaveSeat(d);
+          break;
+        case 'alighting':
+          d.fade -= dt * 2.5;
+          if (d.fade <= 0) {
+            d.fade = 0;
+            this.release(d);
+            const t = d.target!;
+            d.x = t.x;
+            d.z = t.z;
+            this.nextStop(d);
+          }
+          break;
+        case 'queued': {
+          const t = d.target as Destination;
+          const line = this.queues.get(t.id) ?? [];
+          const free = (this.seatsById.get(t.id) ?? []).find(s => s.pose !== 'sit' && !this.taken.has(s));
+          d.timer -= dt;
+          if (free && line[0] === d) {
+            line.shift();
+            this.takeSeat(d, free);
+          } else if (d.timer <= 0) {
+            this.release(d);
+            this.nextStop(d);
+          } else {
+            // Line up behind the entrance, away from the ride
+            const i = Math.max(0, line.indexOf(d));
+            const bx = t.x - t.faceX, bz = t.z - t.faceZ;
+            const len = Math.hypot(bx, bz) || 1;
+            d.x = t.x + (bx / len) * 0.15 * i + d.laneX * 0.3;
+            d.z = t.z + (bz / len) * 0.15 * i + d.laneZ * 0.3;
+            d.heading = Math.atan2(t.faceX - d.x, t.faceZ - d.z);
+          }
+          break;
+        }
+        case 'entering':
+          d.fade -= dt * 2.5;
+          if (d.fade <= 0) {
+            d.fade = 0;
+            if (d.target === d.home) {
+              d.state = 'home';
+              d.sleepwalker = false;
+            } else {
+              // Inside the shop for a while, then out again
+              d.state = 'visiting';
+              d.timer = 6 + this.rng() * 8;
+            }
+          }
+          break;
+      }
+    }
+    this.draw(elapsed);
+  }
+
+  private goOut(d: Dreamer): boolean {
+    if (!this.destinations.length) return false;
+    d.sleepwalker = this.activity < 0.2;
+    d.stops = d.sleepwalker ? 1 : 1 + Math.floor(this.rng() * 2);
+    if (!this.headTo(d, this.pickDestination(d))) return false;
+    const way = d.home.approach;
+    if (way) {
+      // Out of the door and across the meadow to the path
+      d.x = way[0].x;
+      d.z = way[0].z;
+      d.route.unshift(...way.slice(1), { x: d.home.x, z: d.home.z });
+      const ahead = d.route[0];
+      d.heading = Math.atan2(ahead.x - d.x, ahead.z - d.z);
+    } else {
+      d.x = d.home.x;
+      d.z = d.home.z;
+      d.heading = Math.atan2(d.home.x - d.home.faceX, d.home.z - d.home.faceZ);
+    }
+    d.fade = 0;
+    d.state = 'leaving';
+    return true;
+  }
+
+  private pickDestination(d: Dreamer): Destination | null {
+    const weights: Record<DestKind, number> = d.sleepwalker
+      ? { shop: 0, park: 1, sight: 3, water: 4 }
+      : { shop: 4, park: 3, sight: 1.5, water: 1 };
+    let total = 0;
+    const options = this.destinations.filter(t => t !== d.target && weights[t.kind] > 0);
+    for (const t of options) total += weights[t.kind];
+    let roll = this.rng() * total;
+    for (const t of options) {
+      roll -= weights[t.kind];
+      if (roll <= 0) return t;
+    }
+    return options[0] ?? null;
+  }
+
+  private headTo(d: Dreamer, target: Destination | Home | null): boolean {
+    if (!target) return false;
+    const from = d.state === 'home' ? d.home.node : this.nodeAt(d.x, d.z);
+    const nodes = this.findPath(from, target.node);
+    if (!nodes) return false;
+    d.route = nodes.map(i => {
+      const c = gridToWorldCenter(i % GRID_SIZE, Math.floor(i / GRID_SIZE));
+      return { x: c.x + d.laneX, z: c.z + d.laneZ };
+    });
+    d.route.push({ x: target.x, z: target.z });
+    // Home across the meadow: back along the trampled way to the door
+    if (target === d.home && d.home.approach) d.route.push(...[...d.home.approach].reverse());
+    d.routeIndex = 0;
+    d.target = target;
+    return true;
+  }
+
+  private nextStop(d: Dreamer): void {
+    d.stops--;
+    const wantsHome = d.stops <= 0 || this.rng() > this.activity;
+    if (wantsHome || !this.headTo(d, this.pickDestination(d))) this.sendHome(d, false);
+    else {
+      if (d.fade < 1) d.state = 'leaving';
+      else d.state = 'walking';
+    }
+  }
+
+  private sendHome(d: Dreamer, instant: boolean): void {
+    this.release(d);
+    d.afterWalk = 'arrive';
+    if (instant || !this.headTo(d, d.home)) {
+      d.state = 'home';
+      d.fade = 0;
+      d.timer = 10 + this.rng() * 40;
+      return;
+    }
+    d.state = d.fade < 1 ? 'leaving' : 'walking';
+  }
+
+  private walk(d: Dreamer, dt: number): void {
+    let step = d.speed * dt;
+    while (step > 0 && d.routeIndex < d.route.length) {
+      const p = d.route[d.routeIndex];
+      const dx = p.x - d.x, dz = p.z - d.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= step) {
+        d.x = p.x;
+        d.z = p.z;
+        step -= dist;
+        d.routeIndex++;
+        continue;
+      }
+      d.x += (dx / dist) * step;
+      d.z += (dz / dist) * step;
+      const want = Math.atan2(dx, dz);
+      let diff = want - d.heading;
+      diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+      d.heading += diff * Math.min(1, dt * 8);
+      step = 0;
+    }
+    if (d.routeIndex < d.route.length) return;
+
+    if (d.afterWalk === 'sit') {
+      // Reached the chair: sit down facing the table
+      d.afterWalk = 'arrive';
+      d.state = 'seated';
+      d.timer = 10 + this.rng() * 10;
+      return;
+    }
+    if (d.afterWalk === 'stand') {
+      d.afterWalk = 'arrive';
+      this.nextStop(d);
+      return;
+    }
+    const t = d.target!;
+    d.heading = Math.atan2(t.faceX - d.x, t.faceZ - d.z);
+    if (t === d.home) d.state = 'entering';
+    else this.arrive(d, t as Destination);
+  }
+
+  /** At a destination: take a seat, queue for a ride, step inside or just look. */
+  private arrive(d: Dreamer, t: Destination): void {
+    const seats = this.seatsById.get(t.id) ?? [];
+    const free = seats.filter(s => !this.taken.has(s));
+    const pickFree = () => free[Math.floor(this.rng() * free.length)];
+    if (t.kind === 'shop') {
+      if (free.length && this.rng() < 0.65) this.takeSeat(d, pickFree());
+      else d.state = 'entering';
+      return;
+    }
+    if (!d.sleepwalker && free.length && !(this.queues.get(t.id)?.length)) {
+      this.takeSeat(d, pickFree());
+      return;
+    }
+    if (!d.sleepwalker && seats.some(s => s.pose !== 'sit')) {
+      const line = this.queues.get(t.id) ?? [];
+      line.push(d);
+      this.queues.set(t.id, line);
+      d.state = 'queued';
+      d.timer = 30;
+      return;
+    }
+    d.state = 'visiting';
+    d.timer = d.sleepwalker ? 10 + this.rng() * 10 : 4 + this.rng() * 6;
+  }
+
+  private takeSeat(d: Dreamer, seat: SeatAnchor): void {
+    this.taken.set(seat, d);
+    d.seat = seat;
+    if (seat.pose === 'sit') {
+      const p = this.seatWorld(seat);
+      d.route = [{ x: p.x, z: p.z }];
+      d.routeIndex = 0;
+      d.afterWalk = 'sit';
+      d.state = 'walking';
+    } else {
+      d.state = 'boarding';
+    }
+  }
+
+  private leaveSeat(d: Dreamer): void {
+    const t = d.target!;
+    if (d.seat?.pose === 'sit') {
+      this.release(d);
+      d.route = [{ x: t.x, z: t.z }];
+      d.routeIndex = 0;
+      d.afterWalk = 'stand';
+      d.state = 'walking';
+    } else {
+      d.state = 'alighting';
+    }
+  }
+
+  /** Frees the seat and the place in a queue. */
+  private release(d: Dreamer): void {
+    if (d.seat && this.taken.get(d.seat) === d) this.taken.delete(d.seat);
+    d.seat = null;
+    for (const line of this.queues.values()) {
+      const i = line.indexOf(d);
+      if (i >= 0) line.splice(i, 1);
+    }
+  }
+
+  private seatWorld(seat: SeatAnchor): THREE.Vector3 {
+    return seat.object.localToWorld(this.seatPos.copy(seat.local));
+  }
+
+  private nodeAt(x: number, z: number): number {
+    const gx = Math.floor(x + GRID_SIZE / 2), gz = Math.floor(z + GRID_SIZE / 2);
+    return isInsideGrid(gx, gz) ? cellIndex(gx, gz) : -1;
+  }
+
+  /** Breadth-first search over path tiles; terraces only meet at stairs. */
+  private findPath(from: number, to: number): number[] | null {
+    if (from < 0 || !this.walkable[from] || !this.walkable[to]) return null;
+    if (from === to) return [from];
+    const prev = new Int32Array(GRID_SIZE * GRID_SIZE).fill(-1);
+    prev[from] = from;
+    const queue = [from];
+    for (let q = 0; q < queue.length; q++) {
+      const i = queue[q];
+      const gx = i % GRID_SIZE, gz = Math.floor(i / GRID_SIZE);
+      for (let side = 0; side < 4; side++) {
+        const [dx, dz] = SIDES[side];
+        const x = gx + dx, z = gz + dz;
+        if (!isInsideGrid(x, z)) continue;
+        const j = cellIndex(x, z);
+        if (!this.walkable[j] || prev[j] >= 0 || !this.connected(i, j, side)) continue;
+        prev[j] = i;
+        if (j === to) {
+          const path = [j];
+          for (let k = i; k !== from; k = prev[k]) path.push(k);
+          path.push(from);
+          return path.reverse();
+        }
+        queue.push(j);
+      }
+    }
+    return null;
+  }
+
+  private connected(i: number, j: number, side: number): boolean {
+    const li = this.levels[i] ?? 0, lj = this.levels[j] ?? 0;
+    if (this.bridges.has(i) || this.bridges.has(j)) {
+      // Bridges cross along their span and land on banks of the water level
+      const bridge = this.bridges.get(i) ?? this.bridges.get(j)!;
+      const alongX = side % 2 === 1;
+      if ((bridge.axis === 'x') !== alongX) return false;
+      return this.bridges.has(i) && this.bridges.has(j) ? true : (this.bridges.has(i) ? lj : li) === 0;
+    }
+    if (li === lj) return true;
+    if (lj - li === 1) return ((this.stairs.get(i) ?? 0) & (1 << side)) !== 0;
+    if (li - lj === 1) return ((this.stairs.get(j) ?? 0) & (1 << ((side + 2) % 4))) !== 0;
+    return false;
+  }
+
+  /** Height of the walking surface: paving, stair flights and bridge arches. */
+  private heightAt(x: number, z: number): number {
+    const i = this.nodeAt(x, z);
+    if (i < 0 || !this.walkable[i]) return terraceTopY(i >= 0 ? this.levels[i] ?? 0 : 0) + PAVING_HEIGHT;
+    const gx = i % GRID_SIZE, gz = Math.floor(i / GRID_SIZE);
+    const c = gridToWorldCenter(gx, gz);
+    const ox = x - c.x, oz = z - c.z;
+    const bridge = this.bridges.get(i);
+    if (bridge) {
+      const off = bridge.axis === 'x' ? ox : oz;
+      const t = 0.5 + off / 1.2;
+      return bridge.base + 0.25 + 4 * t * (1 - t) * 0.22 + 0.01;
+    }
+    let y = this.nodeHeight[i];
+    const stairs = this.stairs.get(i) ?? 0;
+    SIDES.forEach(([dx, dz], side) => {
+      if (!(stairs & (1 << side))) return;
+      const along = dx * ox + dz * oz;
+      if (along > 0) y += TERRACE_STEP * Math.min(1, along / 0.5);
+    });
+    return y;
+  }
+
+  // -------------------------------------------------------------------------
+  // Selection: info card, marker, camera follow
+  // -------------------------------------------------------------------------
+
+  /** The visible Träumer nearest to the pointer, within a forgiving radius. */
+  pick(ndc: THREE.Vector2, camera: THREE.Camera, width: number, height: number): boolean {
+    const best = this.nearest(ndc, camera, width, height);
+    if (best) this.select(best);
+    return best !== null;
+  }
+
+  /** Marks the Träumer under the pointer; returns its name and position for the tooltip. */
+  hover(ndc: THREE.Vector2 | null, camera: THREE.Camera, width: number, height: number):
+    { name: string; activity: string; position: THREE.Vector3 } | null {
+    const d = ndc ? this.nearest(ndc, camera, width, height) : null;
+    this.hovered = d;
+    if (!d) return null;
+    return { name: d.name, activity: this.describe(d), position: new THREE.Vector3(d.px, d.py, d.pz) };
+  }
+
+  private nearest(ndc: THREE.Vector2, camera: THREE.Camera, width: number, height: number): Dreamer | null {
+    let best: Dreamer | null = null;
+    let bestDist = 22; // pixels
+    for (const d of this.dreamers) {
+      if (d.state === 'home' || d.fade <= 0.3) continue;
+      const p = this.pickPoint.set(d.px, d.py + 0.1, d.pz).project(camera);
+      const dx = (p.x - ndc.x) * width / 2, dy = (p.y - ndc.y) * height / 2;
+      const dist = Math.hypot(dx, dy);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = d;
+      }
+    }
+    return best;
+  }
+
+  select(d: Dreamer | null): void {
+    this.selected = d;
+    if (!d) this.following = false;
+  }
+
+  hasSelection(): boolean {
+    return this.selected !== null;
+  }
+
+  setFollow(on: boolean): void {
+    this.following = on && this.selected !== null;
+  }
+
+  /** Where the camera should drift to while following, or null. */
+  followTarget(out: THREE.Vector3): THREE.Vector3 | null {
+    const d = this.selected;
+    if (!this.following || !d || d.state === 'home') return null;
+    return out.set(d.px, d.py, d.pz);
+  }
+
+  getSelectedInfo(): DreamerInfo | null {
+    const d = this.selected;
+    if (!d) return null;
+    return {
+      name: d.name,
+      activity: this.describe(d),
+      home: d.home.label,
+      mood: d.sleepwalker ? 'schlafwandelnd' : this.night > 0.6 ? 'schläfrig'
+        : d.state === 'seated' ? 'zufrieden' : d.state === 'queued' ? 'geduldig' : 'verträumt',
+      atHome: d.state === 'home',
+      following: this.following
+    };
+  }
+
+  private describe(d: Dreamer): string {
+    const t = d.target as Destination | Home | null;
+    const goingHome = t === d.home;
+    const place = t && !goingHome ? (t as Destination).label : '';
+    const pose = d.seat?.pose;
+    switch (d.state) {
+      case 'home': return 'ist zu Hause';
+      case 'leaving': return goingHome ? 'macht sich auf den Heimweg' : 'tritt hinaus';
+      case 'entering': return goingHome ? 'geht hinein' : `betritt: ${place}`;
+      case 'boarding': return `steigt ein: ${place}`;
+      case 'alighting': return `steigt aus: ${place}`;
+      case 'queued': {
+        const line = this.queues.get((t as Destination).id) ?? [];
+        return `wartet an: ${place} (Platz ${line.indexOf(d) + 1} in der Schlange)`;
+      }
+      case 'seated':
+        return pose === 'sit' ? `sitzt bei: ${place}` : `fährt mit: ${place}`;
+      case 'visiting':
+        if (d.fade <= 0) return `drinnen: ${place}`;
+        return d.sleepwalker ? `steht still bei: ${place}` : `verweilt bei: ${place}`;
+      case 'walking':
+        if (d.afterWalk === 'sit') return `sucht sich einen Platz: ${place}`;
+        if (d.afterWalk === 'stand') return `steht auf: ${place}`;
+        if (goingHome) return d.sleepwalker ? 'schlafwandelt heimwärts' : 'auf dem Heimweg';
+        return d.sleepwalker ? `schlafwandelt zu: ${place}` : `unterwegs zu: ${place}`;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Drawing
+  // -------------------------------------------------------------------------
+
+  private draw(elapsed: number): void {
+    let n = 0;
+    for (const d of this.dreamers) {
+      if (d.state === 'home' || d.fade <= 0.02 || n >= MAX_FIGURES) continue;
+      const walking = d.state === 'walking';
+      const visiting = d.state === 'visiting';
+      const t = elapsed * 9 * (d.speed / WALK_SPEED) + d.phase;
+      const bob = walking ? Math.abs(Math.sin(t)) * 0.012 : 0;
+      const sway = walking ? Math.sin(t) * 0.07 : visiting ? Math.sin(elapsed * 1.3 + d.phase) * 0.04 : 0;
+      // Sleepwalkers float a hand's breadth above the ground
+      const lift = d.sleepwalker ? 0.05 + Math.sin(elapsed * 1.4 + d.phase) * 0.015 : 0;
+      // Fading in and out of a doorway: the figure grows from / shrinks into it
+      const s = FIGURE_SCALE * (0.2 + 0.8 * smooth(0, 1, d.fade));
+
+      const seated = d.state === 'seated' || d.state === 'alighting';
+      if (seated && d.seat) {
+        // On a chair, bench or moving ride seat: follow it, a little lower and shorter
+        const p = this.seatWorld(d.seat);
+        const dir = this.seatDir.copy(d.seat.face).transformDirection(d.seat.object.matrixWorld);
+        const pod = d.seat.pose === 'pod';
+        this.dummy.position.set(p.x, p.y - (pod ? 0 : 0.03), p.z);
+        this.dummy.rotation.set(0, Math.atan2(dir.x, dir.z), 0);
+        this.dummy.scale.set(s * (pod ? 0.8 : 1), s * (pod ? 0.8 : 0.8), s * (pod ? 0.8 : 1));
+      } else {
+        this.dummy.position.set(d.x, this.heightAt(d.x, d.z) + bob + lift, d.z);
+        this.dummy.rotation.set(0, d.heading, sway);
+        this.dummy.scale.setScalar(s);
+      }
+      this.dummy.updateMatrix();
+      this.bodies.setMatrixAt(n, this.dummy.matrix);
+      this.tmpColor.copy(d.color);
+      if (d.sleepwalker) this.tmpColor.lerp(new THREE.Color(0xd8d0ff), 0.6);
+      this.bodies.setColorAt(n, this.tmpColor);
+
+      d.px = this.dummy.position.x;
+      d.py = this.dummy.position.y;
+      d.pz = this.dummy.position.z;
+      this.headDummy.position.set(0, 0.17, 0);
+      this.headDummy.rotation.set(0, 0, 0);
+      this.headDummy.scale.setScalar(1);
+      this.headDummy.updateMatrix();
+      this.headDummy.matrix.premultiply(this.dummy.matrix);
+      this.heads.setMatrixAt(n, this.headDummy.matrix);
+      n++;
+    }
+    for (const mesh of [this.bodies, this.heads]) {
+      mesh.count = n;
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.visible = n > 0;
+    }
+    if (this.bodies.instanceColor) this.bodies.instanceColor.needsUpdate = true;
+    const sel = this.selected;
+    this.marker.visible = Boolean(sel && sel.state !== 'home' && sel.fade > 0.02);
+    if (sel && this.marker.visible) {
+      this.marker.position.set(sel.px, sel.py + 0.012, sel.pz);
+      this.marker.scale.setScalar(1 + Math.sin(elapsed * 3) * 0.12);
+    }
+    const hov = this.hovered;
+    this.hoverMarker.visible = Boolean(hov && hov !== sel && hov.state !== 'home' && hov.fade > 0.02);
+    if (hov && this.hoverMarker.visible) this.hoverMarker.position.set(hov.px, hov.py + 0.012, hov.pz);
+  }
+
+  dispose(): void {
+    this.bodies.geometry.dispose();
+    this.heads.geometry.dispose();
+    (this.bodies.material as THREE.Material).dispose();
+    this.headMaterial.dispose();
+  }
+}
+
+function hash(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
