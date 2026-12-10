@@ -1,0 +1,282 @@
+{
+  "pastel_house": {
+    "w": 1,
+    "d": 1,
+    "label": "Wohnmodul",
+    "category": "city",
+    "rule": "land",
+    "stackable": true,
+    "variants": 3,
+    "maxLevel": 4
+  },
+  "glass_hall": {
+    "w": 1,
+    "d": 1,
+    "label": "Glashalle",
+    "category": "city",
+    "rule": "land",
+    "stackable": true,
+    "variants": 1,
+    "maxLevel": 4
+  },
+  "pink_spire": {
+    "w": 1,
+    "d": 1,
+    "label": "Spire-Turm",
+    "category": "monument",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 2
+  },
+  "monolith_arch": {
+    "w": 2,
+    "d": 1,
+    "label": "Monolith-Bogen",
+    "category": "monument",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "floating_orb": {
+    "w": 1,
+    "d": 1,
+    "label": "Schwebender Orb",
+    "category": "monument",
+    "rule": "any",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "dream_door": {
+    "w": 1,
+    "d": 1,
+    "label": "Tür ins Nichts",
+    "category": "monument",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "dream_path": {
+    "w": 1,
+    "d": 1,
+    "label": "Traum-Pfad",
+    "category": "city",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "dream_bridge": {
+    "w": 1,
+    "d": 1,
+    "label": "Bogenbrücke",
+    "category": "water",
+    "rule": "water",
+    "stackable": false,
+    "variants": 1,
+    "maxLevel": 1
+  },
+  "dream_pool": {
+    "w": 2,
+    "d": 2,
+    "label": "Poolcore-Becken",
+    "category": "city",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "vending_machine": {
+    "w": 1,
+    "d": 1,
+    "label": "Leuchtautomat",
+    "category": "city",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "stair_tower": {
+    "w": 1,
+    "d": 1,
+    "label": "Treppe ins Nirgendwo",
+    "category": "monument",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 2
+  },
+  "pearl_sphere": {
+    "w": 2,
+    "d": 2,
+    "label": "Versunkene Perle",
+    "category": "monument",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "floating_rock": {
+    "w": 1,
+    "d": 1,
+    "label": "Schwebefels",
+    "category": "nature",
+    "rule": "any",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "blossom_tree": {
+    "w": 1,
+    "d": 1,
+    "label": "Blütenbaum",
+    "category": "nature",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "water_column": {
+    "w": 1,
+    "d": 1,
+    "label": "Wassersäule",
+    "category": "water",
+    "rule": "water",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "wooden_pier": {
+    "w": 1,
+    "d": 1,
+    "label": "Holzsteg",
+    "category": "water",
+    "rule": "water",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "park_slide_tower": {
+    "w": 1,
+    "d": 1,
+    "label": "Rutschenturm",
+    "category": "park",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "park_slide_channel": {
+    "w": 1,
+    "d": 1,
+    "label": "Rutschenrinne",
+    "category": "park",
+    "rule": "any",
+    "stackable": false,
+    "variants": 1,
+    "maxLevel": 1
+  },
+  "park_slide_tube": {
+    "w": 1,
+    "d": 1,
+    "label": "Rutschenröhre",
+    "category": "park",
+    "rule": "any",
+    "stackable": false,
+    "variants": 1,
+    "maxLevel": 1
+  },
+  "park_slide_pool": {
+    "w": 1,
+    "d": 1,
+    "label": "Auslaufbecken",
+    "category": "park",
+    "rule": "land",
+    "stackable": false,
+    "variants": 1,
+    "maxLevel": 1
+  },
+  "park_slide_large_pool": {
+    "w": 2,
+    "d": 2,
+    "label": "Großes Auslaufbecken",
+    "category": "park",
+    "rule": "land",
+    "stackable": false,
+    "variants": 1,
+    "maxLevel": 1
+  },
+  "park_spiral_slide": {
+    "w": 2,
+    "d": 3,
+    "label": "Spiralrutsche",
+    "category": "park",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "park_wave_slides": {
+    "w": 2,
+    "d": 3,
+    "label": "Wellenrutschen",
+    "category": "park",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "park_coaster": {
+    "w": 4,
+    "d": 3,
+    "label": "Achterbahn",
+    "category": "park",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "park_ferris_wheel": {
+    "w": 3,
+    "d": 2,
+    "label": "Riesenrad",
+    "category": "park",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "park_carousel": {
+    "w": 2,
+    "d": 2,
+    "label": "Karussell",
+    "category": "park",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "park_gate": {
+    "w": 2,
+    "d": 1,
+    "label": "Parktor",
+    "category": "park",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  },
+  "dream_grove": {
+    "w": 1,
+    "d": 1,
+    "label": "Zypressenhain",
+    "category": "nature",
+    "rule": "land",
+    "stackable": false,
+    "variants": 3,
+    "maxLevel": 1
+  }
+}
