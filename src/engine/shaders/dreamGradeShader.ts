@@ -70,12 +70,12 @@ export function createDreamGradePass(): { pass: ShaderPass; uniforms: DreamGrade
     tDiffuse: { value: null },
     uTime: { value: 0 },
     uAspect: { value: 1 },
-    uAberration: { value: 0.006 },
+    uAberration: { value: 0.0032 },
     uTexel: { value: new THREE.Vector2(1 / 1024, 1 / 1024) },
     uTiltShift: { value: 1.0 },
     uTint: { value: new THREE.Color(1, 1, 1) },
     uVignette: { value: 0.35 },
-    uGrain: { value: 0.012 }
+    uGrain: { value: 0.008 }
   };
   const pass = new ShaderPass({
     uniforms,

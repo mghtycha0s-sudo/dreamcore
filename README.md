@@ -22,6 +22,10 @@ npm run build
 
 **Signaturen:** Der Bach stürzt an der Inselkante als Wasserfall ins Nichts; das Wasser spiegelt den Himmel einen halben Traumtag entfernt (nachts goldenes Licht, am Tag die Dämmerung); die *Tür ins Nichts* zeigt einen fremden Himmel.
 
+Der *Laternenpavillon* unter **Wohnen & Wege** lässt sich an beiden offenen Seiten mit Traumpfaden verbinden. Im *Mondobservatorium* dreht sich ein Teleskop langsam unter der offenen Kuppel. Unter **Atmosphäre & Grafik** kannst du leichten Bodennebel entlang der Wasserläufe einschalten.
+
+**Ladenmodule:** Unter **Wohnen & Wege → Ladenmodul** wählst du Café, Blumenladen oder Kiosk. Alle drei teilen sich mit benachbarten Läden auf derselben Höhe Boden und Dach. Eine Glashalle direkt daneben öffnet sich zur Ladenpassage. An Traumpfaden leuchten die Schilder und die Markisen fahren aus. Die Ladenart gilt pro Geschoss und bleibt beim Speichern erhalten. Mit **Umschalt+Klick** im Auswahlmodus wechselst du die Art des obersten Ladengeschosses. Läden, Wohnungen und Glashallen lassen sich bis zu vier Geschosse hoch stapeln.
+
 Im Reiter **Vergnügungspark** kannst du einen *Rutschenturm* und ein *Auslaufbecken* setzen und dazwischen offene *Rutschenrinnen* und geschlossene *Rutschenröhren* ziehen. Übermale einen Abschnitt mit der jeweils anderen Bauform, um ihn zu öffnen oder zu schließen. Die Teile verbinden sich auch über Wasser, Kurven und unterschiedliche Terrassenhöhen. Mit vollständig verbundener Strecke fließt Wasser. Ein Zug mit der Rutschenbürste lässt sich in einem Schritt rückgängig machen. Fertige Fahrgeschäfte findest du im selben Reiter.
 
 Der [Plan für den Godot-Pilot](docs/godot-plan.md) beschreibt das erste Testviertel mit Bewohnern, den Vergleich der Optik und die Kriterien für einen späteren Engine-Wechsel.

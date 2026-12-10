@@ -5,6 +5,7 @@ import {
 } from '../engine/buildingRegistry';
 import { hashCoords } from '../utils/prng';
 import { SLIDE_CHANNEL, SLIDE_TUBE, isSlideTrack, slidePlacementProblem } from '../engine/slideNetwork';
+import { DEFAULT_SHOP_VARIANT, SHOP_TYPE, isShopVariant, nextShopVariant, type ShopVariant } from '../engine/shopVariants';
 
 export const GRID_SIZE = 40;
 export const HALF_GRID = GRID_SIZE / 2; // 20 -> playable world spans [-20, +20]
@@ -37,12 +38,25 @@ export interface PlacedBuilding {
   seed: number;
   /** Mixed modules list their floor types from bottom to top. */
   storeys?: readonly string[];
+  /** Shop styles are stored per floor; other floor types have a null entry. */
+  shopVariants?: readonly (ShopVariant | null)[];
   /** Path tiles hidden under a park entrance until the gate is moved or removed. */
   coveredPaths?: readonly PlacedBuilding[];
 }
 
 export function storeyType(building: PlacedBuilding, floor: number): string {
   return building.storeys?.[floor] ?? building.type;
+}
+
+export function shopVariantAt(building: PlacedBuilding, floor: number): ShopVariant {
+  return building.shopVariants?.[floor] ?? DEFAULT_SHOP_VARIANT;
+}
+
+export function topShopFloor(building: PlacedBuilding): number {
+  for (let floor = building.level - 1; floor >= 0; floor--) {
+    if (storeyType(building, floor) === SHOP_TYPE) return floor;
+  }
+  return -1;
 }
 
 export interface AutoFloraData {
@@ -235,7 +249,7 @@ export class WorldStateManager {
       if (!isKnownBuildingType(type)) return;
       const check = this.validatePlacementInternal(world.waterMask, world.buildings, type, gx, gz, rotation, false, world.levelMask);
       if (check.valid && !check.upgradeBuildingId) {
-        world.buildings.push({
+        const building: PlacedBuilding = {
           id: `starter_${type}_${gx}_${gz}`,
           type,
           gridX: gx,
@@ -243,7 +257,9 @@ export class WorldStateManager {
           rotation: check.suggestedRotation ?? rotation,
           level,
           seed
-        });
+        };
+        world.buildings.push(building);
+        return building;
       }
     };
     const pathRun = (x0: number, z0: number, x1: number, z1: number) => {
@@ -283,7 +299,7 @@ export class WorldStateManager {
       [19, 9, 2], [20, 9, 2], [19, 10, 2], [20, 10, 2],
       // Loose modules
       [12, 19, 2], [7, 19, 1], [9, 20, 1], [5, 17, 2], [14, 16, 1],
-      [29, 22, 1], [34, 22, 2], [33, 17, 1], [28, 18, 1], [24, 9, 2]
+      [29, 22, 1], [34, 22, 2], [33, 17, 1], [28, 19, 1], [24, 9, 2]
     ];
     for (const [x, z, floors] of houses) tryStarterPlace('pastel_house', x, z, 0, floors, 6400 + x * 7 + z * 13);
     // A lone four-storey tower whose top floor hovers above a glowing seam
@@ -360,6 +376,22 @@ export class WorldStateManager {
     tryStarterPlace('water_column', 27, 26, 0, 1, 9762);
     tryStarterPlace('wooden_pier', 13, 27, 1, 1, 9771);
     tryStarterPlace('wooden_pier', 14, 28, 1, 1, 9772);
+
+    // Two landmarks frame the path on either side of the river crossing.
+    tryStarterPlace('lantern_pavilion', 15, 19, 0, 1, 9831);
+    tryStarterPlace('moon_observatory', 22, 16, 0, 1, 9832);
+
+    // Three storefronts share their ground floor, with a glass passage at the end.
+    const cafe = tryStarterPlace(SHOP_TYPE, 26, 17, 0, 2, 9841);
+    if (cafe) {
+      cafe.storeys = [SHOP_TYPE, 'pastel_house'];
+      cafe.shopVariants = ['cafe', null];
+    }
+    const florist = tryStarterPlace(SHOP_TYPE, 27, 17, 0, 1, 9842);
+    if (florist) florist.shopVariants = ['florist'];
+    const kiosk = tryStarterPlace(SHOP_TYPE, 28, 17, 0, 1, 9843);
+    if (kiosk) kiosk.shopVariants = ['kiosk'];
+    tryStarterPlace('glass_hall', 29, 17, 0, 1, 9844);
 
     world.autoFlora = this.computeAutoFlora(world.waterMask, world.buildings);
     return world;
@@ -511,9 +543,16 @@ export class WorldStateManager {
 
   public cycleVariant(id: string): boolean {
     const b = this.state.buildings.find(item => item.id === id);
-    if (!b || !getBuildingDefinition(b.type)?.supportsVariantCycle) return false;
+    if (!b) return false;
+    const shopFloor = topShopFloor(b);
+    if (shopFloor < 0 && !getBuildingDefinition(b.type)?.supportsVariantCycle) return false;
     this.pushHistory();
-    b.seed += 1;
+    if (shopFloor >= 0) {
+      b.shopVariants = Array.from({ length: b.level }, (_, floor) => floor === shopFloor
+        ? nextShopVariant(shopVariantAt(b, floor)) : b.shopVariants?.[floor] ?? null);
+    } else {
+      b.seed += 1;
+    }
     this.saveToStorage();
     this.emit({ terrainChanged: false, buildingsChanged: true, atmosphereChanged: false, cycledBuildingId: id });
     return true;
@@ -830,6 +869,10 @@ export class WorldStateManager {
           const remaining = stored.storeys.slice(0, stored.level);
           stored.storeys = remaining.some(type => type !== stored.type) ? remaining : undefined;
         }
+        if (stored.shopVariants) {
+          const variants = stored.shopVariants.slice(0, stored.level);
+          stored.shopVariants = variants.some(Boolean) ? variants : undefined;
+        }
         this.finishTileEdit(false);
         return 'building';
       }
@@ -871,7 +914,8 @@ export class WorldStateManager {
     gridX: number,
     gridZ: number,
     rotation: number,
-    recordHistory = true
+    recordHistory = true,
+    variant?: ShopVariant
   ): { action: 'placed' | 'upgraded'; building: PlacedBuilding } | null {
     const check = this.validatePlacement(type, gridX, gridZ, rotation);
     if (!check.valid) return null;
@@ -890,6 +934,10 @@ export class WorldStateManager {
       } else {
         if (def.stackable && (target.storeys || type !== target.type)) {
           target.storeys = [...Array.from({ length: target.level }, (_, i) => storeyType(target, i)), type];
+        }
+        if (type === SHOP_TYPE) {
+          const below = Array.from({ length: target.level }, (_, floor) => target.shopVariants?.[floor] ?? null);
+          target.shopVariants = [...below, variant ?? DEFAULT_SHOP_VARIANT];
         }
         target.level = Math.min(def.maxLevel, target.level + 1);
       }
@@ -916,7 +964,8 @@ export class WorldStateManager {
       gridZ,
       rotation: finalRotation,
       level: 1,
-      seed
+      seed,
+      shopVariants: type === SHOP_TYPE ? [variant ?? DEFAULT_SHOP_VARIANT] : undefined
     };
 
     this.coverGatePaths(newBuilding);
@@ -1060,6 +1109,12 @@ export class WorldStateManager {
               return index > 0 && typeof type === 'string' && getBuildingDefinition(type)?.stackable ? type : b.type;
             })
             : undefined;
+          const shopVariants = def.stackable && Array.isArray(b.shopVariants)
+            ? Array.from({ length: level }, (_, floor) => {
+                const variant = b.shopVariants?.[floor];
+                return (storeys?.[floor] ?? b.type) === SHOP_TYPE && isShopVariant(variant) ? variant : null;
+              })
+            : undefined;
           validBuildings.push({
             id: b.id,
             type: b.type,
@@ -1069,6 +1124,7 @@ export class WorldStateManager {
             level,
             seed: typeof b.seed === 'number' ? b.seed : 12345,
             storeys: storeys?.some(type => type !== b.type) ? storeys : undefined,
+            shopVariants: shopVariants?.some(Boolean) ? shopVariants : undefined,
             coveredPaths: coveredPaths?.length ? coveredPaths : undefined
           });
         }

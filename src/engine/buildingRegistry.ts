@@ -2,8 +2,10 @@ import type { AdjacencyContext } from './AdjacencyResolver';
 import * as THREE from 'three';
 import { buildHouseModuleMesh } from './builders/houseModuleBuilder';
 import { buildGlassHallMesh } from './builders/glassHallBuilder';
+import { buildShopModule } from './builders/shopModuleBuilder';
 import { buildDreamPathMesh } from './builders/dreamPathBuilder';
 import { buildDreamGroveMesh } from './builders/natureBuilder';
+import { buildLanternPavilion, buildMoonObservatory } from './builders/dreamLandmarks';
 import {
   buildFerrisWheel,
   buildLargeSlidePool,
@@ -92,6 +94,20 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     stackable: true,
     previewHeight: 0.73,
     buildMesh: buildGlassHallMesh
+  },
+  market_shop: {
+    id: 'market_shop',
+    label: 'Ladenmodul',
+    description: 'Café, Blumenladen oder Kiosk. Läden verbinden sich auf derselben Höhe, auch mit einer Glashalle. Darüber passen Wohn- und Glasgeschosse.',
+    iconSvg: ICON('M3 9l2-5h14l2 5M3 9v3h18V9H3zm2 3v8h14v-8M8 4l-1 5m5-5v5m4-5l1 5m-8 11v-5h6v5'),
+    category: 'city',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 4,
+    stackable: true,
+    supportsVariantCycle: true,
+    previewHeight: 0.54,
+    buildMesh: buildShopModule
   },
   pink_spire: {
     id: 'pink_spire',
@@ -198,6 +214,32 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     supportsVariantCycle: true,
     previewHeight: 0.9,
     buildMesh: buildVendingMachineMesh
+  },
+  lantern_pavilion: {
+    id: 'lantern_pavilion',
+    label: 'Laternenpavillon',
+    description: 'Offener Pavillon mit glasiertem Dach, Sitzbänken und einer warmen Laterne. An zwei Seiten lässt sich ein Traumpfad anschließen.',
+    iconSvg: ICON('M2 9l4-4h12l4 4H2zm3 1v9m14-9v9M3 19h18M12 9v3m-2 2l2-2 2 2-2 2z'),
+    category: 'city',
+    footprint: { w: 2, d: 2 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 1.7,
+    buildMesh: buildLanternPavilion
+  },
+  moon_observatory: {
+    id: 'moon_observatory',
+    label: 'Mondobservatorium',
+    description: 'Unter der glasierten Kuppel sucht ein Teleskop langsam den Himmel ab. Abends glühen die runden Fenster.',
+    iconSvg: ICON('M3 21h18M5 21v-9h14v9M5 12a7 7 0 0 1 11-6M11 12l6-8 3 2-5 6m-5 9v-4h4v4'),
+    category: 'monument',
+    footprint: { w: 2, d: 2 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 1.8,
+    buildMesh: buildMoonObservatory
   },
   stair_tower: {
     id: 'stair_tower',

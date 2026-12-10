@@ -2,6 +2,7 @@ import type { PlacedBuilding, WorldSnapshot } from '../state/worldState';
 import { cellIndex, isInsideGrid, storeyType, terraceTopY } from '../state/worldState';
 import { getBuildingDefinition, getEffectiveFootprint } from './buildingRegistry';
 import { resolveSlideRoutes, type SlideRoute } from './slideNetwork';
+import type { ShopVariant } from './shopVariants';
 
 export const N = 1, E = 2, S = 4, W = 8;
 const sides = [[0, -1, N], [1, 0, E], [0, 1, S], [-1, 0, W]] as const;
@@ -46,6 +47,9 @@ export interface AdjacencyContext {
   glassBridges?: { side: number; floor: number; ownsSpan: boolean }[];
   joinedStoreys?: number[];
   mixedStoreys?: number[];
+  /** Doors that join a shop to a glass hall at the same physical height. */
+  retailPassages?: number[];
+  shopVariants?: readonly (ShopVariant | null)[];
   upperSection?: boolean;
   coveredSection?: boolean;
   glassRoof?: { axis: 'x' | 'z'; rise: number };
@@ -79,6 +83,7 @@ function localPoint(x: number, z: number, rotation: number): [number, number] {
 const entranceMasks: Record<string, number> = {
   dream_path: 15, dream_bridge: N | S, pastel_house: S, pink_spire: S, monolith_arch: N | S, dream_door: S,
   vending_machine: S, stair_tower: 15, wooden_pier: N | S, glass_hall: S,
+  lantern_pavilion: N | S, moon_observatory: S, market_shop: 15,
   park_gate: N | S, park_coaster: S, park_ferris_wheel: S, park_carousel: 15,
   park_spiral_slide: E | W, park_wave_slides: N
 };
@@ -113,7 +118,7 @@ export const ENSEMBLE_LABELS: Record<EnsembleKind, string> = {
 };
 
 /** Structures built from stackable 1×1 modules that fuse with their neighbours. */
-export const MODULE_TYPES = new Set(['pastel_house', 'glass_hall']);
+export const MODULE_TYPES = new Set(['pastel_house', 'glass_hall', 'market_shop']);
 
 const GLASS_ENSEMBLE_LABELS: Record<EnsembleKind, string> = {
   pavillon: 'Glaspavillon',
@@ -125,6 +130,18 @@ const GLASS_ENSEMBLE_LABELS: Record<EnsembleKind, string> = {
   hofhaus: 'Glashof',
   siedlung: 'Glasgalerien',
   hangsiedlung: 'Terrassengalerien'
+};
+
+const SHOP_ENSEMBLE_LABELS: Record<EnsembleKind, string> = {
+  pavillon: 'Kleiner Laden',
+  wohnturm: 'Geschäftshaus',
+  doppelhaus: 'Doppelladen',
+  zeile: 'Ladenzeile',
+  winkel: 'Eckpassage',
+  villa: 'Markthalle',
+  hofhaus: 'Markthof',
+  siedlung: 'Ladenpassage',
+  hangsiedlung: 'Terrassenmarkt'
 };
 
 export class AdjacencyResolver {
@@ -301,14 +318,21 @@ export class AdjacencyResolver {
       const ctx = this.contexts.get(b.id)!;
       const own = levelOf(b.gridX, b.gridZ);
       const neighbours = sides.map(([dx, dz]) => at(b.gridX + dx, b.gridZ + dz));
+      ctx.shopVariants = b.shopVariants;
       const joined = new Array<number>(b.level).fill(0);
       const mixed = new Array<number>(b.level).fill(0);
+      const retail = new Array<number>(b.level).fill(0);
       for (let k = 0; k < b.level; k++) {
+        const ownType = storeyType(b, k);
         neighbours.forEach((neighbor, side) => {
           const type = floorType(neighbor, own + k);
           if (type === undefined) return;
-          if (type === storeyType(b, k)) joined[k] |= 1 << side;
+          if (type === ownType) joined[k] |= 1 << side;
           else mixed[k] |= 1 << side;
+          if ((ownType === 'market_shop' && type === 'glass_hall') ||
+              (ownType === 'glass_hall' && type === 'market_shop')) {
+            retail[k] |= 1 << side;
+          }
         });
       }
       const roof = (k: number) => {
@@ -320,6 +344,7 @@ export class AdjacencyResolver {
       };
       ctx.joinedStoreys = joined;
       if (mixed.some(Boolean)) ctx.mixedStoreys = mixed;
+      if (retail.some(Boolean)) ctx.retailPassages = retail;
       if (!b.storeys) {
         if (b.type === 'glass_hall') ctx.glassRoof = roof(b.level - 1);
         continue;
@@ -338,6 +363,8 @@ export class AdjacencyResolver {
             ...ctx,
             joinedStoreys: joined.slice(offset, end),
             mixedStoreys: mixed.slice(offset, end),
+            retailPassages: ctx.retailPassages?.slice(offset, end),
+            shopVariants: ctx.shopVariants?.slice(offset, end),
             moduleSides: neighbours.map(neighbor => {
               if (!neighbor) return null;
               const bottom = levelOf(neighbor.b.gridX, neighbor.b.gridZ) - own;
@@ -432,7 +459,9 @@ export class AdjacencyResolver {
     else if (group.length === 4 && blocks.length === 1) kind = 'villa';
     else if (group.length === 3) kind = 'winkel';
     else kind = terraces.size > 1 ? 'hangsiedlung' : 'siedlung';
-    const labels = group[0].type === 'glass_hall' ? GLASS_ENSEMBLE_LABELS : ENSEMBLE_LABELS;
+    const type = group[0].type;
+    const labels = type === 'market_shop' ? SHOP_ENSEMBLE_LABELS
+      : type === 'glass_hall' ? GLASS_ENSEMBLE_LABELS : ENSEMBLE_LABELS;
     const ensemble: EnsembleInfo = { seed, size: group.length, kind, label: labels[kind], floors };
 
     // A row opens one long side as an arcade: towards paths, else towards the camera.

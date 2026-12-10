@@ -26,9 +26,8 @@ export interface MoodLook {
   stars: number;
   windowColor: THREE.Color;
   gradeTint: THREE.Color;
-  fogPuffColor: THREE.Color;
-  fogPuffOpacity: number;
-  voidCloud: THREE.Color;
+  mistColor: THREE.Color;
+  mistDensity: number;
   dustColor: THREE.Color;
   dustOpacity: number;
   bloomStrength: number;
@@ -43,8 +42,7 @@ interface MoodKey {
   skyTop: number; skyBottom: number; skyGlow: number; stars: number;
   windowColor: number;
   gradeTint: number;
-  fogPuffColor: number; fogPuffOpacity: number;
-  voidCloud: [number, number, number];
+  mistColor: number; mistDensity: number;
   dustColor: number; dustOpacity: number;
   bloomStrength: number;
 }
@@ -58,8 +56,7 @@ const MORNING: MoodKey = {
   skyTop: 0x8fa8e0, skyBottom: 0xf3c4d6, skyGlow: 0xffe0c0, stars: 0.0,
   windowColor: 0x5a5470,
   gradeTint: 0xfff6f4,
-  fogPuffColor: 0xfff0fa, fogPuffOpacity: 0.42,
-  voidCloud: [1.6, 1.25, 1.45],
+  mistColor: 0xfff0fa, mistDensity: 0.42,
   dustColor: 0xfff0d8, dustOpacity: 0.35,
   bloomStrength: 0.35
 };
@@ -73,8 +70,7 @@ const DAY: MoodKey = {
   skyTop: 0x7fa4e8, skyBottom: 0xd8d4f4, skyGlow: 0xfff2dc, stars: 0.0,
   windowColor: 0x5a5470,
   gradeTint: 0xfffaf6,
-  fogPuffColor: 0xffffff, fogPuffOpacity: 0.35,
-  voidCloud: [1.7, 1.45, 1.6],
+  mistColor: 0xffffff, mistDensity: 0.35,
   dustColor: 0xfff8ea, dustOpacity: 0.25,
   bloomStrength: 0.28
 };
@@ -88,8 +84,7 @@ const GOLDEN: MoodKey = {
   skyTop: 0x6a6ac0, skyBottom: 0xf6a8a8, skyGlow: 0xffc890, stars: 0.05,
   windowColor: 0x4a4060,
   gradeTint: 0xfff0e6,
-  fogPuffColor: 0xffe0d8, fogPuffOpacity: 0.45,
-  voidCloud: [2.0, 1.3, 1.25],
+  mistColor: 0xffe0d8, mistDensity: 0.45,
   dustColor: 0xffd8a8, dustOpacity: 0.5,
   bloomStrength: 0.45
 };
@@ -103,8 +98,7 @@ const DUSK: MoodKey = {
   skyTop: 0x161445, skyBottom: 0x2c2468, skyGlow: 0xc07a9a, stars: 0.6,
   windowColor: 0x3a3350,
   gradeTint: 0xfff8f6,
-  fogPuffColor: 0xe6d8ff, fogPuffOpacity: 0.45,
-  voidCloud: [1.9, 1.05, 1.35],
+  mistColor: 0xe6d8ff, mistDensity: 0.45,
   dustColor: 0xffe2c4, dustOpacity: 0.55,
   bloomStrength: 0.55
 };
@@ -118,8 +112,7 @@ const NIGHT: MoodKey = {
   skyTop: 0x0b0c2a, skyBottom: 0x22184a, skyGlow: 0x8a7aff, stars: 1.0,
   windowColor: 0x2a2440,
   gradeTint: 0xeef0ff,
-  fogPuffColor: 0xa8a0e8, fogPuffOpacity: 0.4,
-  voidCloud: [1.3, 0.95, 2.0],
+  mistColor: 0xa8a0e8, mistDensity: 0.4,
   dustColor: 0xd8d4ff, dustOpacity: 0.75,
   bloomStrength: 0.75
 };
@@ -158,9 +151,8 @@ export function moodLook(t: number): MoodLook {
     stars: lerpN(a.stars, b.stars, f),
     windowColor: lerpC(a.windowColor, b.windowColor, f),
     gradeTint: lerpC(a.gradeTint, b.gradeTint, f),
-    fogPuffColor: lerpC(a.fogPuffColor, b.fogPuffColor, f),
-    fogPuffOpacity: lerpN(a.fogPuffOpacity, b.fogPuffOpacity, f),
-    voidCloud: new THREE.Color(...a.voidCloud).lerp(new THREE.Color(...b.voidCloud), f),
+    mistColor: lerpC(a.mistColor, b.mistColor, f),
+    mistDensity: lerpN(a.mistDensity, b.mistDensity, f),
     dustColor: lerpC(a.dustColor, b.dustColor, f),
     dustOpacity: lerpN(a.dustOpacity, b.dustOpacity, f),
     bloomStrength: lerpN(a.bloomStrength, b.bloomStrength, f)

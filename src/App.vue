@@ -3,6 +3,7 @@ import { onMounted, onBeforeUnmount, ref } from 'vue';
 import { ToolId, WorldStateManager } from './state/worldState';
 import { DEFAULT_GRAPHICS_OPTIONS, type GraphicsOption, type GridMode, HoverInfo, SceneManager } from './engine/SceneManager';
 import { AudioManager } from './engine/AudioManager';
+import { DEFAULT_SHOP_VARIANT, type ShopVariant } from './engine/shopVariants';
 import HudOverlay, { FloatingTooltipState } from './components/HudOverlay.vue';
 
 const canvasContainer = ref<HTMLElement | null>(null);
@@ -15,12 +16,13 @@ let unsubscribeWorld: (() => void) | null = null;
 let toastTimer: number | null = null;
 
 const activeTool = ref<ToolId | null>(null);
+const shopVariant = ref<ShopVariant>(DEFAULT_SHOP_VARIANT);
 const timeOfDay = ref(0.5);
 const windStrength = ref(0.4);
 const gridMode = ref<GridMode>('auto');
 const bloomEnabled = ref(true);
 const graphicsOptions = ref({ ...DEFAULT_GRAPHICS_OPTIONS });
-const cloudsEnabled = ref(false);
+const mistEnabled = ref(false);
 const moodCycle = ref(false);
 const canUndo = ref(false);
 const canRedo = ref(false);
@@ -62,6 +64,11 @@ function handleSelectTool(tool: ToolId | null) {
   activeTool.value = tool;
   sceneManager?.setActiveTool(tool);
   audioManager?.playAction('rotate');
+}
+
+function handleShopVariant(variant: ShopVariant) {
+  shopVariant.value = variant;
+  sceneManager?.setShopVariant(variant);
 }
 
 function handleRotate() {
@@ -124,9 +131,9 @@ function handleGridMode(mode: GridMode) {
   sceneManager?.setGridMode(mode);
 }
 
-function handleUpdateClouds(val: boolean) {
-  cloudsEnabled.value = val;
-  sceneManager?.setCloudsEnabled(val);
+function handleUpdateMist(val: boolean) {
+  mistEnabled.value = val;
+  sceneManager?.setMistEnabled(val);
   audioManager?.playAction('rotate');
 }
 
@@ -249,12 +256,13 @@ onBeforeUnmount(() => {
 
     <HudOverlay
       :active-tool="activeTool"
+      :shop-variant="shopVariant"
       :time-of-day="timeOfDay"
       :wind-strength="windStrength"
       :grid-mode="gridMode"
       :bloom-enabled="bloomEnabled"
       :graphics-options="graphicsOptions"
-      :clouds-enabled="cloudsEnabled"
+      :mist-enabled="mistEnabled"
       :mood-cycle="moodCycle"
       :can-undo="canUndo"
       :can-redo="canRedo"
@@ -264,6 +272,7 @@ onBeforeUnmount(() => {
       :hover-info="hoverInfo"
       :floating-tooltip="floatingTooltip"
       @select-tool="handleSelectTool"
+      @update-shop-variant="handleShopVariant"
       @rotate="handleRotate"
       @cam-rotate="handleCamRotate"
       @undo="handleUndo"
@@ -276,7 +285,7 @@ onBeforeUnmount(() => {
       @update-grid-mode="handleGridMode"
       @update-bloom="handleUpdateBloom"
       @update-graphics="handleGraphicsOption"
-      @update-clouds="handleUpdateClouds"
+      @update-mist="handleUpdateMist"
       @update-mood-cycle="handleUpdateMoodCycle"
     />
   </div>

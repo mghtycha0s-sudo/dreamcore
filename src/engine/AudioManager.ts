@@ -288,6 +288,7 @@ export class AudioManager {
         this.tone(at, { frequency: 224 * pitch, endFrequency: 364, level: 0.19, duration: 0.48, room, drift: 0.4 });
         this.key(at + 0.085, 76, 0.061, 0.48, 0.9);
         break;
+      case 'market_shop':
       case 'vending_machine':
         this.grain(at, 3200, 440, 2.3, 0.24, 0.16, room);
         this.key(at + 0.055, 69, 0.09, -0.16, 0.9);

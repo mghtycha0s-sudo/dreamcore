@@ -162,6 +162,7 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
       const y = k * step;
       const balcony = Boolean((ctx?.glassBalconies?.[k] ?? 0) & flag);
       const mixed = Boolean((ctx?.mixedStoreys?.[k] ?? 0) & flag);
+      const retail = Boolean((ctx?.retailPassages?.[k] ?? 0) & flag);
       const open = bridge?.floor === k || balcony || mixed || (k === 0 && !ctx?.upperSection &&
         (side === front || Boolean((ctx?.arcadeMask ?? 0) & flag)));
 
@@ -178,7 +179,10 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
           return new THREE.Vector3(dx * EDGE + dz * along, y + 0.235 + 0.151 * Math.sin(a), dz * EDGE + dx * along);
         });
         rib(arch, accent, 0.015);
-        if (mixed) {
+        if (retail) {
+          place(floorTile, 0.43, 0.032, 0.092, 0, y + 0.016, 0.525);
+          place(sharedLampMaterial, 0.15, 0.013, 0.021, 0, y + 0.398, 0.478);
+        } else if (mixed) {
           place(floorTile, 0.33, 0.035, 0.18, 0, y + 0.012, 0.54);
           place(frame, 0.36, 0.025, 0.18, 0, y + 0.39, 0.54);
           place(sharedLampMaterial, 0.14, 0.012, 0.025, 0, y + 0.375, 0.52);

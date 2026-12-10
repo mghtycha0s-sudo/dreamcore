@@ -1,0 +1,110 @@
+import * as THREE from 'three';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+
+/**
+ * Integrate a thin, world-space layer only along the visible part of each ray.
+ * The scene depth stops the mist at walls, paths and terrain instead of drawing
+ * a translucent card across their silhouettes.
+ */
+export class GroundMistPass extends ShaderPass {
+  constructor(private readonly camera: THREE.OrthographicCamera, moisture: THREE.DataTexture, terrainSpan: number) {
+    super(new THREE.ShaderMaterial({
+      name: 'Ground mist',
+      uniforms: {
+        tDiffuse: { value: null },
+        uDepth: { value: null },
+        uClipToWorld: { value: new THREE.Matrix4() },
+        uMoisture: { value: moisture },
+        uTerrainSpan: { value: terrainSpan },
+        uTime: { value: 0 },
+        uDrift: { value: 0.4 },
+        uMistColor: { value: new THREE.Color() },
+        uDensity: { value: 0 }
+      },
+      depthTest: false,
+      depthWrite: false,
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        uniform sampler2D uDepth;
+        uniform sampler2D uMoisture;
+        uniform mat4 uClipToWorld;
+        uniform float uTerrainSpan;
+        uniform float uTime;
+        uniform float uDrift;
+        uniform float uDensity;
+        uniform vec3 uMistColor;
+        varying vec2 vUv;
+
+        float hash(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+        float noise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = smoothstep(vec2(0.0), vec2(1.0), fract(p));
+          return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+                     mix(hash(i + vec2(0.0, 1.0)), hash(i + 1.0), f.x), f.y);
+        }
+        void main() {
+          vec4 scene = texture2D(tDiffuse, vUv);
+          vec2 clip = vUv * 2.0 - 1.0;
+          vec3 from = (uClipToWorld * vec4(clip, -1.0, 1.0)).xyz;
+          vec3 ray = (uClipToWorld * vec4(clip, 1.0, 1.0)).xyz - from;
+          float sceneDepth = texture2D(uDepth, vUv).r;
+          float nearLayer = (0.96 - from.y) / ray.y;
+          float farLayer = (-0.08 - from.y) / ray.y;
+          float entry = max(min(nearLayer, farLayer), 0.0);
+          float exit = min(max(nearLayer, farLayer), sceneDepth);
+          if (exit <= entry) {
+            gl_FragColor = scene;
+            return;
+          }
+
+          float cloud = 0.0;
+          float drift = uTime * (0.04 + uDrift * 0.12);
+          for (int i = 0; i < 3; i++) {
+            float t = mix(entry, exit, (float(i) + 0.5) / 3.0);
+            vec3 p = from + ray * t;
+            vec2 uv = p.xz / uTerrainSpan + 0.5;
+            vec2 wet = texture2D(uMoisture, clamp(uv, 0.0, 1.0)).rg;
+            float valley = smoothstep(0.15, 0.79, max(wet.x * 0.83, wet.y));
+            float rim = 1.0 - smoothstep(23.0, 26.0, max(abs(p.x), abs(p.z)));
+            vec2 flow = p.xz - vec2(drift * 0.55, drift);
+            float wisps = noise(flow * vec2(0.68, 0.31) + vec2(p.y * 1.8, p.y * 1.1));
+            float broad = noise(flow * vec2(0.21, 0.15));
+            float height = smoothstep(-0.08, 0.12, p.y) * (1.0 - smoothstep(0.20, 0.94, p.y));
+            cloud += rim * valley * height * smoothstep(0.18, 0.82, wisps * 0.63 + broad * 0.37);
+          }
+          float opacity = 1.0 - exp(-cloud * uDensity * (exit - entry) * length(ray) / 3.0);
+          gl_FragColor = vec4(mix(scene.rgb, uMistColor, opacity), scene.a);
+        }
+      `
+    }));
+    this.enabled = false;
+  }
+
+  setLook(color: THREE.Color, density: number, drift: number): void {
+    this.uniforms.uMistColor.value.copy(color);
+    this.uniforms.uDensity.value = density;
+    this.uniforms.uDrift.value = drift;
+  }
+
+  setTime(elapsed: number): void {
+    this.uniforms.uTime.value = elapsed;
+  }
+
+  override render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget,
+      readBuffer: THREE.WebGLRenderTarget): void {
+    this.uniforms.uDepth.value = readBuffer.depthTexture;
+    this.uniforms.uClipToWorld.value.multiplyMatrices(this.camera.matrixWorld, this.camera.projectionMatrixInverse);
+    super.render(renderer, writeBuffer, readBuffer, 0, false);
+  }
+}

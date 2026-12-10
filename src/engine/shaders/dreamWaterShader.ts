@@ -71,19 +71,27 @@ const WATER_FRAG = /* glsl */ `
   // The isometric camera looks at every pixel from the same direction, so the mirrored
   // sky is anchored in world space and only nudged by the ripples.
   vec3 mirrorSky(vec3 r, vec3 n) {
-    vec2 wp = vWorldPos.xz + n.xz * 1.8;
-    float band = 0.5 + 0.5 * sin(wp.x * 0.05 + wp.y * 0.08);
-    vec3 col = mix(uMirrorHorizon, uMirrorZenith, clamp(r.y * 0.6 + band * 0.4, 0.0, 1.0));
+    vec2 wp = vWorldPos.xz + n.xz * 2.6;
+    float band = 0.5 + 0.5 * sin(wp.x * 0.073 + wp.y * 0.087 + sin(wp.y * 0.21) * 0.36);
+    vec3 col = mix(uMirrorHorizon, uMirrorZenith, clamp(r.y * 0.56 + band * 0.36, 0.0, 1.0));
+    float veil = exp(-abs(band - 0.56) * 6.0);
+    col += mix(uMirrorHorizon, uMirrorMoon, 0.42) * veil * 0.11;
     // Fine pinprick stars
     vec2 sp = wp * 2.6;
     vec2 cell = floor(sp);
     float s = hash21(cell);
     float twinkle = 0.6 + 0.4 * sin(uTime * (1.2 + s * 3.0) + s * 50.0);
-    float star = step(0.955, s) * (1.0 - smoothstep(0.03, 0.12, length(fract(sp) - 0.5))) * twinkle;
-    col += vec3(1.0, 0.95, 1.0) * star * uMirrorStars * 1.8;
-    // A pale moon that exists only in the pond's reflection
-    float md = length(wp - vec2(-11.0, 9.2));
-    col += uMirrorMoon * ((1.0 - smoothstep(1.05, 1.12, md)) * 1.3 + exp(-md * 0.55) * 0.25);
+    vec2 starOffset = vec2(s - 0.5, fract(s * 37.2) - 0.5) * 0.48;
+    float radius = length(fract(sp) - 0.5 - starOffset);
+    float star = step(0.961, s) * (1.0 - smoothstep(0.035, 0.11 + min(fwidth(sp.x), 0.07), radius)) * twinkle;
+    col += vec3(0.90, 0.94, 1.0) * star * uMirrorStars * 1.5;
+    // The disk breaks into a soft reflection as the ripples cross its edge.
+    vec2 moon = wp - vec2(-11.0, 9.2);
+    moon.x += 0.055 * sin(moon.y * 16.0 - uTime * 0.74);
+    float md = length(moon);
+    float disc = 1.0 - smoothstep(0.96, 1.14, md);
+    float halo = exp(-md * md * 0.37) * 0.19;
+    col += uMirrorMoon * (disc * (1.03 - 0.28 * clamp(md, 0.0, 1.0)) + halo);
     return col;
   }
 
@@ -107,8 +115,14 @@ const WATER_FRAG = /* glsl */ `
     waterCol = mix(waterCol, colDeep, smoothstep(0.45, 1.0, depth));
 
     // Gentle ripple normal and the reflected direction for an orthographic eye.
-    vec3 N = normalize(vec3((n1 - 0.5) * 0.12 + (n2 - 0.5) * 0.06, 1.0, (n2 - 0.5) * 0.12));
-    vec3 V = normalize(cameraPosition - vWorldPos);
+    vec2 wave = vWorldPos.xz;
+    float a = sin(dot(wave, vec2(2.4, 6.1)) - flow * 4.5 + n1);
+    float b = cos(dot(wave, vec2(-3.7, 3.9)) + flow * 3.2 + n2);
+    float ripple = mix(0.018, 0.047, uWindStrength);
+    vec3 N = normalize(vec3((n1 - 0.5) * 0.11 + a * ripple, 1.0, (n2 - 0.5) * 0.12 + b * ripple));
+    vec3 V = isOrthographic
+      ? vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2])
+      : normalize(cameraPosition - vWorldPos);
     vec3 R = reflect(-V, N);
     float fresnel = 0.35 + 0.65 * pow(1.0 - max(dot(N, V), 0.0), 3.0);
     float mirrorAmount = fresnel * smoothstep(0.35, 0.9, depth + 0.3) * 0.85;
@@ -116,20 +130,32 @@ const WATER_FRAG = /* glsl */ `
 
     // Soft sun glint
     vec3 H = normalize(normalize(uSunDir) + V);
-    float spec = pow(max(dot(N, H), 0.0), 180.0);
-    waterCol += uSunColor * spec * 0.6;
+    float horizonGlint = max(dot(N, H), 0.0);
+    float spec = pow(horizonGlint, 155.0) * 0.48 + pow(horizonGlint, 38.0) * 0.052;
+    waterCol += uSunColor * spec * (1.0 - uNightFactor * 0.78);
+    float crest = smoothstep(0.64, 0.93, a * 0.70 + b * 0.30) * smoothstep(0.29, 0.72, n1);
+    waterCol += uMirrorHorizon * crest * mix(0.024, 0.076, uWindStrength) * (0.5 + mirrorAmount);
 
     // Night plankton: slow glowing filaments drifting with the current
     float fil = wnoise(vWorldPos.xz * 0.9 + vec2(uTime * 0.04, -flow * 0.5));
     float strand = pow(1.0 - abs(fil * 2.0 - 1.0), 14.0);
-    float sparks = step(0.985, hash21(floor(vWorldPos.xz * 6.0 + vec2(0.0, floor(uTime * 0.5)))));
-    waterCol += vec3(0.25, 0.95, 1.0) * (strand * 0.55 + sparks * 0.8) * smoothstep(0.3, 1.0, uNightFactor) * smoothstep(0.3, 0.6, depth + 0.2);
+    vec2 drift = vWorldPos.xz * 5.2 + vec2(n1 * 0.37, -flow * 1.2);
+    float seed = hash21(floor(drift));
+    float sparkle = 1.0 - smoothstep(0.025, 0.14, length(fract(drift) - 0.5));
+    float pulse = 0.55 + 0.45 * sin(seed * 27.1 + uTime * 0.71);
+    float sparks = step(0.96, seed) * sparkle * pulse;
+    waterCol += vec3(0.19, 0.86, 1.0) * (strand * 0.16 + sparks * 0.85)
+      * smoothstep(0.3, 1.0, uNightFactor) * smoothstep(0.3, 0.6, depth + 0.2);
 
     // Soft lilac-white shoreline foam
     float foamJitter = (wnoise(vWorldPos.xz * 5.0 + vec2(uTime * 0.15, -flow * 0.6)) - 0.5) * 0.10;
     float dFoam = waterDepth + foamJitter;
     float foam = smoothstep(0.47, 0.50, dFoam) * (1.0 - smoothstep(0.52, 0.56, dFoam));
-    waterCol = mix(waterCol, vec3(0.92, 0.88, 1.0) * mix(1.0, 0.45, uNightFactor), foam * 0.6);
+    float wash = (smoothstep(0.46, 0.53, dFoam) - smoothstep(0.58, 0.72, dFoam))
+      * smoothstep(0.24, 0.85, n1 * 0.7 + n2 * 0.3);
+    float shoreline = 1.0 - uElevated;
+    waterCol += vec3(0.20, 0.45, 0.43) * wash * shoreline * dayLight;
+    waterCol = mix(waterCol, vec3(0.92, 0.88, 1.0) * mix(1.0, 0.45, uNightFactor), foam * 0.42 * shoreline);
 
     float alpha = mix(0.82, 1.0, smoothstep(0.52, 0.83, waterDepth));
     waterCol *= mix(vec3(1.0), vec3(0.6, 0.6, 0.76), cloudShadowAt(vWorldPos));

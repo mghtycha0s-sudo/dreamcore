@@ -8,6 +8,7 @@ import {
 import type { GraphicsOption, GridMode, HoverInfo } from '../engine/SceneManager';
 import type { ToolId } from '../state/worldState';
 import { MOOD_PRESETS, describeMood } from '../engine/dreamMoods';
+import { SHOP_TYPE, SHOP_VARIANTS, type ShopVariant } from '../engine/shopVariants';
 
 export interface BuildingUiMeta {
   id: string;
@@ -30,12 +31,13 @@ export interface FloatingTooltipState {
 
 const props = defineProps<{
   activeTool: ToolId | null;
+  shopVariant: ShopVariant;
   timeOfDay: number;
   windStrength: number;
   gridMode: GridMode;
   bloomEnabled: boolean;
   graphicsOptions: Record<GraphicsOption, boolean>;
-  cloudsEnabled: boolean;
+  mistEnabled: boolean;
   moodCycle: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -48,6 +50,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'select-tool', tool: ToolId | null): void;
+  (e: 'update-shop-variant', variant: ShopVariant): void;
   (e: 'rotate'): void;
   (e: 'cam-rotate', dir: 1 | -1): void;
   (e: 'undo'): void;
@@ -60,7 +63,7 @@ const emit = defineEmits<{
   (e: 'update-grid-mode', mode: GridMode): void;
   (e: 'update-bloom', val: boolean): void;
   (e: 'update-graphics', option: GraphicsOption, enabled: boolean): void;
-  (e: 'update-clouds', val: boolean): void;
+  (e: 'update-mist', val: boolean): void;
   (e: 'update-mood-cycle', val: boolean): void;
 }>();
 
@@ -340,14 +343,15 @@ function selectOrToggle(id: ToolId) {
       </div>
 
       <div class="toggle-row">
-        <span>Nebelwolken</span>
+        <span>Bodennebel</span>
         <button
           type="button"
           class="pill-toggle"
-          :class="{ on: cloudsEnabled }"
-          @click="emit('update-clouds', !cloudsEnabled)"
+          :class="{ on: mistEnabled }"
+          :aria-pressed="mistEnabled"
+          @click="emit('update-mist', !mistEnabled)"
         >
-          {{ cloudsEnabled ? 'An' : 'Aus' }}
+          {{ mistEnabled ? 'An' : 'Aus' }}
         </button>
       </div>
 
@@ -447,6 +451,13 @@ function selectOrToggle(id: ToolId) {
               <svg viewBox="0 0 24 24" class="tool-icon" v-html="item.iconSvg"></svg>
               <span class="tool-label">{{ item.label }}</span>
             </button>
+          </div>
+          <div v-if="activeCategory === 'city' && activeTool === SHOP_TYPE"
+            class="shop-variants" role="group" aria-labelledby="shop-variants-label">
+            <span id="shop-variants-label">Ladenart</span>
+            <button v-for="variant in SHOP_VARIANTS" :key="variant.id" type="button"
+              class="pill-toggle" :class="{ on: shopVariant === variant.id }" :aria-pressed="shopVariant === variant.id"
+              @click="emit('update-shop-variant', variant.id)">{{ variant.label }}</button>
           </div>
         </div>
       </div>

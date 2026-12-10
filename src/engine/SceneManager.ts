@@ -20,6 +20,8 @@ import {
   gridToWorldCenter,
   isInsideGrid,
   storeyType,
+  shopVariantAt,
+  topShopFloor,
   MAX_TERRACE_LEVEL,
   TERRACE_STEP,
   terraceTopY
@@ -49,6 +51,9 @@ import { createDreamTerrainMaterial, DreamTerrainUniforms } from './shaders/drea
 import { createDreamWaterMaterial, createRaisedWaterMaterial, DreamWaterUniforms } from './shaders/dreamWaterShader';
 import { createDreamBackdrop, DreamSkyUniforms } from './shaders/dreamSkyShader';
 import { createDreamGradePass, DreamGradeUniforms } from './shaders/dreamGradeShader';
+import { GroundMistPass } from './shaders/groundMist';
+import { DEFAULT_SHOP_VARIANT, SHOP_TYPE, shopVariantLabel, type ShopVariant } from './shopVariants';
+import { buildShopModule } from './builders/shopModuleBuilder';
 import { getBuildingDefinition, getEffectiveFootprint } from './buildingRegistry';
 import { AdjacencyResolver, type AdjacencyContext } from './AdjacencyResolver';
 import {
@@ -182,6 +187,7 @@ export class SceneManager {
   private composer: EffectComposer;
   private renderPass: RenderPass;
   private bloomPass: UnrealBloomPass;
+  private mistPass: GroundMistPass;
   private gtaoPass: DreamGTAOPass;
   private gradePass: ShaderPass;
   private readonly fxaaPass = new ShaderPass(FXAAShader);
@@ -259,6 +265,7 @@ export class SceneManager {
 
   private hoveredBuildingId: string | null = null;
   private selectedBuildingId: string | null = null;
+  private shopVariant: ShopVariant = DEFAULT_SHOP_VARIANT;
   private draggingBuilding: {
     id: string;
     type: string;
@@ -466,7 +473,6 @@ export class SceneManager {
     // 9. Dusk fog banks, drifting light orbs & stardust
     this.atmosphere = new AtmosphereParticles();
     this.scene.add(this.atmosphere.root);
-    this.atmosphere.setCloudsVisible(false); // optional, switched on from the HUD
     // Pollen/fireflies, blossom petals and soap bubbles
     this.scene.add(this.ambient.root);
 
@@ -544,13 +550,18 @@ export class SceneManager {
     const composerTarget = new THREE.WebGLRenderTarget(width, height, {
       type: THREE.HalfFloatType,
       minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter
+      magFilter: THREE.LinearFilter,
+      depthTexture: new THREE.DepthTexture(width, height)
     });
     this.composer = new EffectComposer(this.renderer, composerTarget);
+    // The composer clones its first target. Give the second target its own
+    // depth source so the mist never samples a texture attached to its output.
+    this.composer.renderTarget2.depthTexture = new THREE.DepthTexture(width, height);
     this.composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.composer.setSize(width, height);
 
     this.renderPass = new RenderPass(this.scene, this.camera);
+    this.mistPass = new GroundMistPass(this.camera, this.moistureTexture, TERRAIN_SPAN);
 
     // Soft ambient occlusion grounds the miniature buildings.
     this.gtaoPass = new DreamGTAOPass(this.scene, this.camera, width, height);
@@ -578,6 +589,7 @@ export class SceneManager {
     this.gradeUniforms = gradeObj.uniforms;
 
     this.composer.addPass(this.renderPass);
+    this.composer.addPass(this.mistPass);
     this.composer.addPass(this.gtaoPass);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(this.gradePass);
@@ -628,8 +640,8 @@ export class SceneManager {
     this.animate();
   }
 
-  public setCloudsEnabled(enabled: boolean): void {
-    this.atmosphere.setCloudsVisible(enabled);
+  public setMistEnabled(enabled: boolean): void {
+    this.mistPass.enabled = enabled;
   }
 
   public isBloomEnabled(): boolean {
@@ -707,6 +719,18 @@ export class SceneManager {
       });
     }
     this.updateHoverAndPreview();
+  }
+
+  public setShopVariant(variant: ShopVariant): void {
+    if (this.shopVariant === variant) return;
+    this.shopVariant = variant;
+    if (this.activeTool === SHOP_TYPE) this.updateHoverAndPreview();
+  }
+
+  private buildToolPreview(def: BuildingDefinition, seed: number, level: number, upperSection = false): THREE.Group {
+    return def.id === SHOP_TYPE
+      ? buildShopModule(seed, level, { shopVariants: [this.shopVariant], upperSection })
+      : def.buildMesh(seed, level);
   }
 
   public getActiveTool(): ToolId | null {
@@ -813,17 +837,21 @@ export class SceneManager {
 
     const context = this.lastResolver?.contexts.get(b.id);
     const ensemble = def.stackable ? context?.ensemble : undefined;
+    const shopFloor = topShopFloor(b);
+    const shopName = shopFloor >= 0 ? shopVariantLabel(shopVariantAt(b, shopFloor)) : '';
     const title = b.storeys
-      ? `Glas & Wohnen · ${b.level}/${def.maxLevel} Geschosse`
+      ? `${shopName || 'Glas & Wohnen'} · ${b.level}/${def.maxLevel} Geschosse`
       : ensemble
-      ? `${ensemble.label}${ensemble.size > 1 ? ` · ${ensemble.size} Module` : ''} · ${b.level}/${def.maxLevel} Geschosse`
+      ? `${shopName || ensemble.label}${ensemble.size > 1 ? ` · ${ensemble.size} Module` : ''} · ${b.level}/${def.maxLevel} Geschosse`
       : def.maxLevel > 1 ? `${def.label} (Stufe ${b.level}/${def.maxLevel})` : def.label;
     const clickHint = b.level < def.maxLevel ? (def.stackable ? 'Klick: Aufstocken • ' : 'Klick: Ausbauen • ')
-      : def.supportsVariantCycle ? 'Klick: Variante • ' : '';
+      : shopFloor < 0 && def.supportsVariantCycle ? 'Klick: Variante • ' : '';
     const status = context?.slideRoute
       ? context.slideRoute.flowing ? 'Wasser läuft · ' : 'Turm und Becken verbinden · '
-      : '';
-    const subtitle = subtitleOverride ?? `${status}${clickHint}Ziehen: Verschieben`;
+      : context?.retailPassages?.some(Boolean) ? 'Offene Ladenpassage · '
+      : b.type === SHOP_TYPE && context?.pavedNeighborMask ? 'Eingang am Traumpfad · ' : '';
+    const variantHint = shopFloor >= 0 ? 'Umschalt+Klick: Ladenart • ' : '';
+    const subtitle = subtitleOverride ?? `${status}${clickHint}${variantHint}Ziehen: Verschieben`;
 
     const anchor = new THREE.Vector3(
       worldX + fpW * 0.25,
@@ -1407,9 +1435,12 @@ export class SceneManager {
         }
       } else {
         const b = this.world.getData().buildings.find(item => item.id === drag.id);
-        if (b && def && b.level < def.maxLevel) {
+        if (b && e.shiftKey && topShopFloor(b) >= 0) {
+          if (this.world.cycleVariant(drag.id)) this.callbacks.onActionSound?.('rotate');
+        } else if (b && def && b.level < def.maxLevel) {
           const type = storeyType(b, b.level - 1);
-          const result = this.world.placeOrUpgradeBuilding(type, b.gridX, b.gridZ, b.rotation);
+          const variant = type === SHOP_TYPE ? shopVariantAt(b, b.level - 1) : undefined;
+          const result = this.world.placeOrUpgradeBuilding(type, b.gridX, b.gridZ, b.rotation, true, variant);
           if (result) this.callbacks.onActionSound?.('upgrade', { buildingType: type });
         } else if (this.world.cycleVariant(drag.id)) {
           this.callbacks.onActionSound?.('rotate');
@@ -1759,6 +1790,8 @@ export class SceneManager {
     }
 
     const fp = getEffectiveFootprint(def, this.previewRotation);
+    const toolLabel = def.id === SHOP_TYPE ? shopVariantLabel(this.shopVariant) : def.label;
+    const variantKey = def.id === SHOP_TYPE ? this.shopVariant : '';
     const slideTool = isSlideTrack(def.id);
     const picked = def.stackable || (slideTool && !this.stroke) ? this.pickPlacedBuildingUnderCursor() : undefined;
     const targetModule = picked && (slideTool ? isSlideTrack(picked.type) : getBuildingDefinition(picked.type)?.stackable)
@@ -1809,7 +1842,8 @@ export class SceneManager {
         planeY = this.baseYFor(def, target.gridX, target.gridZ);
         if (def.stackable) planeY += target.level * TERRACE_STEP;
         const ghostLevel = def.stackable ? 1 : nextLevel;
-        this.ensureGhostModel(`${def.id}_lv${ghostLevel}_${target.seed}`, () => def.buildMesh(target.seed, ghostLevel));
+        this.ensureGhostModel(`${def.id}_lv${ghostLevel}_${target.seed}_${variantKey}`,
+          () => this.buildToolPreview(def, target.seed, ghostLevel, def.stackable));
         this.setGhostColors(true, true);
         this.ghostPadMesh.scale.set(targetFp.w * 1.02, 1, targetFp.d * 1.02);
         this.ghostRoot.position.set(center.x, planeY, center.z);
@@ -1832,7 +1866,7 @@ export class SceneManager {
           visible: true,
           valid: true,
           isUpgrade: true,
-          label: def.stackable ? `${def.label} · Geschoss ${nextLevel}/${def.maxLevel}`
+          label: def.stackable ? `${toolLabel} · Geschoss ${nextLevel}/${def.maxLevel}`
             : `${def.label} ausbauen (Stufe ${nextLevel}/${def.maxLevel})`,
           hint: def.stackable ? 'Klicken, um dieses Modul oben aufzusetzen' : 'Klicken, um höher in den Traum zu wachsen'
         });
@@ -1844,7 +1878,7 @@ export class SceneManager {
     const displayFp = getEffectiveFootprint(def, displayRot);
     const center = gridToWorldCenter(gx, gz, displayFp.w, displayFp.d);
 
-    this.ensureGhostModel(`${def.id}_lv1`, () => def.buildMesh(777, 1));
+    this.ensureGhostModel(`${def.id}_lv1_${variantKey}`, () => this.buildToolPreview(def, 777, 1));
     this.setGhostColors(check.valid, false);
     this.ghostPadMesh.scale.set(displayFp.w * 0.98, 1, displayFp.d * 0.98);
     this.ghostRoot.position.set(center.x, planeY, center.z);
@@ -1868,7 +1902,7 @@ export class SceneManager {
     this.callbacks.onHoverChange?.({
       visible: true,
       valid: check.valid,
-      label: def.label,
+      label: toolLabel,
       hint: check.valid
         ? isSlideTrack(this.activeTool) ? 'Die Strecke vom Rutschenturm zum Auslaufbecken ziehen'
           : isBrushTool(this.activeTool) ? 'Klicken oder ziehen zum Platzieren · [R] Drehen'
@@ -1885,7 +1919,9 @@ export class SceneManager {
       this.activeTool,
       gx,
       gz,
-      this.previewRotation
+      this.previewRotation,
+      true,
+      this.activeTool === SHOP_TYPE ? this.shopVariant : undefined
     );
 
     if (res) {
@@ -1925,7 +1961,6 @@ export class SceneManager {
       obj.geometry.dispose();
       obj.geometry = geo;
     }
-    this.atmosphere.rebuild(baseWaterMask(data.levelMask, data.waterMask), (x, z) => this.groundAt(x, z));
     this.ambient.rebuildSpecks(data.waterMask, (x, z) => this.groundAt(x, z));
   }
 
@@ -1985,7 +2020,7 @@ export class SceneManager {
     const bbox = new THREE.Box3();
     for (const b of data.buildings) {
       const ctx = resolver.contexts.get(b.id)!;
-      const key = JSON.stringify([b.type, b.gridX, b.gridZ, b.level, b.storeys, b.seed, ctx]);
+      const key = JSON.stringify([b.type, b.gridX, b.gridZ, b.level, b.storeys, b.shopVariants, b.seed, ctx]);
       if (key === this.renderKeys.get(b.id)) continue;
       const old = this.buildingMeshes.get(b.id);
       if (old) this.removeBuildingMesh(b.id, old);
@@ -2119,10 +2154,8 @@ export class SceneManager {
 
     this.gradeUniforms.uTint.value.copy(look.gradeTint);
 
+    this.mistPass.setLook(look.mistColor, look.mistDensity, windStrength);
     this.atmosphere.setLook({
-      fogColor: look.fogPuffColor,
-      fogOpacity: look.fogPuffOpacity,
-      voidCloudColor: look.voidCloud,
       orbGlow: look.glow,
       dustColor: look.dustColor,
       dustOpacity: look.dustOpacity
@@ -2256,6 +2289,7 @@ export class SceneManager {
 
     this.terrainUniforms.uTime.value = elapsed;
     this.waterUniforms.uTime.value = elapsed;
+    this.mistPass.setTime(elapsed);
     this.skyUniforms.uTime.value = elapsed;
     this.frameTime.value = elapsed;
     dreamFxUniforms.uTime.value = elapsed;
@@ -2344,19 +2378,21 @@ export class SceneManager {
     this.camera.bottom = -ISO_FRUSTUM_HALF_H;
     this.camera.updateProjectionMatrix();
 
-    const pr = Math.min(window.devicePixelRatio, 2);
-    this.renderer.setPixelRatio(pr);
+    const pixelRatio = Math.min(window.devicePixelRatio, 2);
+    if (this.renderer.getPixelRatio() !== pixelRatio) {
+      this.renderer.setPixelRatio(pixelRatio);
+      this.composer.setPixelRatio(pixelRatio);
+    }
     this.renderer.setSize(w, h);
-
-    this.composer.setPixelRatio(pr);
     this.composer.setSize(w, h);
 
-    this.bloomPass.resolution.set(Math.max(1, w >> 1), Math.max(1, h >> 1));
     this.skyUniforms.uResolution.value.set(w, h);
     this.gradeUniforms.uAspect.value = aspect;
-    this.gradeUniforms.uTexel.value.set(1 / (w * pr), 1 / (h * pr));
-    this.fxaaPass.uniforms.resolution.value.set(1 / Math.round(w * pr), 1 / Math.round(h * pr));
-    fallFxUniforms.uViewportHeight.value = h * pr;
+    const bufferWidth = Math.max(1, Math.floor(w * pixelRatio));
+    const bufferHeight = Math.max(1, Math.floor(h * pixelRatio));
+    this.gradeUniforms.uTexel.value.set(1 / bufferWidth, 1 / bufferHeight);
+    this.fxaaPass.uniforms.resolution.value.set(1 / bufferWidth, 1 / bufferHeight);
+    fallFxUniforms.uViewportHeight.value = bufferHeight;
   };
 
   public dispose(): void {
@@ -2382,6 +2418,7 @@ export class SceneManager {
     this.ambient.dispose();
     this.controls.dispose();
     this.fxaaPass.dispose();
+    this.mistPass.dispose();
     this.composer.dispose();
     this.renderer.dispose();
   }

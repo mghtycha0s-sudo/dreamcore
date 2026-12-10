@@ -399,6 +399,19 @@ body,
   min-width: 0;
 }
 
+.shop-variants {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.7rem;
+  color: #ece6ff;
+}
+
+.shop-variants span {
+  margin-right: 3px;
+}
+
 .category-tabs {
   display: flex;
   flex-wrap: wrap;
