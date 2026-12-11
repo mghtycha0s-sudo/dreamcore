@@ -218,6 +218,7 @@ export function buildSlideTrack(seed: number, _level: number, ctx?: AdjacencyCon
   );
   slideChannel(root, batch, path, 0.128, PALETTES[(route?.seed ?? seed) % PALETTES.length][0], route?.flowing ?? false, [0.5], closed);
   batch.flushInto(root);
+  group.userData.slidePath = { object: root, curve: path };
   return group;
 }
 
@@ -246,6 +247,7 @@ export function buildSlideTower(seed: number, _level: number, ctx?: AdjacencyCon
   );
   slideChannel(root, batch, path, 0.128, color, route?.flowing ?? false, []);
   batch.flushInto(root);
+  group.userData.slidePath = { object: root, curve: path };
   return group;
 }
 
@@ -262,6 +264,7 @@ export function buildSlidePool(seed: number, _level: number, ctx?: AdjacencyCont
       portPoint(route.entry, 0.10, 0.14)
     );
     slideChannel(root, batch, path, 0.128, PALETTES[(route.seed ?? seed) % PALETTES.length][0], route.flowing, []);
+    group.userData.slidePath = { object: root, curve: path };
   }
   batch.flushInto(root);
   return group;
@@ -284,6 +287,7 @@ export function buildLargeSlidePool(seed: number, _level: number, ctx?: Adjacenc
     portPoint(port, 0.20, 0.14).addScaledVector(origin, 0.83), end
   );
   slideChannel(root, batch, path, 0.128, color, route?.flowing ?? false, []);
+  group.userData.slidePath = { object: root, curve: path };
   for (const [x, z] of [[-0.44, 0.29], [0.26, 0.46], [0.43, -0.22]]) {
     batch.add(lacquer(CREAM), new THREE.SphereGeometry(0.067, 14, 8), { pos: [x, 0.131, z], scale: [1, 1.22, 1] });
   }
@@ -304,7 +308,9 @@ export function buildSpiralSlide(seed: number): THREE.Group {
   const first = points[0];
   launchDeck(batch, first.x, first.z - 0.15, first.y, counter);
   basin(root, batch, 0, 0.94, 0.79, 0.46);
-  slideChannel(root, batch, new THREE.CatmullRomCurve3(points), 0.146, color);
+  const ride = new THREE.CatmullRomCurve3(points);
+  slideChannel(root, batch, ride, 0.146, color);
+  root.userData.slidePath = { object: root, curve: ride };
   cylinder(batch, pastelMaterial(counter), 0.10, 0.15, 1.60, [0, 0.80, -0.44]);
   cylinder(batch, lacquer(counter), 0.22, 0.15, 0.059, [0, 1.60, -0.44]);
   glow(batch, 0.068, [0, 1.68, -0.44]);
@@ -327,6 +333,7 @@ export function buildWaveSlides(seed: number): THREE.Group {
       new THREE.Vector3(x + side * 0.06, 0.21, 0.60), new THREE.Vector3(x, 0.14, 0.99)
     ]);
     slideChannel(root, batch, path, 0.15, side < 0 ? color : counter);
+    if (side < 0) root.userData.slidePath = { object: root, curve: path };
   }
   batch.add(lacquer(roof), new THREE.TorusGeometry(0.085, 0.022, 8, 18), {
     pos: [0, 0.161, 1.16], rot: [-Math.PI / 2, 0, 0]
@@ -414,8 +421,20 @@ export function buildRollerCoaster(seed: number): THREE.Group {
   }
   const lap = lapTimes[120];
   const carSpacing = 0.295 / path.getLength();
+  // The train waits at the platform for riders, then does one lap
+  const loadTime = 9;
+  const cycle = loadTime + lap;
+  const offset = (seed % 100) * 0.13;
+  let clock = 0;
+  const phase = () => (clock + offset) % cycle;
+  const gate = {
+    boarding: () => phase() < loadTime - 2.5,
+    docked: () => phase() < loadTime,
+    lap: () => Math.floor((clock + offset) / cycle)
+  };
   setMotion(root, elapsed => {
-    const t = (elapsed + (seed % 100) * 0.13) % lap;
+    clock = elapsed;
+    const t = Math.max(0, phase() - loadTime);
     const i = Math.max(1, lapTimes.findIndex(time => time >= t));
     const lead = (i - 1 + (t - lapTimes[i - 1]) / (lapTimes[i] - lapTimes[i - 1])) / 120;
     cars.forEach((car, index) => {
@@ -425,6 +444,9 @@ export function buildRollerCoaster(seed: number): THREE.Group {
       car.quaternion.setFromRotationMatrix(crossbar.makeBasis(right, up, tangent));
     });
   });
+  for (const car of cars) {
+    addSeat(root, { object: car, local: new THREE.Vector3(0, 0.12, 0.02), face: new THREE.Vector3(0, 0, 1), pose: 'ride', gate });
+  }
   return root;
 }
 

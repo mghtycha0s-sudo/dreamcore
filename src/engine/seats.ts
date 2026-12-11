@@ -12,6 +12,11 @@ export interface SeatAnchor {
   face: THREE.Vector3;
   /** sit: walk there and sit down; ride: appear on a moving seat; pod: stand in a cabin. */
   pose: 'sit' | 'ride' | 'pod';
+  /**
+   * Rides that load at a station: riders walk to the car while `boarding()`,
+   * climb in while it is `docked()` and get out once `lap()` has moved on.
+   */
+  gate?: { boarding(): boolean; docked(): boolean; lap(): number };
 }
 
 export function addSeat(group: THREE.Object3D, seat: SeatAnchor): void {

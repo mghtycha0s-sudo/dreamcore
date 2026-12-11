@@ -19,7 +19,10 @@ import {
   buildSpiralSlide,
   buildWaveSlides
 } from './builders/parkBuilders';
+import { buildParkEntrance, buildParkFence } from './builders/parkGateBuilders';
 import { SLIDE_CHANNEL, SLIDE_LARGE_POOL, SLIDE_POOL, SLIDE_TOWER, SLIDE_TUBE } from './slideNetwork';
+import { COASTER_LOOP, COASTER_STATION, COASTER_TRACK } from './coasterNetwork';
+import { buildCoasterLoop, buildCoasterStation, buildCoasterTrack } from './builders/coasterBuilders';
 import {
   buildDreamBridgeMesh,
   buildDreamDoorMesh,
@@ -31,14 +34,16 @@ import {
   buildBlossomTreeMesh,
   buildDreamPoolMesh,
   buildFloatingRockMesh,
+  buildHandlessClockMesh,
   buildPearlSphereMesh,
+  buildPhoneBoothMesh,
   buildStairTowerMesh,
   buildVendingMachineMesh,
   buildWaterColumnMesh,
   buildWoodenPierMesh
 } from './builders/liminalBuilders';
 
-export type BuildingCategory = 'city' | 'monument' | 'nature' | 'water' | 'park';
+export type BuildingCategory = 'city' | 'decor' | 'nature' | 'water' | 'park';
 // 'any' = hovers above meadow or water alike (floating orbs).
 export type PlacementRule = 'land' | 'water' | 'shore' | 'any';
 
@@ -53,6 +58,10 @@ export interface BuildingDefinition {
   maxLevel: number;
   providesMoisture?: number;
   isWalkable?: boolean;
+  /** Retired from the build menu; already placed ones still load and work. */
+  retired?: boolean;
+  /** A walkable gate between two solid ends: only the middle tile can be entered. */
+  walkableCentreOnly?: boolean;
   autoOrientToWater?: boolean;
   autoSpanBanks?: boolean;
   supportsVariantCycle?: boolean;
@@ -114,7 +123,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     label: 'Spire-Turm',
     description: 'Gerippter Retro-Turm in Rosa & Koralle – erneuter Klick erhöht ihn, vier Türme im 2×2 verschmelzen zum Mega-Spire (Land, 1×1)',
     iconSvg: ICON('M12 2l2 6v12h-4V8l2-6zM10 11h4M10 14h4M10 17h4M7 20h10'),
-    category: 'monument',
+    category: 'decor',
     footprint: { w: 1, d: 1 },
     placementRule: 'land',
     maxLevel: 2,
@@ -127,7 +136,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     label: 'Monolith-Bogen',
     description: 'Übergroßer, glatter Torbogen, aus dessen Innerem warm-oranges Licht schimmert (Land, 2×1)',
     iconSvg: ICON('M4 20V11a8 8 0 0 1 16 0v9h-4v-9a4 4 0 0 0-8 0v9H4z'),
-    category: 'monument',
+    category: 'decor',
     footprint: { w: 2, d: 1 },
     placementRule: 'land',
     maxLevel: 1,
@@ -140,7 +149,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     label: 'Schwebender Orb',
     description: 'Warm leuchtende Kugel, die über einem Sockel oder frei über dem Wasser pulsiert (Land & Wasser, 1×1)',
     iconSvg: ICON('M12 4a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM8 18h8M10 21h4M12 13v2'),
-    category: 'monument',
+    category: 'decor',
     footprint: { w: 1, d: 1 },
     placementRule: 'any',
     maxLevel: 1,
@@ -153,7 +162,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     label: 'Tür ins Nichts',
     description: 'Freistehender Türrahmen – dahinter liegt ein anderer Himmel in der entgegengesetzten Stimmung (Land, 1×1)',
     iconSvg: ICON('M6 21V4h10v17M6 21h12M16 4l3 2v13l-3 2M13 12h.5M3 21h18'),
-    category: 'monument',
+    category: 'decor',
     footprint: { w: 1, d: 1 },
     placementRule: 'land',
     maxLevel: 1,
@@ -194,7 +203,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     label: 'Poolcore-Becken',
     description: 'Gekacheltes Becken mit flirrenden Lichtnetzen, nachts von innen beleuchtet – manchmal leer, mit einem vergessenen Orb (Land, 2×2)',
     iconSvg: ICON('M3 8h18v10H3V8zm3 0V5m0 2h3M6 5h3M3 13c2-1.3 4-1.3 6 0s4 1.3 6 0 4-1.3 6 0'),
-    category: 'city',
+    category: 'decor',
     footprint: { w: 2, d: 2 },
     placementRule: 'land',
     maxLevel: 1,
@@ -207,7 +216,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     label: 'Leuchtautomat',
     description: 'Summender Getränkeautomat mitten in der Wiese, Neonschrift in unlesbaren Zeichen (Land, 1×1)',
     iconSvg: ICON('M6 3h12v18H6V3zm2 3h8M8 9h8v6H8V9zm2 0v6m4-6v6M9 18h4'),
-    category: 'city',
+    category: 'decor',
     footprint: { w: 1, d: 1 },
     placementRule: 'land',
     maxLevel: 1,
@@ -215,12 +224,38 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     previewHeight: 0.9,
     buildMesh: buildVendingMachineMesh
   },
+  phone_booth: {
+    id: 'phone_booth',
+    label: 'Telefonzelle',
+    description: 'Alte Fernsprechzelle in Pastell, der Hörer baumelt noch an seiner Schnur (Land, 1×1)',
+    iconSvg: ICON('M5 21h14M7 21V6h10v15M6 6h12M9 6l1-3h4l1 3M10 10h4M10 10v2m4-2v2m-1 0c0 3-2 2-2 5'),
+    category: 'decor',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 1.1,
+    buildMesh: buildPhoneBoothMesh
+  },
+  handless_clock: {
+    id: 'handless_clock',
+    label: 'Uhr ohne Zeiger',
+    description: 'Schlanke Straßenuhr in Pastell mit zwölf Stundenstrichen – Zeiger hatte sie nie (Land, 1×1)',
+    iconSvg: ICON('M12 3a6 6 0 1 1 0 12 6 6 0 0 1 0-12zM12 15v6M8 21h8M12 5v1M12 12v1M8 9h1M15 9h1'),
+    category: 'decor',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 1.5,
+    buildMesh: buildHandlessClockMesh
+  },
   lantern_pavilion: {
     id: 'lantern_pavilion',
     label: 'Laternenpavillon',
     description: 'Offener Pavillon mit glasiertem Dach, Sitzbänken und einer warmen Laterne. An zwei Seiten lässt sich ein Traumpfad anschließen.',
     iconSvg: ICON('M2 9l4-4h12l4 4H2zm3 1v9m14-9v9M3 19h18M12 9v3m-2 2l2-2 2 2-2 2z'),
-    category: 'city',
+    category: 'decor',
     footprint: { w: 2, d: 2 },
     placementRule: 'land',
     maxLevel: 1,
@@ -233,7 +268,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     label: 'Mondobservatorium',
     description: 'Unter der glasierten Kuppel sucht ein Teleskop langsam den Himmel ab. Abends glühen die runden Fenster.',
     iconSvg: ICON('M3 21h18M5 21v-9h14v9M5 12a7 7 0 0 1 11-6M11 12l6-8 3 2-5 6m-5 9v-4h4v4'),
-    category: 'monument',
+    category: 'decor',
     footprint: { w: 2, d: 2 },
     placementRule: 'land',
     maxLevel: 1,
@@ -246,7 +281,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     label: 'Treppe ins Nirgendwo',
     description: 'Wendeltreppe, die oben einfach aufhört – erneuter Klick lässt sie weiter in den Himmel wachsen (Land, 1×1)',
     iconSvg: ICON('M12 3v18M7 19h5M9 16h7M8 13h5M10 10h6M8 7h5M10 4h4'),
-    category: 'monument',
+    category: 'decor',
     footprint: { w: 1, d: 1 },
     placementRule: 'land',
     maxLevel: 2,
@@ -259,7 +294,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     label: 'Versunkene Perle',
     description: 'Riesige Perle, halb in Moos gesunken, die Farben wandern wie auf einer Seifenblase (Land, 2×2)',
     iconSvg: ICON('M4 17a8 8 0 1 1 16 0M2 17h20M9 9.5a3.5 3.5 0 0 1 3-1.5'),
-    category: 'monument',
+    category: 'decor',
     footprint: { w: 2, d: 2 },
     placementRule: 'land',
     maxLevel: 1,
@@ -421,6 +456,42 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     previewHeight: 2.85,
     buildMesh: buildRollerCoaster
   },
+  [COASTER_STATION]: {
+    id: COASTER_STATION,
+    label: 'Achterbahn-Station',
+    description: 'Bahnsteig mit Zug für eine eigene Achterbahn. Mit R drehen, dann die Schienen als Rundkurs zurück zur Station ziehen.',
+    iconSvg: ICON('M3 20h18M4 20V9l8-5 8 5v11M4 14h16M8 14v-3h3v3m2 0v-3h3v3'),
+    category: 'park',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    previewHeight: 0.9,
+    buildMesh: buildCoasterStation
+  },
+  [COASTER_TRACK]: {
+    id: COASTER_TRACK,
+    label: 'Achterbahnschiene',
+    description: 'Schienen ziehen. Ist der Rundkurs geschlossen, entstehen Lifthügel und Abfahrten von selbst, und der Zug fährt los.',
+    iconSvg: ICON('M3 17c5 0 4-10 8-10s3 9 10 9M3 20h18M7 20v-6m4 6V7m4 13v-7'),
+    category: 'park',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'any',
+    maxLevel: 1,
+    previewHeight: 0.5,
+    buildMesh: buildCoasterTrack
+  },
+  [COASTER_LOOP]: {
+    id: COASTER_LOOP,
+    label: 'Looping',
+    description: 'Auf ein gerades Stück Achterbahnschiene setzen: Der Zug fährt einmal kopfüber im Kreis. Am besten nach einer Abfahrt.',
+    iconSvg: ICON('M3 19h6c0-4-4-6-4-10a5 5 0 0110 0c0 4-4 6-4 10h6M3 22h18'),
+    category: 'park',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'any',
+    maxLevel: 1,
+    previewHeight: 0.95,
+    buildMesh: buildCoasterLoop
+  },
   park_ferris_wheel: {
     id: 'park_ferris_wheel',
     label: 'Riesenrad',
@@ -450,6 +521,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   park_gate: {
     id: 'park_gate',
     label: 'Parktor',
+    retired: true, // replaced by the 3×1 Park-Eingangstor
     description: 'Gepflasterter Eingang mit einem fremden Himmel im Oberlicht. Kann direkt auf Traumpfaden stehen und verbindet Wege vor und hinter dem Bogen.',
     iconSvg: ICON('M3 21h18M5 21V10m14 11V10M5 10c3-4 11-4 14 0M3 7l2-4 2 4H3zm14 0l2-4 2 4h-4z'),
     category: 'park',
@@ -460,6 +532,33 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     supportsVariantCycle: true,
     previewHeight: 1.6,
     buildMesh: buildParkGate
+  },
+  park_entrance: {
+    id: 'park_entrance',
+    label: 'Park-Eingangstor',
+    description: 'Zwei Kassenhäuschen unter einem Bogen mit Mond und Sternen. Durch die mittlere Kachel führt der Weg; sie kann direkt auf Traumpfaden stehen. Zäune schließen seitlich an.',
+    iconSvg: ICON('M2 21h20M4 21v-8h4v8m8 0v-8h4v8M4 13C5 3 19 3 20 13M8 13c1-5 7-5 8 0M12 3v2'),
+    category: 'park',
+    footprint: { w: 3, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    isWalkable: true,
+    walkableCentreOnly: true,
+    supportsVariantCycle: true,
+    previewHeight: 2,
+    buildMesh: buildParkEntrance
+  },
+  park_fence: {
+    id: 'park_fence',
+    label: 'Parkzaun',
+    description: 'Pastellgeländer mit runden Pfostenkappen. Als Linie ziehen; Ecken, Abzweige und Enden entstehen von selbst und schließen ans Parktor an.',
+    iconSvg: ICON('M5 21V8m7 13V8m7 13V8M3 12h18M3 17h18M5 4v1m7-1v1m7-1v1'),
+    category: 'park',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    previewHeight: 0.5,
+    buildMesh: buildParkFence
   },
   dream_grove: {
     id: 'dream_grove',
@@ -498,6 +597,19 @@ export function getEffectiveFootprint(
     return { w: def.footprint.d, d: def.footprint.w };
   }
   return { w: def.footprint.w, d: def.footprint.d };
+}
+
+/** Whether Träumer can walk on the footprint tile at offset (dx, dz) from the anchor. */
+export function isWalkableTile(
+  def: BuildingDefinition,
+  rotation: number,
+  dx: number,
+  dz: number
+): boolean {
+  if (!def.isWalkable) return false;
+  if (!def.walkableCentreOnly) return true;
+  const { w, d } = getEffectiveFootprint(def, rotation);
+  return dx === Math.floor(w / 2) && dz === Math.floor(d / 2);
 }
 
 /** Base height a structure stands on: water structures sit at the water plane. */

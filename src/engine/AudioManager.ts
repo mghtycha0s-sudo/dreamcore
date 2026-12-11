@@ -275,6 +275,7 @@ export class AudioManager {
         });
         break;
       case 'dream_path':
+      case 'park_fence':
         this.grain(at, 2600, 1160, 1.7, 0.28, 0.058, room);
         this.tone(at, { frequency: 483 * pitch, level: 0.14, duration: 0.08, room });
         break;
@@ -290,6 +291,8 @@ export class AudioManager {
         break;
       case 'market_shop':
       case 'vending_machine':
+      case 'phone_booth':
+      case 'park_entrance':
         this.grain(at, 3200, 440, 2.3, 0.24, 0.16, room);
         this.key(at + 0.055, 69, 0.09, -0.16, 0.9);
         break;

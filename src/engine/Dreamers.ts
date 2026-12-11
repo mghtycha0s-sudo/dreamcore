@@ -10,10 +10,12 @@ import {
   storeyType,
   terraceTopY
 } from '../state/worldState';
-import { getBuildingDefinition, getEffectiveFootprint } from './buildingRegistry';
+import { getBuildingDefinition, getEffectiveFootprint, isWalkableTile } from './buildingRegistry';
 import { PAVING_HEIGHT } from './builders/buildingBuilders';
 import { createRng } from '../utils/prng';
 import type { SeatAnchor } from './seats';
+import { isCoasterTrack } from './coasterNetwork';
+import { isSlideTrack } from './slideNetwork';
 
 // ---------------------------------------------------------------------------
 // Träumer: faceless pastel figures who live in some of the houses and now and
@@ -80,7 +82,10 @@ interface Home extends Spot {
 }
 
 type State = 'home' | 'walking' | 'visiting' | 'entering' | 'leaving'
-  | 'seated' | 'boarding' | 'alighting' | 'queued';
+  | 'seated' | 'boarding' | 'alighting' | 'queued' | 'sliding';
+
+/** A water slide in world space, from the launch deck down into the pool. */
+interface SlideRide { points: THREE.Vector3[]; at: number[]; length: number }
 
 interface Dreamer {
   name: string;
@@ -94,7 +99,12 @@ interface Dreamer {
   /** Chair, bench or ride seat currently taken. */
   seat: SeatAnchor | null;
   /** What reaching the end of the route means. */
-  afterWalk: 'arrive' | 'sit' | 'stand';
+  afterWalk: 'arrive' | 'sit' | 'stand' | 'board';
+  /** Lap of a station ride it climbed in on; gets out once the train is back. */
+  lap?: number;
+  /** On a water slide: distance travelled (negative while still climbing the tower). */
+  slideDist?: number;
+  slide?: SlideRide;
   color: THREE.Color;
   /** Personal lane offset so figures on one path don't overlap. */
   laneX: number;
@@ -125,6 +135,21 @@ export interface DreamerStats {
   outside: number;
 }
 
+/** Who belongs to a building and who is using it right now. */
+export interface Occupancy {
+  residents: number;
+  atHome: number;
+  /** Gone into the shop. */
+  inside: number;
+  /** On a chair or bench. */
+  seated: number;
+  /** Getting into, on or out of a ride seat. */
+  riding: number;
+  queued: number;
+  /** Standing by it, looking. */
+  visiting: number;
+}
+
 export class DreamerSystem {
   readonly root = new THREE.Group();
 
@@ -143,6 +168,9 @@ export class DreamerSystem {
   private seatsById = new Map<string, SeatAnchor[]>();
   private taken = new Map<SeatAnchor, Dreamer>();
   private queues = new Map<string, Dreamer[]>();
+  private slides = new Map<string, SlideRide>();
+  private lastLaunch = new Map<string, number>();
+  private clock = 0;
   private seatPos = new THREE.Vector3();
   private selected: Dreamer | null = null;
   private hovered: Dreamer | null = null;
@@ -150,6 +178,7 @@ export class DreamerSystem {
   private following = false;
   private marker: THREE.Mesh;
   private pickPoint = new THREE.Vector3();
+  private slideAhead = new THREE.Vector3();
   private seatDir = new THREE.Vector3();
   private destinations: Destination[] = [];
   private dreamers: Dreamer[] = [];
@@ -231,7 +260,7 @@ export class DreamerSystem {
         if (!isInsideGrid(x, z)) continue;
         const i = cellIndex(x, z);
         owner.set(i, b);
-        if (def.isWalkable) {
+        if (isWalkableTile(def, b.rotation, dx, dz)) {
           this.walkable[i] = 1;
           if (b.type === 'dream_bridge') {
             this.bridges.set(i, { axis: b.rotation % 2 ? 'x' : 'z', base: (data.levelMask[i] ?? 0) * TERRACE_STEP });
@@ -283,7 +312,10 @@ export class DreamerSystem {
     const inner: PlacedBuilding[] = [];
     for (const b of data.buildings) {
       const def = getBuildingDefinition(b.type);
-      if (!def || def.isWalkable) continue;
+      // Fences are scenery, not something to go and visit
+      if (!def || def.isWalkable || b.type === 'park_fence') continue;
+      // Track pieces are part of a ride; its station or tower is where one goes
+      if (isCoasterTrack(b.type) || isSlideTrack(b.type)) continue;
       const ground = storeyType(b, 0);
       const kind: DestKind | null = ground === 'market_shop' ? 'shop'
         : def.category === 'park' ? 'park'
@@ -419,6 +451,16 @@ export class DreamerSystem {
   // -------------------------------------------------------------------------
 
   /** Chairs, benches and ride seats per building id; call before rebuild(). */
+  /** Water slides per building id (tower or fixed slide), as world-space polylines. */
+  setSlides(slides: Map<string, THREE.Vector3[]>): void {
+    this.slides.clear();
+    for (const [id, points] of slides) {
+      const at = [0];
+      for (let i = 1; i < points.length; i++) at.push(at[i - 1] + points[i].distanceTo(points[i - 1]));
+      this.slides.set(id, { points, at, length: at[at.length - 1] });
+    }
+  }
+
   setSeats(seats: Map<string, SeatAnchor[]>): void {
     this.seatsById = seats;
     this.taken.clear();
@@ -440,6 +482,41 @@ export class DreamerSystem {
     return { residents: this.dreamers.length, outside: this.dreamers.filter(d => d.state !== 'home').length };
   }
 
+  /** Counted when asked; null if nobody lives there and nobody is there. */
+  occupancy(buildingId: string): Occupancy | null {
+    const count: Occupancy = {
+      residents: 0, atHome: 0, inside: 0, seated: 0, riding: 0, queued: 0, visiting: 0
+    };
+    const homePrefix = `${buildingId}#`;
+    for (const d of this.dreamers) {
+      if (d.home.key.startsWith(homePrefix)) {
+        count.residents++;
+        if (d.state === 'home') count.atHome++;
+      }
+      const t = d.target;
+      if (d.state === 'home' || !t || !('id' in t) || t.id !== buildingId) continue;
+      switch (d.state) {
+        case 'boarding':
+        case 'alighting':
+        case 'sliding':
+          count.riding++;
+          break;
+        case 'seated':
+          if (d.seat?.pose === 'sit') count.seated++;
+          else count.riding++;
+          break;
+        case 'queued':
+          count.queued++;
+          break;
+        case 'visiting':
+          if (t.kind === 'shop' && d.fade <= 0) count.inside++;
+          else count.visiting++;
+          break;
+      }
+    }
+    return Object.values(count).some(n => n > 0) ? count : null;
+  }
+
   /** Only some are out at once: about one in four residents, between three and sixteen. */
   private maxOutside(): number {
     const day = Math.max(3, Math.min(16, Math.round(this.dreamers.length / 4)));
@@ -451,6 +528,7 @@ export class DreamerSystem {
   // -------------------------------------------------------------------------
 
   update(dt: number, elapsed: number): void {
+    this.clock = elapsed;
     let outside = 0;
     for (const d of this.dreamers) if (d.state !== 'home') outside++;
     const limit = this.maxOutside();
@@ -496,7 +574,10 @@ export class DreamerSystem {
         case 'seated':
           if (d.seat && d.seat.pose !== 'sit') d.fade = Math.min(1, d.fade + dt * 2.5);
           d.timer -= dt;
-          if (d.timer <= 0) this.leaveSeat(d);
+          if (d.seat?.gate) {
+            // Station ride: out only when the train has done its lap and stands at the platform
+            if (d.seat.gate.docked() && d.seat.gate.lap() > (d.lap ?? 0)) this.leaveSeat(d);
+          } else if (d.timer <= 0) this.leaveSeat(d);
           break;
         case 'alighting':
           d.fade -= dt * 2.5;
@@ -509,12 +590,32 @@ export class DreamerSystem {
             this.nextStop(d);
           }
           break;
+        case 'sliding': {
+          const ride = d.slide!;
+          const start = ride.points[0].y;
+          const y = d.slideDist! < 0 ? start : this.slidePoint(ride, d.slideDist!).y;
+          // Up the tower stairs out of sight, then faster the further down
+          d.slideDist! += dt * (d.slideDist! < 0 ? 1 : 0.55 + 1.5 * Math.sqrt(Math.max(0, start - y)));
+          d.fade = d.slideDist! < 0 ? 0 : 1;
+          if (d.slideDist! >= ride.length) {
+            // Splash: sink into the pool, then out again at the tower
+            const end = ride.points[ride.points.length - 1];
+            d.x = end.x;
+            d.z = end.z;
+            d.slide = undefined;
+            d.state = 'alighting';
+          }
+          break;
+        }
         case 'queued': {
           const t = d.target as Destination;
           const line = this.queues.get(t.id) ?? [];
-          const free = (this.seatsById.get(t.id) ?? []).find(s => s.pose !== 'sit' && !this.taken.has(s));
+          const free = (this.seatsById.get(t.id) ?? []).find(s => s.pose !== 'sit' && !this.taken.has(s) && this.canBoard(s));
           d.timer -= dt;
-          if (free && line[0] === d) {
+          if (this.slides.has(t.id) && line[0] === d && this.slideReady(t.id)) {
+            line.shift();
+            this.startSlide(d, t.id);
+          } else if (free && line[0] === d) {
             line.shift();
             this.takeSeat(d, free);
           } else if (d.timer <= 0) {
@@ -657,6 +758,24 @@ export class DreamerSystem {
       d.timer = 10 + this.rng() * 10;
       return;
     }
+    if (d.afterWalk === 'board') {
+      d.afterWalk = 'arrive';
+      const seat = d.seat;
+      if (seat?.gate?.docked()) {
+        d.state = 'seated';
+        d.lap = seat.gate.lap();
+        return;
+      }
+      // Missed the train: back to the head of the line
+      const t = d.target as Destination;
+      this.release(d);
+      const line = this.queues.get(t.id) ?? [];
+      line.unshift(d);
+      this.queues.set(t.id, line);
+      d.state = 'queued';
+      d.timer = 100;
+      return;
+    }
     if (d.afterWalk === 'stand') {
       d.afterWalk = 'arrive';
       this.nextStop(d);
@@ -671,11 +790,24 @@ export class DreamerSystem {
   /** At a destination: take a seat, queue for a ride, step inside or just look. */
   private arrive(d: Dreamer, t: Destination): void {
     const seats = this.seatsById.get(t.id) ?? [];
-    const free = seats.filter(s => !this.taken.has(s));
+    const free = seats.filter(s => !this.taken.has(s) && this.canBoard(s));
     const pickFree = () => free[Math.floor(this.rng() * free.length)];
     if (t.kind === 'shop') {
       if (free.length && this.rng() < 0.65) this.takeSeat(d, pickFree());
       else d.state = 'entering';
+      return;
+    }
+    if (!d.sleepwalker && this.slides.has(t.id)) {
+      // Water slide: one after the other, a couple of seconds apart
+      const line = this.queues.get(t.id) ?? [];
+      if (!line.length && this.slideReady(t.id)) {
+        this.startSlide(d, t.id);
+        return;
+      }
+      line.push(d);
+      this.queues.set(t.id, line);
+      d.state = 'queued';
+      d.timer = 40;
       return;
     }
     if (!d.sleepwalker && free.length && !(this.queues.get(t.id)?.length)) {
@@ -687,7 +819,8 @@ export class DreamerSystem {
       line.push(d);
       this.queues.set(t.id, line);
       d.state = 'queued';
-      d.timer = 30;
+      // A train may be out on its lap: wait longer for it to come back
+      d.timer = seats.some(s => s.gate) ? 100 : 30;
       return;
     }
     d.state = 'visiting';
@@ -697,7 +830,15 @@ export class DreamerSystem {
   private takeSeat(d: Dreamer, seat: SeatAnchor): void {
     this.taken.set(seat, d);
     d.seat = seat;
-    if (seat.pose === 'sit') {
+    if (seat.gate) {
+      // Station ride: walk along the platform to the waiting car
+      const p = this.seatWorld(seat);
+      d.route = [{ x: p.x, z: p.z }];
+      d.routeIndex = 0;
+      d.afterWalk = 'board';
+      d.state = 'walking';
+      d.fade = 1;
+    } else if (seat.pose === 'sit') {
       const p = this.seatWorld(seat);
       d.route = [{ x: p.x, z: p.z }];
       d.routeIndex = 0;
@@ -710,7 +851,18 @@ export class DreamerSystem {
 
   private leaveSeat(d: Dreamer): void {
     const t = d.target!;
-    if (d.seat?.pose === 'sit') {
+    if (d.seat?.gate) {
+      // Climb out onto the platform and walk back to the path
+      const p = this.seatWorld(d.seat);
+      this.release(d);
+      d.x = p.x;
+      d.z = p.z;
+      d.fade = 1;
+      d.route = [{ x: t.x, z: t.z }];
+      d.routeIndex = 0;
+      d.afterWalk = 'stand';
+      d.state = 'walking';
+    } else if (d.seat?.pose === 'sit') {
       this.release(d);
       d.route = [{ x: t.x, z: t.z }];
       d.routeIndex = 0;
@@ -719,6 +871,30 @@ export class DreamerSystem {
     } else {
       d.state = 'alighting';
     }
+  }
+
+  private slideReady(id: string): boolean {
+    return this.clock - (this.lastLaunch.get(id) ?? -99) > 2.6;
+  }
+
+  private startSlide(d: Dreamer, id: string): void {
+    this.lastLaunch.set(id, this.clock);
+    d.slide = this.slides.get(id);
+    d.slideDist = -1.6;
+    d.state = 'sliding';
+  }
+
+  private slidePoint(ride: SlideRide, dist: number, out = this.seatPos): THREE.Vector3 {
+    const { points, at } = ride;
+    let i = 1;
+    while (i < at.length - 1 && at[i] < dist) i++;
+    const f = Math.min(1, Math.max(0, (dist - at[i - 1]) / Math.max(1e-6, at[i] - at[i - 1])));
+    return out.copy(points[i - 1]).lerp(points[i], f);
+  }
+
+  /** Station rides only take riders while the train waits at the platform. */
+  private canBoard(seat: SeatAnchor): boolean {
+    return !seat.gate || seat.gate.boarding();
   }
 
   /** Frees the seat and the place in a queue. */
@@ -888,6 +1064,7 @@ export class DreamerSystem {
       case 'entering': return goingHome ? 'geht hinein' : `betritt: ${place}`;
       case 'boarding': return `steigt ein: ${place}`;
       case 'alighting': return `steigt aus: ${place}`;
+      case 'sliding': return (d.slideDist ?? 0) < 0 ? `steigt auf den Turm: ${place}` : `rutscht: ${place}`;
       case 'queued': {
         const line = this.queues.get((t as Destination).id) ?? [];
         return `wartet an: ${place} (Platz ${line.indexOf(d) + 1} in der Schlange)`;
@@ -924,13 +1101,27 @@ export class DreamerSystem {
       const s = FIGURE_SCALE * (0.2 + 0.8 * smooth(0, 1, d.fade));
 
       const seated = d.state === 'seated' || d.state === 'alighting';
-      if (seated && d.seat) {
+      if (d.state === 'sliding' && d.slide) {
+        // Down the chute feet first, sitting low
+        const dist = Math.max(0, d.slideDist ?? 0);
+        const p = this.slidePoint(d.slide, dist, this.dummy.position);
+        const ahead = this.slidePoint(d.slide, Math.min(d.slide.length, dist + 0.05), this.slideAhead);
+        p.y += 0.01;
+        this.dummy.rotation.set(0, Math.atan2(ahead.x - p.x, ahead.z - p.z), 0);
+        this.dummy.scale.set(s, s * 0.7, s);
+      } else if (seated && d.seat) {
         // On a chair, bench or moving ride seat: follow it, a little lower and shorter
         const p = this.seatWorld(d.seat);
         const dir = this.seatDir.copy(d.seat.face).transformDirection(d.seat.object.matrixWorld);
         const pod = d.seat.pose === 'pod';
-        this.dummy.position.set(p.x, p.y - (pod ? 0 : 0.03), p.z);
-        this.dummy.rotation.set(0, Math.atan2(dir.x, dir.z), 0);
+        if (d.seat.gate) {
+          // Coaster car: lean, climb and turn over with it
+          this.dummy.position.copy(p);
+          d.seat.object.getWorldQuaternion(this.dummy.quaternion);
+        } else {
+          this.dummy.position.set(p.x, p.y - (pod ? 0 : 0.03), p.z);
+          this.dummy.rotation.set(0, Math.atan2(dir.x, dir.z), 0);
+        }
         this.dummy.scale.set(s * (pod ? 0.8 : 1), s * (pod ? 0.8 : 0.8), s * (pod ? 0.8 : 1));
       } else {
         this.dummy.position.set(d.x, this.heightAt(d.x, d.z) + bob + lift, d.z);

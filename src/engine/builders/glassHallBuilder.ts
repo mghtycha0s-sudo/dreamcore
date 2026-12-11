@@ -184,7 +184,10 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
       const open = bridge?.floor === k || balcony || mixed || (k === 0 && !ctx?.upperSection &&
         (side === front || Boolean((ctx?.arcadeMask ?? 0) & flag)));
 
-      place(frame, WIDTH, 0.021, 0.027, 0, y + step - 0.01, EDGE);
+      // Light stone band at every floor and under the roof, so storeys read as storeys
+      if (k < level - 1) place(plinth, WIDTH + 0.08, 0.05, 0.05, 0, y + step - 0.005, EDGE + 0.012);
+      else if (!ctx?.coveredSection) place(plinth, WIDTH + 0.08, 0.036, 0.046, 0, y + step - 0.012, EDGE + 0.01);
+      else place(frame, WIDTH, 0.021, 0.027, 0, y + step - 0.01, EDGE);
 
       if (open) {
         for (const along of [-0.337, 0.337]) {

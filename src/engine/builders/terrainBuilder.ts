@@ -374,7 +374,8 @@ export function updateContactShade(texture: THREE.DataTexture, buffer: Uint8Arra
   for (let i = 3; i < buffer.length; i += 4) buffer[i] = 255;
   for (const b of buildings) {
     const def = getBuildingDefinition(b.type);
-    if (!def) continue;
+    // A railing is too slight to darken its whole tile
+    if (!def || b.type === 'park_fence') continue;
     const fp = getEffectiveFootprint(def, b.rotation);
     const center = gridToWorldCenter(b.gridX, b.gridZ, fp.w, fp.d);
     const cx = (center.x + TERRAIN_SPAN / 2) * scale - 0.5;

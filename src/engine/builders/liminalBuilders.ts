@@ -603,6 +603,212 @@ function pavingMaterialPlate(): THREE.MeshStandardMaterial {
 }
 
 // ---------------------------------------------------------------------------
+// Telefonzelle (1×1): an old booth whose receiver was left hanging off the hook
+// ---------------------------------------------------------------------------
+
+const boothGlowMats = new Map<number, THREE.MeshStandardMaterial>();
+/** Ivory panes that only wake after dusk, driven by the shared glow uniform. */
+function boothGlowMaterial(strength: number): THREE.MeshStandardMaterial {
+  let mat = boothGlowMats.get(strength);
+  if (mat) return mat;
+  mat = new THREE.MeshStandardMaterial({ color: 0xf6ecdd, emissive: 0xffd9a8, emissiveIntensity: strength, roughness: 0.5 });
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uGlow = dreamFxUniforms.uGlow;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform float uGlow;`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        totalEmissiveRadiance *= smoothstep(0.3, 0.95, uGlow);`);
+  };
+  mat.customProgramCacheKey = () => 'dream-booth-glow-v1';
+  boothGlowMats.set(strength, mat);
+  return mat;
+}
+
+const BOOTH_SCALE = 0.72;
+
+export function buildPhoneBoothMesh(seed: number): THREE.Group {
+  const rng = createRng(seed);
+  const group = new THREE.Group();
+  const batch = new StaticGeometryBatcher();
+  const body = pastelMaterial(pick(rng, [PASTEL.pink, PASTEL.mint]));
+  const dark = pastelMaterial(0x5b4a66);
+  const cream = pastelMaterial(PASTEL.cream);
+  const side = rng() < 0.5 ? -1 : 1; // which side of the phone the receiver fell to
+  const half = 0.195; // centre line of the walls
+
+  batch.add(pavingMaterialPlate(), new THREE.BoxGeometry(0.56, 0.03, 0.56), { pos: [0, 0.015, 0] });
+  batch.add(body, new THREE.BoxGeometry(0.44, 0.04, 0.44), { pos: [0, 0.05, 0] });
+  for (const x of [-half, half]) {
+    for (const z of [-half, half]) {
+      batch.add(body, new THREE.BoxGeometry(0.036, 0.8, 0.036), { pos: [x, 0.47, z] });
+    }
+  }
+
+  // Walls: front (door), right, back, left. Local +z of each wall faces outward.
+  const panes: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < 4; i++) {
+    const a = i * Math.PI / 2;
+    const wall = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, depth = half) => {
+      geo.translate(x, y, depth);
+      batch.add(mat, geo, { rot: [0, a, 0] });
+    };
+    const back = i === 2;
+    // The phone hangs on a taller solid back wall
+    const sill = back ? 0.62 : 0.24;
+    wall(new THREE.BoxGeometry(0.36, sill - 0.07, 0.018), body, 0, (sill + 0.07) / 2);
+    for (const y of back ? [0.77] : [0.56, 0.77]) wall(new THREE.BoxGeometry(0.36, 0.012, 0.014), body, 0, y);
+    // The door keeps its middle clear so the receiver stays in view
+    for (const x of i === 0 ? [-0.14, 0.14] : [0]) {
+      wall(new THREE.BoxGeometry(0.012, 0.86 - sill, 0.014), body, x, (0.86 + sill) / 2);
+    }
+    if (i === 0) wall(new THREE.BoxGeometry(0.018, 0.09, 0.016), chromeMaterial(), 0.115, 0.46, half + 0.016);
+    const pane = new THREE.PlaneGeometry(0.36, 0.86 - sill);
+    pane.translate(0, (0.86 + sill) / 2, half);
+    pane.rotateY(a);
+    panes.push(pane);
+  }
+
+  // Roof with the little four-sided sign: no word, only a glyph
+  batch.add(body, new THREE.BoxGeometry(0.46, 0.06, 0.46), { pos: [0, 0.89, 0] });
+  batch.add(body, new THREE.BoxGeometry(0.38, 0.035, 0.38), { pos: [0, 0.937, 0] });
+  batch.add(boothGlowMaterial(1.5), new THREE.BoxGeometry(0.14, 0.095, 0.14), { pos: [0, 1.0, 0] });
+  batch.add(body, new THREE.BoxGeometry(0.17, 0.022, 0.17), { pos: [0, 1.058, 0] });
+  for (let i = 0; i < 4; i++) {
+    const a = i * Math.PI / 2;
+    const ring = new THREE.TorusGeometry(0.022, 0.006, 5, 12);
+    ring.translate(0, 1.011, 0.071);
+    batch.add(dark, ring, { rot: [0, a, 0] });
+    const dot = new THREE.BoxGeometry(0.013, 0.013, 0.006);
+    dot.translate(0, 0.969, 0.071);
+    batch.add(dark, dot, { rot: [0, a, 0] });
+  }
+  // Ceiling lamp, and a faintly lit board behind the phone
+  batch.add(boothGlowMaterial(1.5), new THREE.CylinderGeometry(0.07, 0.07, 0.014, 12), { pos: [0, 0.853, 0] });
+  batch.add(boothGlowMaterial(0.55),new THREE.BoxGeometry(0.34, 0.51, 0.008), { pos: [0, 0.345, -half + 0.013] });
+
+  // Shelf, telephone with its dial, and the empty hook
+  batch.add(body, new THREE.BoxGeometry(0.24, 0.018, 0.1), { pos: [0, 0.43, -0.128] });
+  batch.add(dark, new THREE.BoxGeometry(0.13, 0.11, 0.07), { pos: [0, 0.494, -0.14] });
+  batch.add(cream, new THREE.CylinderGeometry(0.033, 0.033, 0.01, 12), { pos: [0, 0.49, -0.102], rot: [Math.PI / 2, 0, 0] });
+  batch.add(dark, new THREE.CylinderGeometry(0.012, 0.012, 0.008, 8), { pos: [0, 0.49, -0.095], rot: [Math.PI / 2, 0, 0] });
+  for (const x of [-0.042, 0.042]) {
+    batch.add(chromeMaterial(), new THREE.BoxGeometry(0.016, 0.028, 0.04), { pos: [x, 0.562, -0.14] });
+  }
+
+  // The receiver dangles below the shelf, turned a little by a draught that isn't there
+  const rx = side * (0.09 + rng() * 0.03), ry = 0.235, rz = -0.06;
+  const tilt = (rng() - 0.5) * 0.5, turn = (rng() - 0.5) * 1.2;
+  const handset = [new THREE.CylinderGeometry(0.015, 0.015, 0.12, 6)];
+  for (const end of [-1, 1]) {
+    const cup = new THREE.CylinderGeometry(0.03, 0.03, 0.03, 10);
+    cup.rotateX(Math.PI / 2);
+    cup.translate(0, end * 0.058, 0.014);
+    handset.push(cup);
+  }
+  for (const part of handset) batch.add(dark, part, { pos: [rx, ry, rz], rot: [0, turn, tilt] });
+
+  // Coiled cord from the phone, over the shelf edge, down to the receiver
+  const top = new THREE.Vector3(0, 0.083, 0).applyEuler(new THREE.Euler(0, turn, tilt)).add(new THREE.Vector3(rx, ry, rz));
+  const run = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(side * 0.064, 0.47, -0.135),
+    new THREE.Vector3(side * 0.138, 0.455, -0.085),
+    new THREE.Vector3(side * 0.13, 0.38, -0.062),
+    top
+  ]);
+  const coil = run.getSpacedPoints(60).map((p, i) => {
+    const wind = i < 2 || i > 58 ? 0 : 0.007;
+    return p.add(new THREE.Vector3(Math.cos(i * 1.9) * wind, 0, Math.sin(i * 1.9) * wind));
+  });
+  batch.add(dark, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(coil), 120, 0.005, 4));
+  // Modelled at full size, shown smaller so it stands about as tall as the vending machine
+  const booth = new THREE.Group();
+  booth.scale.setScalar(BOOTH_SCALE);
+  group.add(booth);
+  batch.flushInto(booth);
+
+  const glass = shaderMesh(mergeGeometries(panes, false)!, glassMaterial());
+  glass.renderOrder = 4;
+  booth.add(glass);
+  for (const pane of panes) pane.dispose();
+
+  // Anchored just outside the door: inside, the point light would burn out the walls
+  group.userData.nightLightOffset = new THREE.Vector3(0, 0.7 * BOOTH_SCALE, 0.45 * BOOTH_SCALE);
+  group.userData.nightLightColor = 0xffd9a8;
+  group.userData.nightLightPriority = 1;
+  return group;
+}
+
+// ---------------------------------------------------------------------------
+// Uhr ohne Zeiger (1×1): a slender street clock that has hour marks and nothing else
+// ---------------------------------------------------------------------------
+
+export function buildHandlessClockMesh(seed: number): THREE.Group {
+  const rng = createRng(seed);
+  const group = new THREE.Group();
+  const batch = new StaticGeometryBatcher();
+  const body = pastelMaterial(pick(rng, [PASTEL.pink, PASTEL.mint, PASTEL.lilac]));
+  const dark = pastelMaterial(0x5b4a66);
+  const cream = pastelMaterial(PASTEL.cream);
+  const headY = 1.14;
+
+  // Paving disc and stepped foot
+  batch.add(pavingMaterialPlate(), new THREE.CylinderGeometry(0.24, 0.25, 0.03, 24), { pos: [0, 0.015, 0] });
+  batch.add(body, new THREE.CylinderGeometry(0.11, 0.13, 0.055, 12), { pos: [0, 0.057, 0] });
+  batch.add(body, new THREE.CylinderGeometry(0.065, 0.085, 0.07, 12), { pos: [0, 0.12, 0] });
+
+  // Slender post with two collars and a pair of curled braces under the head
+  batch.add(body, new THREE.CylinderGeometry(0.025, 0.037, 0.81, 10), { pos: [0, 0.555, 0] });
+  for (const y of [0.24, 0.88]) {
+    batch.add(cream, new THREE.CylinderGeometry(0.044, 0.044, 0.028, 12), { pos: [0, y, 0] });
+  }
+  for (const side of [-1, 1]) {
+    const brace = new THREE.TorusGeometry(0.1, 0.01, 5, 8, Math.PI / 2);
+    brace.rotateZ(side > 0 ? -Math.PI / 2 : Math.PI);
+    brace.translate(side * 0.025, 0.975, 0);
+    batch.add(body, brace);
+  }
+
+  // Double-faced drum: the same empty dial looks both ways
+  batch.add(body, new THREE.CylinderGeometry(0.2, 0.2, 0.11, 28), { pos: [0, headY, 0], rot: [Math.PI / 2, 0, 0] });
+  for (let face = 0; face < 2; face++) {
+    const turn: [number, number, number] = [0, face * Math.PI, 0];
+    const dial = new THREE.CircleGeometry(0.17, 28);
+    dial.translate(0, headY, 0.057);
+    batch.add(boothGlowMaterial(0.5), dial, { rot: turn });
+    const bezel = new THREE.TorusGeometry(0.176, 0.014, 6, 32);
+    bezel.translate(0, headY, 0.056);
+    batch.add(chromeMaterial(), bezel, { rot: turn });
+
+    // Twelve hour marks, the quarters a little longer. No hands.
+    for (let i = 0; i < 12; i++) {
+      const a = i * Math.PI / 6;
+      const quarter = i % 3 === 0;
+      const length = quarter ? 0.038 : 0.022;
+      const reach = 0.148 - length / 2;
+      const mark = new THREE.BoxGeometry(quarter ? 0.016 : 0.01, length, 0.004);
+      mark.rotateZ(-a);
+      mark.translate(Math.sin(a) * reach, headY + Math.cos(a) * reach, 0.06);
+      batch.add(dark, mark, { rot: turn });
+    }
+    // The bare spindle where hands would sit
+    batch.add(dark, new THREE.SphereGeometry(0.009, 8, 6), { pos: [0, headY, face === 0 ? 0.059 : -0.059] });
+  }
+
+  // Little domed cap with a finial
+  batch.add(cream, new THREE.CylinderGeometry(0.075, 0.075, 0.022, 16), { pos: [0, headY + 0.205, 0] });
+  batch.add(body, new THREE.SphereGeometry(0.065, 14, 6, 0, Math.PI * 2, 0, Math.PI / 2), { pos: [0, headY + 0.215, 0] });
+  batch.add(cream, new THREE.SphereGeometry(0.022, 10, 8), { pos: [0, headY + 0.295, 0] });
+  batch.flushInto(group);
+
+  // Anchored in front of the post, below the dial, so the light does not wash out the face
+  group.userData.nightLightOffset = new THREE.Vector3(0, 0.7, 0.4);
+  group.userData.nightLightColor = 0xffe4bd;
+  group.userData.nightLightPriority = 1;
+  return group;
+}
+
+// ---------------------------------------------------------------------------
 // Holzsteg (1×1 water): weathered plank pier, sometimes with an empty rowboat
 // ---------------------------------------------------------------------------
 

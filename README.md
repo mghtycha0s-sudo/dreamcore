@@ -10,7 +10,7 @@ npm run dev
 npm run build
 ```
 
-**Steuerung:** Klicken zum Bauen, `R`/Rechtsklick dreht das Bauwerk, `W`/`A`/`S`/`D` verschiebt die Kamera, `Q`/`E` dreht sie, `Esc` wechselt in den Auswahl- und Verschiebemodus. Mit gedrückter Maus malst du Pfade, Wasserläufe, Haine oder Abriss; Rückgängig nimmt den ganzen Strich zurück.
+**Steuerung:** Klicken zum Bauen, mit gedrückter linker Maustaste die Karte verschieben, mit gedrückter rechter drehen, `R`/kurzer Rechtsklick dreht das Bauwerk, `W`/`A`/`S`/`D` verschiebt die Kamera, `Q`/`E` dreht sie in Vierteln, `Esc` wechselt in den Auswahl- und Verschiebemodus; dort ein Gebäude kurz gedrückt halten und dann ziehen, um es zu verschieben (sofortiges Ziehen verschiebt die Karte). Mit gedrückter Maus malst du Pfade, Wasserläufe, Haine oder Abriss; Rückgängig nimmt den ganzen Strich zurück.
 
 **Wohnmodule:** Häuser sind Pastell-Kuben, die mit ihren Nachbarn zu einem Gebäude verschmelzen – ohne Zwischenwände, mit durchgehendem Dach. Ein erneuter Klick auf ein Modul stockt ein Geschoss auf (bis 4); der Abriss trägt zuerst das oberste Geschoss ab. Das Dach eines niedrigeren Nachbarn wird zur Dachterrasse mit Geländer und Glastür. Ein Geschoss ist genau eine Terrassenstufe hoch, daher wachsen Häuser über Terrassenkanten hinweg zu Hangsiedlungen zusammen.
 

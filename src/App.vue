@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, ref } from 'vue';
+import { onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import { ToolId, WorldStateManager } from './state/worldState';
 import { DEFAULT_GRAPHICS_OPTIONS, type GraphicsOption, type GridMode, HoverInfo, SceneManager } from './engine/SceneManager';
 import { AudioManager } from './engine/AudioManager';
@@ -20,10 +20,41 @@ const activeTool = ref<ToolId | null>(null);
 const shopVariant = ref<ShopVariant>(DEFAULT_SHOP_VARIANT);
 const timeOfDay = ref(0.5);
 const windStrength = ref(0.4);
-const gridMode = ref<GridMode>('auto');
-const bloomEnabled = ref(true);
+// Graphics settings are remembered per browser
+const GRAPHICS_KEY = 'dreamcore_graphics_v1';
+interface StoredGraphics {
+  gridMode?: GridMode;
+  bloom?: boolean;
+  mist?: boolean;
+  options?: Partial<Record<GraphicsOption, boolean>>;
+}
+function loadGraphics(): StoredGraphics {
+  try {
+    return JSON.parse(localStorage.getItem(GRAPHICS_KEY) ?? '{}') as StoredGraphics;
+  } catch {
+    return {};
+  }
+}
+const storedGraphics = loadGraphics();
+const gridMode = ref<GridMode>(
+  storedGraphics.gridMode && ['auto', 'on', 'off'].includes(storedGraphics.gridMode) ? storedGraphics.gridMode : 'auto'
+);
+const bloomEnabled = ref(storedGraphics.bloom ?? true);
 const graphicsOptions = ref({ ...DEFAULT_GRAPHICS_OPTIONS });
-const mistEnabled = ref(false);
+for (const key of Object.keys(DEFAULT_GRAPHICS_OPTIONS) as GraphicsOption[]) {
+  const v = storedGraphics.options?.[key];
+  if (typeof v === 'boolean') graphicsOptions.value[key] = v;
+}
+const mistEnabled = ref(storedGraphics.mist ?? false);
+watch([gridMode, bloomEnabled, mistEnabled, graphicsOptions], () => {
+  const data: StoredGraphics = {
+    gridMode: gridMode.value,
+    bloom: bloomEnabled.value,
+    mist: mistEnabled.value,
+    options: { ...graphicsOptions.value }
+  };
+  localStorage.setItem(GRAPHICS_KEY, JSON.stringify(data));
+}, { deep: true });
 const moodCycle = ref(false);
 const canUndo = ref(false);
 const canRedo = ref(false);
@@ -225,6 +256,14 @@ onMounted(() => {
       dreamerInfo.value = info;
     }
   });
+
+  // Restore the remembered graphics settings
+  sceneManager.setGridMode(gridMode.value);
+  sceneManager.setBloomEnabled(bloomEnabled.value);
+  sceneManager.setMistEnabled(mistEnabled.value);
+  for (const [key, enabled] of Object.entries(graphicsOptions.value) as [GraphicsOption, boolean][]) {
+    sceneManager.setGraphicsOption(key, enabled);
+  }
 
   unsubscribeWorld = worldState.subscribe((event) => {
     if (event.atmosphereChanged && worldState) {

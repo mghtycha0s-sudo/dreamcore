@@ -42,8 +42,9 @@ export function buildPenthouse(
   const rng = createRng(seed * 5 + 11);
   const frame = pastelMaterial(0x3d3a4f);
   const trim = pastelMaterial(PASTEL.cream);
-  const deck = pastelMaterial(0xc9a183);
-  const wallTone = ctx.hostSeed !== undefined ? ensembleWallColor(ctx.hostSeed, ctx.hostSlot) : PASTEL.lilac;
+  const onShop = Boolean(ctx.penthouseOnShop);
+  const deck = pastelMaterial(onShop ? 0xd9c8b4 : 0xc9a183);
+  const wallTone = ctx.hostSeed !== undefined ? ensembleWallColor(ctx.hostSeed, ctx.hostSlot) : onShop ? 0xf2dcc8 : PASTEL.lilac;
   const wall = pastelMaterial(new THREE.Color(wallTone).lerp(new THREE.Color(PASTEL.cream), 0.35).getHex());
   const sofa = pastelMaterial([PASTEL.rose, PASTEL.mint, PASTEL.lilac][seed % 3]);
   const leaf = pastelMaterial(0x659675);
@@ -53,9 +54,11 @@ export function buildPenthouse(
   const mixedAt = (side: number, k: number) => ((ctx.mixedStoreys?.[k] ?? 0) & (1 << side)) !== 0;
   const openAt = (side: number) => !joinedAt(side, 0) && !mixedAt(side, 0);
 
-  // The terrace faces the placed front, or the first open side
+  // The terrace faces the placed front, or the first open side. Joined
+  // penthouses ignore their own rotation so the whole row faces one way.
+  const joinedAny = [0, 1, 2, 3].some(i => joinedAt(i, 0));
   let front = (2 + (ctx.rotation ?? 0)) % 4;
-  if (!openAt(front)) front = [2, 1, 3, 0].find(openAt) ?? front;
+  if (joinedAny || !openAt(front)) front = [2, 1, 3, 0].find(openAt) ?? front;
   const f = SIDES[front];
   const plusSide = SIDES.findIndex(s => s.dx === f.dz && s.dz === f.dx);
   const minusSide = (plusSide + 2) % 4;
@@ -69,6 +72,9 @@ export function buildPenthouse(
   };
   const yawFront = f.angle;
   const yawPlus = SIDES[plusSide].angle;
+  const joinedMinus = joinedAt(minusSide, 0), joinedPlus = joinedAt(plusSide, 0);
+  // One flat for the whole row: the first unit carries pool, chimney and sofa
+  const lead = !joinedMinus;
 
   // Pavilion footprint; joined neighbours pull it out to the tile border
   const aMin = joinedAt(minusSide, 0) ? -0.5 : -0.36;
@@ -89,11 +95,16 @@ export function buildPenthouse(
     const h = (k + 1) * step - 0.045 - y0;
     const yc = y0 + h / 2;
 
-    // Corner posts
-    for (const a of [aMin, aMax]) for (const o of [oMin, oMax]) box(frame, 0.026, h, 0.026, a, yc, o);
-    // Back wall: solid, house-toned, with a porthole
+    // Corner posts (a shared border keeps just one)
+    for (const a of [aMin, aMax]) {
+      if (a === aMin && joinedMinus) continue;
+      for (const o of [oMin, oMax]) box(frame, 0.026, h, 0.026, a, yc, o);
+    }
+    // Back wall: solid, house-toned, with a porthole on the first unit
     if (!joinedAt(backSide, k)) {
       box(wall, aW, h, 0.035, aMid, yc, oMin + 0.0175);
+    }
+    if (!joinedAt(backSide, k) && lead) {
       const [px, pz] = xz(aMid, oMin - 0.002);
       const rot: [number, number, number] = f.dx ? [0, 0, Math.PI / 2] : [Math.PI / 2, 0, 0];
       batch.add(trim, new THREE.CylinderGeometry(0.075, 0.075, 0.012, 18), { pos: [px, y0 + h * 0.58, pz], rot });
@@ -121,12 +132,18 @@ export function buildPenthouse(
     box(trim, sa1 - sa0, 0.045, so1 - so0, (sa0 + sa1) / 2, (k + 1) * step - 0.0225, (so0 + so1) / 2);
     if (top) {
       box(frame, sa1 - sa0, 0.012, 0.012, (sa0 + sa1) / 2, (k + 1) * step - 0.05, so1 - 0.006);
-      // Warm light strip under the canopy
-      box(sharedLampMaterial, aW * 0.6, 0.008, 0.02, aMid, (k + 1) * step - 0.05, oMax + 0.12);
+      // Warm light strip under the canopy, running on across joined units
+      const l0 = joinedMinus ? aMin : aMin + 0.14, l1 = joinedPlus ? aMax : aMax - 0.14;
+      box(sharedLampMaterial, l1 - l0, 0.008, 0.02, (l0 + l1) / 2, (k + 1) * step - 0.05, oMax + 0.12);
     }
 
     // A glimpse of a home inside
-    if (k === 0) {
+    if (k === 0 && (!lead || onShop)) {
+      const [px, pz] = xz(aMid + (seed % 2 ? 0.2 : -0.2), oMin + 0.1);
+      batch.add(soil, new THREE.CylinderGeometry(0.04, 0.032, 0.06, 10), { pos: [px, y0 + 0.03, pz] });
+      batch.add(leaf, new THREE.SphereGeometry(0.055, 10, 8), { pos: [px, y0 + 0.11, pz], scale: [1, 1.5, 1] });
+    }
+    if (k === 0 && lead && !onShop) {
       box(sofa, aW * 0.45, 0.06, 0.1, aMid - aW * 0.12, y0 + 0.03, oMin + 0.1);
       box(sofa, aW * 0.45, 0.09, 0.03, aMid - aW * 0.12, y0 + 0.075, oMin + 0.05);
       const [lx, lz] = xz(aMid + aW * 0.3, oMin + 0.1);
@@ -141,39 +158,74 @@ export function buildPenthouse(
     const [sx, sz] = xz(aMid - 0.1, oMid);
     batch.add(trim, new THREE.CylinderGeometry(0.09, 0.09, 0.03, 18), { pos: [sx, roofY + 0.015, sz] });
     batch.add(sharedWindowMaterial, new THREE.CylinderGeometry(0.07, 0.07, 0.012, 18), { pos: [sx, roofY + 0.032, sz] });
-    const [cx, cz] = xz(aMid + 0.2, oMin + 0.08);
-    batch.add(frame, new THREE.CylinderGeometry(0.022, 0.022, 0.16, 10), { pos: [cx, roofY + 0.08, cz] });
-    batch.add(frame, new THREE.CylinderGeometry(0.034, 0.034, 0.015, 10), { pos: [cx, roofY + 0.165, cz] });
+    if (lead && !onShop) {
+      const [cx, cz] = xz(aMid + 0.2, oMin + 0.08);
+      batch.add(frame, new THREE.CylinderGeometry(0.022, 0.022, 0.16, 10), { pos: [cx, roofY + 0.08, cz] });
+      batch.add(frame, new THREE.CylinderGeometry(0.034, 0.034, 0.015, 10), { pos: [cx, roofY + 0.165, cz] });
+    }
   }
 
-  // Terrace: plunge pool, hovering orb, lounger, parasol, planters
+  // Terrace: the first unit gets plunge pool, hovering orb, lounger and parasol;
+  // the rest of a joined row stays calm with a pair of loungers or a planter trough.
   const terraceOut = (oMax + e[front]) / 2 + 0.03;
   const poolSide = rng() < 0.5 ? -1 : 1;
-  const poolA = poolSide * 0.16;
-  box(trim, 0.3, 0.06, 0.2, poolA, DECK_TOP + 0.03, terraceOut);
-  {
-    const [x, z] = xz(poolA, terraceOut);
-    const water = new THREE.Mesh(new THREE.PlaneGeometry(f.dx ? 0.15 : 0.25, f.dx ? 0.25 : 0.15), elsewhereMaterial(seed % 3));
-    water.rotation.x = -Math.PI / 2;
-    water.position.set(x, DECK_TOP + 0.062, z);
-    host.add(water);
-    const orb = new THREE.Mesh(new THREE.SphereGeometry(0.045, 16, 12), orbMaterial(0xffb8e8));
-    orb.position.set(x, DECK_TOP + 0.3, z);
-    orb.userData.isFloatingOrb = true;
-    orb.userData.orbPhase = (seed % 628) / 100;
-    orb.userData.baseY = orb.position.y;
-    host.add(orb);
-  }
-  // Lounger beside the pool
-  const loungeA = -poolSide * 0.2;
-  box(trim, 0.09, 0.03, 0.18, loungeA, DECK_TOP + 0.04, terraceOut);
-  box(sofa, 0.08, 0.012, 0.17, loungeA, DECK_TOP + 0.061, terraceOut);
-  box(trim, 0.09, 0.06, 0.03, loungeA, DECK_TOP + 0.08, terraceOut - 0.08);
-  // Parasol
-  {
-    const [x, z] = xz(-poolSide * 0.33, terraceOut + 0.08);
-    batch.add(frame, new THREE.CylinderGeometry(0.006, 0.006, 0.3, 6), { pos: [x, DECK_TOP + 0.15, z] });
-    batch.add(pastelMaterial(PASTEL.coral), new THREE.ConeGeometry(0.13, 0.05, 12), { pos: [x, DECK_TOP + 0.3, z] });
+  const poolA = lead && !onShop ? poolSide * 0.16 : 99;
+  if (onShop) {
+    // Winter garden over the shop: bistro tables under small parasols
+    const tables = joinedMinus && joinedPlus ? [0] : [-0.17, 0.17];
+    tables.forEach((a, i) => {
+      const [x, z] = xz(a, terraceOut);
+      batch.add(trim, new THREE.CylinderGeometry(0.055, 0.055, 0.012, 14), { pos: [x, DECK_TOP + 0.085, z] });
+      batch.add(frame, new THREE.CylinderGeometry(0.008, 0.012, 0.08, 6), { pos: [x, DECK_TOP + 0.04, z] });
+      for (const c of [-1, 1]) {
+        const [sx, sz] = xz(a + c * 0.085, terraceOut);
+        batch.add(sofa, new THREE.BoxGeometry(0.045, 0.045, 0.045), { pos: [sx, DECK_TOP + 0.0225, sz] });
+      }
+      if ((i + seed) % 2 === 0) {
+        batch.add(frame, new THREE.CylinderGeometry(0.005, 0.005, 0.26, 6), { pos: [x, DECK_TOP + 0.2, z] });
+        batch.add(pastelMaterial([PASTEL.coral, PASTEL.mint, PASTEL.rose][seed % 3]), new THREE.ConeGeometry(0.11, 0.045, 12), {
+          pos: [x, DECK_TOP + 0.33, z]
+        });
+      }
+    });
+  } else if (lead) {
+    box(trim, 0.3, 0.06, 0.2, poolA, DECK_TOP + 0.03, terraceOut);
+    {
+      const [x, z] = xz(poolA, terraceOut);
+      const water = new THREE.Mesh(new THREE.PlaneGeometry(f.dx ? 0.15 : 0.25, f.dx ? 0.25 : 0.15), elsewhereMaterial(seed % 3));
+      water.rotation.x = -Math.PI / 2;
+      water.position.set(x, DECK_TOP + 0.062, z);
+      host.add(water);
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.045, 16, 12), orbMaterial(0xffb8e8));
+      orb.position.set(x, DECK_TOP + 0.3, z);
+      orb.userData.isFloatingOrb = true;
+      orb.userData.orbPhase = (seed % 628) / 100;
+      orb.userData.baseY = orb.position.y;
+      host.add(orb);
+    }
+    // Lounger beside the pool
+    const loungeA = -poolSide * 0.2;
+    box(trim, 0.09, 0.03, 0.18, loungeA, DECK_TOP + 0.04, terraceOut);
+    box(sofa, 0.08, 0.012, 0.17, loungeA, DECK_TOP + 0.061, terraceOut);
+    box(trim, 0.09, 0.06, 0.03, loungeA, DECK_TOP + 0.08, terraceOut - 0.08);
+    // Parasol
+    {
+      const [x, z] = xz(-poolSide * 0.33, terraceOut + 0.08);
+      batch.add(frame, new THREE.CylinderGeometry(0.006, 0.006, 0.3, 6), { pos: [x, DECK_TOP + 0.15, z] });
+      batch.add(pastelMaterial(PASTEL.coral), new THREE.ConeGeometry(0.13, 0.05, 12), { pos: [x, DECK_TOP + 0.3, z] });
+    }
+  } else if (seed % 2 === 0) {
+    for (const a of [-0.13, 0.13]) {
+      box(trim, 0.09, 0.03, 0.18, a, DECK_TOP + 0.04, terraceOut);
+      box(sofa, 0.08, 0.012, 0.17, a, DECK_TOP + 0.061, terraceOut);
+      box(trim, 0.09, 0.06, 0.03, a, DECK_TOP + 0.08, terraceOut - 0.08);
+    }
+  } else {
+    box(wall, 0.5, 0.06, 0.09, 0, DECK_TOP + 0.03, terraceOut);
+    for (const a of [-0.16, 0, 0.16]) {
+      const [x, z] = xz(a, terraceOut);
+      batch.add(leaf, new THREE.SphereGeometry(0.06, 10, 8), { pos: [x, DECK_TOP + 0.09, z], scale: [1.1, 0.8, 0.9] });
+    }
   }
 
   // Glass balustrade along every open edge of the deck, planters on the front corners
@@ -192,7 +244,7 @@ export function buildPenthouse(
   }
   for (const s of [-1, 1]) {
     const a = s * (DECK_EDGE - 0.07);
-    if (Math.abs(a - poolA) < 0.2) continue;
+    if (Math.abs(a - poolA) < 0.2 || (s < 0 ? joinedMinus : joinedPlus)) continue;
     const [x, z] = xz(a, e[front] - 0.07);
     batch.add(soil, new THREE.CylinderGeometry(0.05, 0.04, 0.07, 10), { pos: [x, DECK_TOP + 0.035, z] });
     batch.add(leaf, new THREE.SphereGeometry(0.06, 10, 8), { pos: [x, DECK_TOP + 0.11, z], scale: [1, 1.3, 1] });

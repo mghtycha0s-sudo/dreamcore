@@ -2,6 +2,7 @@ import type { PlacedBuilding, WorldSnapshot } from '../state/worldState';
 import { cellIndex, isInsideGrid, storeyType, terraceTopY } from '../state/worldState';
 import { getBuildingDefinition, getEffectiveFootprint } from './buildingRegistry';
 import { resolveSlideRoutes, type SlideRoute } from './slideNetwork';
+import { resolveCoasterRoutes, type CoasterRoute } from './coasterNetwork';
 import type { ShopVariant } from './shopVariants';
 
 export const N = 1, E = 2, S = 4, W = 8;
@@ -10,6 +11,7 @@ type Role = 'nw' | 'ne' | 'sw' | 'se';
 
 export interface AdjacencyContext {
   slideRoute?: SlideRoute;
+  coasterRoute?: CoasterRoute;
   rotation: number;
   sameTypeMask: number;
   localSameTypeMask: number;
@@ -23,6 +25,12 @@ export interface AdjacencyContext {
   onWater: boolean;
   /** Grid sides (N=1, E=2, S=4, W=8) where a path continues one terrace level higher. */
   stairUpMask: number;
+  /**
+   * Fences: for each grid side N, E, S, W how far the railing reaches from the
+   * tile centre to join the neighbour (a gate needs more than half a tile), or
+   * null when that side stays open.
+   */
+  fenceLinks?: (number | null)[];
   /**
    * Stackable modules (houses): for each grid side N, E, S, W the neighbouring
    * module's [bottom, top] in storeys, relative to this module's own base
@@ -62,6 +70,8 @@ export interface AdjacencyContext {
   hostSlot?: number;
   /** A glass section set directly on a house: built as a penthouse with a roof terrace. */
   penthouse?: boolean;
+  /** The penthouse sits on a shop: a roof winter garden with café tables instead of a pool. */
+  penthouseOnShop?: boolean;
   /** Doors that join a shop to a glass hall at the same physical height. */
   retailPassages?: number[];
   shopVariants?: readonly (ShopVariant | null)[];
@@ -97,16 +107,36 @@ function localPoint(x: number, z: number, rotation: number): [number, number] {
 // Sides (in local, unrotated space) where a structure opens onto a path.
 const entranceMasks: Record<string, number> = {
   dream_path: 15, dream_bridge: N | S, pastel_house: S, pink_spire: S, monolith_arch: N | S, dream_door: S,
-  vending_machine: S, stair_tower: 15, wooden_pier: N | S, glass_hall: S,
+  vending_machine: S, phone_booth: S, handless_clock: S, stair_tower: 15, wooden_pier: N | S, glass_hall: S,
   lantern_pavilion: N | S, moon_observatory: S, market_shop: 15,
-  park_gate: N | S, park_coaster: S, park_ferris_wheel: S, park_carousel: 15,
-  park_spiral_slide: E | W, park_wave_slides: N
+  park_gate: N | S, park_coaster: S, park_coaster_station: S, park_ferris_wheel: S, park_carousel: 15,
+  park_spiral_slide: E | W, park_wave_slides: N, park_entrance: N | S
 };
+
+/** Length of the fence arm from its tile centre towards this neighbour tile, or null. */
+function fenceReach(
+  other: { b: PlacedBuilding; w: number; d: number; type: string },
+  x: number, z: number, dx: number
+): number | null {
+  if (other.type === 'park_fence') return 0.5;
+  // Gates run along grid x at even rotations; their ends carry the arch pillars
+  const atEnd = (other.b.rotation % 2 === 0) === (dx !== 0);
+  if (other.type === 'park_gate') return atEnd ? 0.52 : null;
+  if (other.type !== 'park_entrance' || isGatePassage(other, x, z)) return null;
+  return atEnd ? 0.62 : 0.72;
+}
+
+/** The middle tile of the 3×1 entrance, where the path runs through. */
+function isGatePassage(
+  gate: { b: PlacedBuilding; w: number; d: number }, x: number, z: number
+): boolean {
+  return x === gate.b.gridX + Math.floor(gate.w / 2) && z === gate.b.gridZ + Math.floor(gate.d / 2);
+}
 
 // Structures a path tile always pavers up to, regardless of facing.
 const PAVING_JOINERS = new Set([
   'floating_orb', 'pink_spire', 'dream_bridge', 'monolith_arch', 'dream_door',
-  'vending_machine', 'stair_tower', 'dream_pool', 'wooden_pier'
+  'vending_machine', 'phone_booth', 'handless_clock', 'stair_tower', 'dream_pool', 'wooden_pier'
 ]);
 
 export type EnsembleKind = 'pavillon' | 'wohnturm' | 'doppelhaus' | 'zeile' | 'winkel' | 'villa' | 'hofhaus' | 'siedlung' | 'hangsiedlung';
@@ -187,6 +217,7 @@ export class AdjacencyResolver {
         onWater: world.waterMask[cellIndex(b.gridX, b.gridZ)] > 0, stairUpMask: 0,
         cluster2x2: { isPartOf2x2: false, role: null, isAnchor: false, centerX: 0, centerZ: 0, variant: 0 }
       };
+      if (type === 'park_fence') ctx.fenceLinks = [null, null, null, null];
       for (const [dx, dz, side] of sides) {
         const length = dx ? d : w;
         for (let i = 0; i < length; i++) {
@@ -206,6 +237,8 @@ export class AdjacencyResolver {
             }
             continue;
           }
+          // `side` is a bit; its index in N, E, S, W order places the arm
+          if (ctx.fenceLinks) ctx.fenceLinks[Math.log2(side)] = fenceReach(other, x, z, dx);
           if (other.type === type) {
             ctx.sameTypeMask |= side;
             // Break equal-seed ties in reading order, independent of placement order.
@@ -220,7 +253,9 @@ export class AdjacencyResolver {
           const facing = localMask(localMask(side, 2), other.b.rotation);
           if (other.type === 'dream_path') ctx.pavedNeighborMask = (ctx.pavedNeighborMask ?? 0) | side;
           const joinsPaving = type === 'dream_path' && PAVING_JOINERS.has(other.type);
-          if (joinsPaving || (entranceMasks[other.type] & facing)) ctx.pathConnectMask |= side;
+          // The 3×1 entrance only opens at its middle tile, not at the booths
+          const solidEnd = other.type === 'park_entrance' && !isGatePassage(other, x, z);
+          if (joinsPaving || (!solidEnd && (entranceMasks[other.type] & facing))) ctx.pathConnectMask |= side;
         }
       }
       ctx.isLocalSeedPeak &&= ctx.sameTypeMask !== 0;
@@ -231,6 +266,9 @@ export class AdjacencyResolver {
 
     for (const [id, route] of resolveSlideRoutes(world, { cellIndex, isInsideGrid }, terraceTopY)) {
       this.contexts.get(id)!.slideRoute = route;
+    }
+    for (const [id, route] of resolveCoasterRoutes(world, { cellIndex, isInsideGrid }, terraceTopY)) {
+      this.contexts.get(id)!.coasterRoute = route;
     }
 
     // Stackable modules fuse storey by storey within their own family.
@@ -401,7 +439,9 @@ export class AdjacencyResolver {
             joinedStoreys: joined.slice(offset, end),
             mixedStoreys: mixed.slice(offset, end),
             fusedStoreys: fused.slice(offset, end),
-            penthouse: type === 'glass_hall' && lower && storeyType(b, offset - 1) === 'pastel_house' ? true : undefined,
+            penthouse: type === 'glass_hall' && lower &&
+              ['pastel_house', 'market_shop'].includes(storeyType(b, offset - 1)) ? true : undefined,
+            penthouseOnShop: type === 'glass_hall' && lower && storeyType(b, offset - 1) === 'market_shop' ? true : undefined,
             retailPassages: ctx.retailPassages?.slice(offset, end),
             shopVariants: ctx.shopVariants?.slice(offset, end),
             moduleSides: neighbours.map(neighbor => {

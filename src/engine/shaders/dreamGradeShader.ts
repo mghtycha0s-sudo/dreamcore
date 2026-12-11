@@ -12,6 +12,14 @@ export interface DreamGradeUniforms {
   uTint: { value: THREE.Color };
   uVignette: { value: number };
   uGrain: { value: number };
+  /** Split toning: shadows lean violet, highlights lean rosy peach (0 = off). */
+  uSplitTone: { value: number };
+  uShadowTint: { value: THREE.Color };
+  uHighlightTint: { value: THREE.Color };
+  /** Soft light shafts across the frame, travelling in uRayDir (screen space). */
+  uRays: { value: number };
+  uRayDir: { value: THREE.Vector2 };
+  uRayColor: { value: THREE.Color };
 }
 
 /**
@@ -29,9 +37,19 @@ const GRADE_FRAG = /* glsl */ `
   uniform vec3 uTint;
   uniform float uVignette;
   uniform float uGrain;
+  uniform float uSplitTone;
+  uniform vec3 uShadowTint;
+  uniform vec3 uHighlightTint;
+  uniform float uRays;
+  uniform vec2 uRayDir;
+  uniform vec3 uRayColor;
   varying vec2 vUv;
 
   float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+  float noise1(float x) {
+    float i = floor(x), f = fract(x);
+    return mix(hash(vec2(i, 3.7)), hash(vec2(i + 1.0, 3.7)), f * f * (3.0 - 2.0 * f));
+  }
 
   void main() {
     vec2 c = vUv - 0.5;
@@ -56,6 +74,26 @@ const GRADE_FRAG = /* glsl */ `
       }
       col = mix(col, acc / 16.0, smoothstep(0.0, 0.5, blur));
     }
+    // Dream colours: violet in the shadows, rosy peach in the lights
+    const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+    float lum = dot(col, LUMA);
+    float lows = 1.0 - smoothstep(0.05, 0.9, lum);
+    float highs = smoothstep(0.25, 1.3, lum);
+    col *= mix(vec3(1.0), uShadowTint, lows * uSplitTone);
+    col *= mix(vec3(1.0), uHighlightTint, highs * uSplitTone);
+
+    // Light shafts: soft bands along the light's screen direction, strongest on the sun's side
+    if (uRays > 0.0005) {
+      vec2 p = c * vec2(uAspect, 1.0);
+      vec2 d = uRayDir;
+      float across = dot(p, vec2(-d.y, d.x));
+      float along = dot(p, d);
+      float bands = smoothstep(0.32, 0.82, noise1(across * 5.0 + uTime * 0.035))
+                  * (0.55 + 0.45 * noise1(across * 14.0 - uTime * 0.05 + 7.3));
+      float fall = 1.0 - smoothstep(-0.75, 0.85, along);
+      col += uRayColor * bands * fall * uRays * (0.4 + 0.6 * smoothstep(0.0, 0.8, lum));
+    }
+
     col *= uTint;
 
     vec2 v = c * vec2(uAspect, 1.0);
@@ -75,7 +113,13 @@ export function createDreamGradePass(): { pass: ShaderPass; uniforms: DreamGrade
     uTiltShift: { value: 1.0 },
     uTint: { value: new THREE.Color(1, 1, 1) },
     uVignette: { value: 0.35 },
-    uGrain: { value: 0.008 }
+    uGrain: { value: 0.008 },
+    uSplitTone: { value: 1 },
+    uShadowTint: { value: new THREE.Color(0.88, 0.8, 1.2) },
+    uHighlightTint: { value: new THREE.Color(1.12, 0.96, 0.95) },
+    uRays: { value: 0 },
+    uRayDir: { value: new THREE.Vector2(0.7, -0.7) },
+    uRayColor: { value: new THREE.Color(1, 0.9, 0.8) }
   };
   const pass = new ShaderPass({
     uniforms,

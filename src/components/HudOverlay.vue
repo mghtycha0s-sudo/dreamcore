@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { DreamerInfo } from '../engine/Dreamers';
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import {
   BuildingCategory,
   PlacementRule,
@@ -28,6 +28,7 @@ export interface FloatingTooltipState {
   y: number;
   title: string;
   subtitle: string;
+  info?: string;
 }
 
 const props = defineProps<{
@@ -77,7 +78,9 @@ const graphicsControls: { id: GraphicsOption; label: string; hint: string }[] = 
   { id: 'dayGlow', label: 'Tagesglühen', hint: 'Warmes, weiches Glühen auf hellen Flächen bei Tag' },
   { id: 'antialias', label: 'Kantenglättung', hint: 'Glättet gezackte Bildkanten mit FXAA' },
   { id: 'contactShadows', label: 'Kontaktschatten', hint: 'Weiche Schatten an Gebäudefüßen und in Ecken' },
-  { id: 'vignette', label: 'Vignette', hint: 'Dunkelt die Bildränder sanft ab' }
+  { id: 'vignette', label: 'Vignette', hint: 'Dunkelt die Bildränder sanft ab' },
+  { id: 'dreamGrade', label: 'Traumfarben', hint: 'Schatten leicht violett, Lichter leicht rosé' },
+  { id: 'lightRays', label: 'Lichtstrahlen', hint: 'Weiche Lichtbahnen aus Richtung der Stimmungs-Sonne' }
 ];
 
 const ruleLabels: Record<PlacementRule, string> = {
@@ -89,7 +92,7 @@ const ruleLabels: Record<PlacementRule, string> = {
 
 // Pure plain-object UI projection from BUILDING_REGISTRY (no Three.js instances!)
 const registryItems = computed<BuildingUiMeta[]>(() =>
-  getAllBuildingDefinitions().map((d) => ({
+  getAllBuildingDefinitions().filter((d) => !d.retired).map((d) => ({
     id: d.id,
     label: d.label,
     description: d.description,
@@ -106,12 +109,20 @@ const moodLabel = computed(() => describeMood(props.timeOfDay));
 // Building dock: one category at a time, so the toolbar never needs to scroll.
 const CATEGORY_TABS: { id: BuildingCategory; label: string }[] = [
   { id: 'city', label: 'Wohnen & Wege' },
-  { id: 'monument', label: 'Monumente' },
+  { id: 'decor', label: 'Dekorationen' },
   { id: 'nature', label: 'Natur' },
   { id: 'water', label: 'Wasser' },
   { id: 'park', label: 'Vergnügungspark' }
 ];
 const activeCategory = ref<BuildingCategory>('city');
+// On narrow screens the tab row scrolls: keep the chosen tab in view
+watch(activeCategory, () => nextTick(() => {
+  const row = document.querySelector<HTMLElement>('.category-tabs');
+  const tab = row?.querySelector<HTMLElement>('.category-tab.active');
+  if (!row || !tab || row.scrollWidth <= row.clientWidth) return;
+  const offset = tab.getBoundingClientRect().left - row.getBoundingClientRect().left;
+  row.scrollLeft += offset - (row.clientWidth - tab.offsetWidth) / 2;
+}));
 
 // Both panels fold away so the diorama keeps the screen; the choice is remembered.
 function storedFlag(key: string, fallback: boolean): boolean {
@@ -130,7 +141,11 @@ function pickCategory(id: BuildingCategory) {
   activeCategory.value = id;
   dockOpen.value = true;
 }
-const visibleItems = computed(() => registryItems.value.filter(i => i.category === activeCategory.value));
+// Big landmarks come after the small objects in "Dekorationen"
+const LANDMARKS = new Set(['pink_spire', 'moon_observatory']);
+const visibleItems = computed(() => registryItems.value
+  .filter(i => i.category === activeCategory.value)
+  .sort((a, b) => Number(LANDMARKS.has(a.id)) - Number(LANDMARKS.has(b.id))));
 const categoryCount = (c: BuildingCategory) => registryItems.value.filter(i => i.category === c).length;
 // Selecting a building elsewhere (shortcut, eyedropper) opens its tab.
 watch(() => props.activeTool, (tool) => {
@@ -176,6 +191,7 @@ function selectOrToggle(id: ToolId) {
       <strong>{{ floatingTooltip.title }}</strong>
       <span class="tt-sep">|</span>
       <span>{{ floatingTooltip.subtitle }}</span>
+      <span v-if="floatingTooltip.info" class="tt-info">{{ floatingTooltip.info }}</span>
     </div>
 
     <!-- Top Left Brand & Action Bar -->
@@ -236,7 +252,7 @@ function selectOrToggle(id: ToolId) {
             />
           </svg>
         </button>
-        <button class="icon-btn" title="Bauwerk drehen (R / Rechtsklick)" @click="emit('rotate')">
+        <button class="icon-btn" title="Bauwerk drehen (R / kurzer Rechtsklick)" @click="emit('rotate')">
           <svg viewBox="0 0 24 24" width="17" height="17">
             <path
               d="M20 11a8 8 0 1 0-2.3 5.6M20 6v5h-5"

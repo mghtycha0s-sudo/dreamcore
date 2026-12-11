@@ -5,6 +5,7 @@ import {
 } from '../engine/buildingRegistry';
 import { hashCoords } from '../utils/prng';
 import { SLIDE_CHANNEL, SLIDE_TUBE, isSlideTrack, slidePlacementProblem } from '../engine/slideNetwork';
+import { COASTER_LOOP, COASTER_TRACK, coasterPlacementProblem, isCoasterTrack } from '../engine/coasterNetwork';
 import { DEFAULT_SHOP_VARIANT, SHOP_TYPE, isShopVariant, nextShopVariant, type ShopVariant } from '../engine/shopVariants';
 
 export const GRID_SIZE = 40;
@@ -22,7 +23,7 @@ export function terraceTopY(level: number): number {
 export type WaterCellType = 0 | 1 | 2; // 0 = dry, 1 = natural dream stream/basin, 2 = dug channel
 export type ToolId = 'dig_canal' | 'demolish' | string;
 
-export const BRUSH_TOOLS = ['dream_path', SLIDE_CHANNEL, SLIDE_TUBE, 'dig_canal', 'dream_grove', 'demolish', 'raise_terrace', 'lower_terrace'] as const;
+export const BRUSH_TOOLS = ['dream_path', SLIDE_CHANNEL, SLIDE_TUBE, COASTER_TRACK, COASTER_LOOP, 'dig_canal', 'dream_grove', 'park_fence', 'demolish', 'raise_terrace', 'lower_terrace'] as const;
 export type BrushTool = typeof BRUSH_TOOLS[number];
 export function isBrushTool(tool: ToolId | null): tool is BrushTool {
   return BRUSH_TOOLS.some(id => id === tool);
@@ -42,6 +43,11 @@ export interface PlacedBuilding {
   shopVariants?: readonly (ShopVariant | null)[];
   /** Path tiles hidden under a park entrance until the gate is moved or removed. */
   coveredPaths?: readonly PlacedBuilding[];
+}
+
+/** Entrances that may stand on paths and keep them until moved or removed. */
+export function isParkGateType(type: string): boolean {
+  return type === 'park_gate' || type === 'park_entrance';
 }
 
 export function storeyType(building: PlacedBuilding, floor: number): string {
@@ -344,6 +350,8 @@ export class WorldStateManager {
     tryStarterPlace('dream_pool', 33, 13, 0, 1, 9701);
     tryStarterPlace('vending_machine', 17, 17, 0, 1, 9711);
     tryStarterPlace('vending_machine', 25, 17, 0, 1, 9712);
+    tryStarterPlace('phone_booth', 13, 17, 0, 1, 9713);
+    tryStarterPlace('handless_clock', 15, 17, 0, 1, 9714);
     tryStarterPlace('stair_tower', 21, 3, 0, 2, 9721);
     tryStarterPlace('stair_tower', 33, 30, 0, 1, 9722);
     tryStarterPlace('pearl_sphere', 21, 29, 0, 1, 9731);
@@ -637,7 +645,8 @@ export class WorldStateManager {
           const tz = gridZ + dz;
           if (isInsideGrid(tx, tz)) {
             const existing = occ.get(cellIndex(tx, tz));
-            if (existing && existing.type !== type && isSlideTrack(existing.type) && isSlideTrack(type)) {
+            if (existing && existing.type !== type && ((isSlideTrack(existing.type) && isSlideTrack(type)) ||
+              (isCoasterTrack(existing.type) && isCoasterTrack(type)))) {
               return { valid: true, replaceBuildingId: existing.id };
             }
             const base = existing && getBuildingDefinition(existing.type);
@@ -662,7 +671,7 @@ export class WorldStateManager {
           return { valid: false, reason: 'Außerhalb des Baurasters' };
         }
         const existing = occ.get(cellIndex(tx, tz));
-        if (existing && !(type === 'park_gate' && existing.type === 'dream_path')) {
+        if (existing && !(isParkGateType(type) && existing.type === 'dream_path')) {
           return { valid: false, reason: 'Bereits bebaut' };
         }
         if (levelMask[cellIndex(tx, tz)] !== levelMask[cellIndex(gridX, gridZ)]) {
@@ -673,6 +682,8 @@ export class WorldStateManager {
 
     const slideProblem = slidePlacementProblem(type, gridX, gridZ, ((rotation % 4) + 4) % 4, occ, { cellIndex, isInsideGrid });
     if (slideProblem) return { valid: false, reason: slideProblem };
+    const coasterProblem = coasterPlacementProblem(type, gridX, gridZ, ((rotation % 4) + 4) % 4, occ, { cellIndex, isInsideGrid });
+    if (coasterProblem) return { valid: false, reason: coasterProblem };
 
     if (def.placementRule === 'land') {
       for (let dz = 0; dz < fp.d; dz++) {
@@ -975,7 +986,7 @@ export class WorldStateManager {
   }
 
   private coverGatePaths(gate: PlacedBuilding): void {
-    if (gate.type !== 'park_gate') return;
+    if (!isParkGateType(gate.type)) return;
     const { w, d } = getEffectiveFootprint(getBuildingDefinition(gate.type)!, gate.rotation);
     const paths = this.state.buildings.filter(b => b.type === 'dream_path' &&
       b.gridX >= gate.gridX && b.gridX < gate.gridX + w && b.gridZ >= gate.gridZ && b.gridZ < gate.gridZ + d);
@@ -1098,7 +1109,7 @@ export class WorldStateManager {
           const rotation = ((Math.floor(b.rotation || 0) % 4) + 4) % 4;
           const { w, d } = getEffectiveFootprint(def, rotation);
           const gridX = Math.floor(b.gridX), gridZ = Math.floor(b.gridZ);
-          const coveredPaths = b.type === 'park_gate' && Array.isArray(b.coveredPaths)
+          const coveredPaths = isParkGateType(b.type) && Array.isArray(b.coveredPaths)
             ? b.coveredPaths.filter(path => path?.type === 'dream_path' && typeof path.id === 'string' &&
               Number.isInteger(path.gridX) && Number.isInteger(path.gridZ) &&
               path.gridX >= gridX && path.gridX < gridX + w && path.gridZ >= gridZ && path.gridZ < gridZ + d)

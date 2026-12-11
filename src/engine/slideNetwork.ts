@@ -14,6 +14,8 @@ export interface SlideRoute {
   exit?: SlidePort;
   flowing: boolean;
   seed: number;
+  /** Tower of a working slide: building ids from the tower down to the pool. */
+  order?: string[];
 }
 interface SlideGrid {
   cellIndex: (x: number, z: number) => number;
@@ -160,7 +162,8 @@ export function resolveSlideRoutes(
       };
       result.set(b.id, {
         height: heights[i] - bases[i], seed: first.seed, flowing,
-        entry: port(order[i - 1], i - 1), exit: port(order[i + 1], i)
+        entry: port(order[i - 1], i - 1), exit: port(order[i + 1], i),
+        ...(i === 0 && flowing ? { order: order.map(t => t.id) } : {})
       });
     });
   }

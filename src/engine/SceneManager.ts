@@ -14,6 +14,7 @@ import {
   cellIndex,
   type BrushTool,
   isBrushTool,
+  isParkGateType,
   PlacedBuilding,
   ToolId,
   WorldStateManager,
@@ -64,6 +65,7 @@ import {
 } from './builders/buildingBuilders';
 import { crossedTiles, type BrushPoint } from './gridBrush';
 import { isSlideModule, isSlideTrack, slideInlet } from './slideNetwork';
+import { COASTER_LOOP, COASTER_TRACK } from './coasterNetwork';
 import { BuildingBatches } from './BuildingBatches';
 import { InstancedPropManager } from './InstancedPropManager';
 import { AtmosphereParticles } from './AtmosphereParticles';
@@ -133,11 +135,18 @@ export interface HoverInfo {
 }
 
 export type GridMode = 'auto' | 'on' | 'off';
+
+/** Holding still on a building this long picks it up; moving earlier pans the map. */
+const HOLD_TO_GRAB_MS = 220;
+/** Pixels the pointer may wander during the hold before it counts as panning. */
+const HOLD_MOVE_TOLERANCE = 6;
 export const DEFAULT_GRAPHICS_OPTIONS = {
   dayGlow: false,
   antialias: true,
   contactShadows: true,
-  vignette: true
+  vignette: true,
+  dreamGrade: true,
+  lightRays: true
 };
 export type GraphicsOption = keyof typeof DEFAULT_GRAPHICS_OPTIONS;
 
@@ -147,6 +156,8 @@ export interface FloatingTooltipData {
   y: number;
   title: string;
   subtitle: string;
+  /** Who lives in or uses the building right now; may span two lines. */
+  info?: string;
 }
 
 export interface RenderStats {
@@ -251,6 +262,7 @@ export class SceneManager {
   private dreamers = new DreamerSystem();
   private nextDreamerInfo = 0;
   private followPoint = new THREE.Vector3();
+  private rayDir3 = new THREE.Vector3();
 
   private renderKeys = new Map<string, string>();
   private lastResolver: AdjacencyResolver | null = null;
@@ -273,6 +285,10 @@ export class SceneManager {
 
   private hoveredBuildingId: string | null = null;
   private selectedBuildingId: string | null = null;
+  /** Building under the pointer at press time; it becomes the selection if the press ends as a click. */
+  private pendingSelectId: string | null = null;
+  /** Press on a building that turns into a grab if the pointer holds still for a moment. */
+  private holdGrab: { building: PlacedBuilding; timer: number } | null = null;
   private shopVariant: ShopVariant = DEFAULT_SHOP_VARIANT;
   private draggingBuilding: {
     id: string;
@@ -287,6 +303,8 @@ export class SceneManager {
     hasMoved: boolean;
     grabOffsetX: number;
     grabOffsetZ: number;
+    /** Taken by holding still: putting it back on its spot is not a click. */
+    held?: boolean;
   } | null = null;
 
   // Dashed 3D Bounding Box + Tinted Footprint Pad
@@ -383,6 +401,9 @@ export class SceneManager {
     this.controls.dampingFactor = 0.085;
     this.controls.enablePan = true;
     this.controls.screenSpacePanning = false;
+    // Left drag moves across the map, right drag turns it; a short right click still rotates the preview
+    this.controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
+    this.controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
     this.controls.minZoom = 0.5;
     this.controls.maxZoom = 3.6;
     this.controls.minPolarAngle = ISO_POLAR_ANGLE - 0.12;
@@ -704,6 +725,12 @@ export class SceneManager {
       case 'vignette':
         this.gradeUniforms.uVignette.value = enabled ? 0.35 : 0;
         break;
+      case 'dreamGrade':
+        this.gradeUniforms.uSplitTone.value = enabled ? 1 : 0;
+        break;
+      case 'lightRays':
+        this.applyAtmosphere();
+        break;
     }
   }
 
@@ -849,6 +876,33 @@ export class SceneManager {
     };
   }
 
+  /** Live Träumer lines for the tooltip: residents first, then who is there. */
+  private occupancyInfo(b: PlacedBuilding): string | undefined {
+    const o = this.dreamers.occupancy(b.id);
+    if (!o) return undefined;
+    const lines: string[] = [];
+    if (o.residents) {
+      const out = o.residents - o.atHome;
+      const whereabouts = o.residents === 1 ? (out ? 'unterwegs' : 'zu Hause')
+        : !out ? 'alle zu Hause'
+        : out === o.residents ? 'alle unterwegs'
+        : `${out} unterwegs`;
+      lines.push(`${o.residents} Träumer ${o.residents === 1 ? 'wohnt' : 'wohnen'} hier · ${whereabouts}`);
+    }
+    const isShop = storeyType(b, 0) === SHOP_TYPE;
+    const parts: string[] = [];
+    const add = (n: number, one: string, many: string) => {
+      if (n) parts.push(`${n} ${n === 1 ? one : many}`);
+    };
+    add(o.inside, 'kauft gerade ein', 'kaufen gerade ein');
+    add(o.seated, isShop ? 'sitzt draußen' : 'sitzt hier', isShop ? 'sitzen draußen' : 'sitzen hier');
+    add(o.riding, 'Fahrgast', 'Fahrgäste');
+    add(o.queued, 'wartet', 'warten');
+    add(o.visiting, 'verweilt hier', 'verweilen hier');
+    if (parts.length) lines.push(parts.join(' · '));
+    return lines.join('\n') || undefined;
+  }
+
   private emitBuildingTooltip(
     b: PlacedBuilding,
     worldX: number,
@@ -876,10 +930,16 @@ export class SceneManager {
       : shopFloor < 0 && def.supportsVariantCycle ? 'Klick: Variante • ' : '';
     const status = context?.slideRoute
       ? context.slideRoute.flowing ? 'Wasser läuft · ' : 'Turm und Becken verbinden · '
+      : context?.coasterRoute
+      ? context.coasterRoute.closed ? 'Rundkurs geschlossen · ' : 'Schienen als Rundkurs zur Station zurückführen · '
       : context?.retailPassages?.some(Boolean) ? 'Offene Ladenpassage · '
       : b.type === SHOP_TYPE && context?.pavedNeighborMask ? 'Eingang am Traumpfad · ' : '';
     const variantHint = shopFloor >= 0 ? 'Umschalt+Klick: Ladenart • ' : '';
-    const subtitle = subtitleOverride ?? `${status}${clickHint}${variantHint}Ziehen: Verschieben`;
+    const selected = b.id === this.selectedBuildingId;
+    const stackHint = def.stackable ? clickHint : '';
+    const subtitle = subtitleOverride ?? (selected
+      ? `${status}${clickHint}${variantHint}Ziehen: Verschieben`
+      : `${status}${stackHint}${variantHint}Klick: Auswählen • Kurz halten und ziehen: Verschieben`);
 
     const anchor = new THREE.Vector3(
       worldX + fpW * 0.25,
@@ -896,7 +956,9 @@ export class SceneManager {
         Math.max(60, this.container.clientHeight - 105)
       ),
       title,
-      subtitle
+      subtitle,
+      // Not while dragging: the override then talks about the drop spot
+      info: subtitleOverride ? undefined : this.occupancyInfo(b)
     });
   }
 
@@ -1322,6 +1384,10 @@ export class SceneManager {
   private onPointerMove = (e: PointerEvent): void => {
     if (this.stroke && this.stroke.pointerId !== e.pointerId) return;
     this.updatePointerNdc(e);
+    if (this.holdGrab && this.pointerDistance(e) > HOLD_MOVE_TOLERANCE) {
+      this.cancelHoldGrab();
+      this.pendingSelectId = null;
+    }
 
     if (this.draggingBuilding) {
       if (!this.draggingBuilding.hasMoved && this.pointerDistance(e) < 5) return;
@@ -1390,6 +1456,7 @@ export class SceneManager {
       const { width, height } = this.renderer.domElement.getBoundingClientRect();
       if (this.dreamers.pick(this.pointerNdc, this.camera, width, height)) {
         this.selectedBuildingId = null;
+        this.pendingSelectId = null;
         this.emitDreamerInfo();
         return;
       }
@@ -1397,35 +1464,72 @@ export class SceneManager {
         this.dreamers.select(null);
         this.emitDreamerInfo();
       }
+      // A second finger means pinch or rotate, never a grab
+      if (this.holdGrab || !e.isPrimary) {
+        this.cancelHoldGrab();
+        this.pendingSelectId = null;
+        return;
+      }
       const picked = this.pickPlacedBuildingUnderCursor();
-      if (picked) {
-        const def = getBuildingDefinition(picked.type)!;
-        const fp = getEffectiveFootprint(def, picked.rotation);
-        const center = gridToWorldCenter(picked.gridX, picked.gridZ, fp.w, fp.d);
-        const hit = this.raycastWorldPlane(this.baseYFor(def, picked.gridX, picked.gridZ));
-        this.selectedBuildingId = picked.id;
-        this.draggingBuilding = {
-          id: picked.id,
-          type: picked.type,
-          origGridX: picked.gridX,
-          origGridZ: picked.gridZ,
-          origRotation: picked.rotation,
-          targetGridX: picked.gridX,
-          targetGridZ: picked.gridZ,
-          targetRotation: picked.rotation,
-          valid: true,
-          grabOffsetX: (hit?.x ?? center.x) - center.x,
-          grabOffsetZ: (hit?.z ?? center.z) - center.z,
-          hasMoved: false
-        };
-        this.controls.enabled = false;
+      this.pendingSelectId = picked?.id ?? null;
+      if (!picked) return;
+      // A selected building (or Shift+click on a shop) is taken at once. Any other building is
+      // taken only if the pointer holds still for a moment; moving right away pans the map.
+      if (picked.id === this.selectedBuildingId || e.shiftKey) {
+        this.startBuildingDrag(picked, false);
       } else {
-        this.selectedBuildingId = null;
+        this.holdGrab = {
+          building: picked,
+          timer: window.setTimeout(() => {
+            const hold = this.holdGrab;
+            this.holdGrab = null;
+            if (!hold) return;
+            this.pendingSelectId = null;
+            this.startBuildingDrag(hold.building, true);
+            this.callbacks.onActionSound?.('rotate');
+          }, HOLD_TO_GRAB_MS)
+        };
       }
     }
   };
 
+  private startBuildingDrag(picked: PlacedBuilding, held: boolean): void {
+    const def = getBuildingDefinition(picked.type)!;
+    const fp = getEffectiveFootprint(def, picked.rotation);
+    const center = gridToWorldCenter(picked.gridX, picked.gridZ, fp.w, fp.d);
+    const hit = this.raycastWorldPlane(this.baseYFor(def, picked.gridX, picked.gridZ));
+    this.selectedBuildingId = picked.id;
+    this.draggingBuilding = {
+      id: picked.id,
+      type: picked.type,
+      origGridX: picked.gridX,
+      origGridZ: picked.gridZ,
+      origRotation: picked.rotation,
+      targetGridX: picked.gridX,
+      targetGridZ: picked.gridZ,
+      targetRotation: picked.rotation,
+      valid: true,
+      grabOffsetX: (hit?.x ?? center.x) - center.x,
+      grabOffsetZ: (hit?.z ?? center.z) - center.z,
+      hasMoved: held,
+      held
+    };
+    this.controls.enabled = false;
+    if (held) {
+      // Lift it right away so the grab is felt before the pointer moves
+      this.renderer.domElement.style.cursor = 'grabbing';
+      this.updateDraggingState();
+    }
+  }
+
+  private cancelHoldGrab(): void {
+    if (!this.holdGrab) return;
+    window.clearTimeout(this.holdGrab.timer);
+    this.holdGrab = null;
+  }
+
   private onPointerUp = (e: PointerEvent): void => {
+    this.cancelHoldGrab();
     if (this.stroke) {
       if (this.stroke.pointerId === e.pointerId && e.button === 0) {
         this.updatePointerNdc(e);
@@ -1448,7 +1552,17 @@ export class SceneManager {
       const def = getBuildingDefinition(drag.type);
       const liveMesh = this.buildingMeshes.get(drag.id);
 
-      if (drag.hasMoved) {
+      const stayed = drag.held && drag.targetGridX === drag.origGridX && drag.targetGridZ === drag.origGridZ
+        && drag.targetRotation === drag.origRotation;
+      if (stayed) {
+        // Picked up and put back down on the same spot
+        if (def && liveMesh) {
+          const fp = getEffectiveFootprint(def, drag.origRotation);
+          const center = gridToWorldCenter(drag.origGridX, drag.origGridZ, fp.w, fp.d);
+          liveMesh.position.set(center.x, this.baseYFor(def, drag.origGridX, drag.origGridZ), center.z);
+          liveMesh.rotation.y = -drag.origRotation * (Math.PI * 0.5);
+        }
+      } else if (drag.hasMoved) {
         const moved = this.world.moveBuilding(
           drag.id,
           drag.targetGridX,
@@ -1501,6 +1615,19 @@ export class SceneManager {
     if (dist > 6) return;
 
     this.updatePointerNdc(e);
+
+    // Selection mode: a click picks the building under the pointer (or clears the selection)
+    if (e.button === 0 && this.activeTool === null) {
+      const next = this.pendingSelectId;
+      this.pendingSelectId = null;
+      if (next !== this.selectedBuildingId) {
+        this.selectedBuildingId = next;
+        if (next) this.callbacks.onActionSound?.('rotate');
+      }
+      this.updateHoverAndPreview();
+      return;
+    }
+
     this.updateHoverAndPreview();
 
     if (e.button === 2) {
@@ -1590,7 +1717,8 @@ export class SceneManager {
 
       const hoveredBld = this.hasPointer ? this.pickPlacedBuildingUnderCursor() : undefined;
       this.hoveredBuildingId = hoveredBld?.id ?? null;
-      this.renderer.domElement.style.cursor = hoveredBld ? 'grab' : 'default';
+      this.renderer.domElement.style.cursor = !hoveredBld ? 'default'
+        : hoveredBld.id === this.selectedBuildingId ? 'grab' : 'pointer';
 
       const targetBld =
         hoveredBld ??
@@ -1866,11 +1994,13 @@ export class SceneManager {
 
     const check = this.world.validatePlacement(def.id, gx, gz, this.previewRotation);
 
-    if (def.id === 'dream_path' && this.world.getBuildingAt(gx, gz)?.type === 'park_gate') {
+    const hoveredType = def.id === 'dream_path' ? this.world.getBuildingAt(gx, gz)?.type : undefined;
+    if (hoveredType && isParkGateType(hoveredType)) {
       this.ghostRoot.visible = false;
       this.selectionBoxGroup.visible = false;
       this.callbacks.onHoverChange?.({
-        visible: true, valid: true, label: 'Parktor', hint: 'Der gepflasterte Durchgang verbindet die Wege vor und hinter dem Tor'
+        visible: true, valid: true, label: getBuildingDefinition(hoveredType)!.label,
+        hint: 'Der gepflasterte Durchgang verbindet die Wege vor und hinter dem Tor'
       });
       return;
     }
@@ -1967,6 +2097,8 @@ export class SceneManager {
       label: toolLabel,
       hint: check.valid
         ? isSlideTrack(this.activeTool) ? 'Die Strecke vom Rutschenturm zum Auslaufbecken ziehen'
+          : this.activeTool === COASTER_TRACK ? 'Von der Station aus einen Rundkurs ziehen, der wieder in die Station mündet'
+          : this.activeTool === COASTER_LOOP ? 'Auf ein gerades Schienenstück setzen, am besten unten nach einer Abfahrt'
           : isBrushTool(this.activeTool) ? 'Klicken oder ziehen zum Platzieren · [R] Drehen'
           : 'Klick: Platzieren · [R] / Rechtsklick: Drehen · [Esc]: Auswahl/Verschieben'
         : check.reason || 'Platzierung hier blockiert'
@@ -2065,6 +2197,41 @@ export class SceneManager {
     });
   }
 
+  /**
+   * Water slides as world-space polylines from the launch deck to the pool:
+   * fixed slides bring their own, built ones are pieced together tile by tile
+   * from the tower along the route.
+   */
+  private collectSlideRides(buildings: PlacedBuilding[], resolver: AdjacencyResolver): Map<string, THREE.Vector3[]> {
+    const pathOf = (id: string, samples: number): THREE.Vector3[] => {
+      const mesh = this.buildingMeshes.get(id);
+      if (!mesh) return [];
+      let found: { object: THREE.Object3D; curve: THREE.Curve<THREE.Vector3> } | undefined;
+      mesh.traverse(node => { found ??= node.userData.slidePath; });
+      if (!found) return [];
+      // Measure at rest, not mid-spring
+      const scale = mesh.scale.clone();
+      mesh.scale.set(1, 1, 1);
+      mesh.updateMatrixWorld(true);
+      const points = found.curve.getSpacedPoints(samples).map(p => found!.object.localToWorld(p));
+      mesh.scale.copy(scale);
+      mesh.updateMatrixWorld(true);
+      return points;
+    };
+    const rides = new Map<string, THREE.Vector3[]>();
+    for (const b of buildings) {
+      const order = resolver.contexts.get(b.id)?.slideRoute?.order;
+      if (order) {
+        const points = order.flatMap((id, i) => pathOf(id, 8).slice(i ? 1 : 0));
+        if (points.length > 4) rides.set(b.id, points);
+      } else if (b.type === 'park_spiral_slide' || b.type === 'park_wave_slides') {
+        const points = pathOf(b.id, 40);
+        if (points.length) rides.set(b.id, points);
+      }
+    }
+    return rides;
+  }
+
   private syncObjects(opts: {
     addedBuildingIds?: string[];
     upgradedBuildingIds?: string[];
@@ -2112,6 +2279,7 @@ export class SceneManager {
       });
     }
     this.dreamers.setSeats(seats);
+    this.dreamers.setSlides(this.collectSlideRides(data.buildings, resolver));
     this.dreamers.rebuild(data, b => {
       const def = getBuildingDefinition(b.type);
       const shopFloor = topShopFloor(b);
@@ -2235,6 +2403,8 @@ export class SceneManager {
     this.terrainUniforms.uNightTint.value = look.night;
 
     this.gradeUniforms.uTint.value.copy(look.gradeTint);
+    this.gradeUniforms.uRays.value = this.graphicsOptions.lightRays ? look.rays : 0;
+    this.gradeUniforms.uRayColor.value.copy(look.sunColor);
 
     this.mistPass.setLook(look.mistColor, look.mistDensity, windStrength);
     this.atmosphere.setLook({
@@ -2387,6 +2557,11 @@ export class SceneManager {
     this.cloudClock += dt * (0.6 + this.world.getData().atmosphere.windStrength);
     cloudFx.uCloudTime.value = this.cloudClock;
     this.gradeUniforms.uTime.value = elapsed;
+    // Light shafts travel the way the mood light falls, as seen from the current camera angle
+    this.rayDir3.copy(this.activeLightDir).negate().transformDirection(this.camera.matrixWorldInverse);
+    if (Math.hypot(this.rayDir3.x, this.rayDir3.y) > 0.05) {
+      this.gradeUniforms.uRayDir.value.set(this.rayDir3.x, this.rayDir3.y).normalize();
+    }
 
     if (this.ghostRoot.visible) {
       this.ghostRingMat.opacity = 0.24 + Math.sin(elapsed * 4.5) * 0.08;
@@ -2495,6 +2670,7 @@ export class SceneManager {
 
   public dispose(): void {
     this.finishStroke();
+    this.cancelHoldGrab();
     cancelAnimationFrame(this.animFrameId);
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointermove', this.onPointerMove);
