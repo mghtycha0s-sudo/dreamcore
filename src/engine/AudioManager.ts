@@ -276,6 +276,7 @@ export class AudioManager {
         break;
       case 'dream_path':
       case 'park_fence':
+      case 'park_queue':
         this.grain(at, 2600, 1160, 1.7, 0.28, 0.058, room);
         this.tone(at, { frequency: 483 * pitch, level: 0.14, duration: 0.08, room });
         break;

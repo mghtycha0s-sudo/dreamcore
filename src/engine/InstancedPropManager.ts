@@ -325,7 +325,7 @@ export class InstancedPropManager {
     for (const b of world.buildings) {
       const def = getBuildingDefinition(b.type);
       if (!def || def.placementRule === 'water' || b.type === 'dream_path' || b.type === 'dream_grove'
-        || b.type === 'park_fence' || b.type === 'park_entrance') continue;
+        || b.type === 'park_fence' || b.type === 'park_entrance' || def.noGroundDecor) continue;
       const fp = getEffectiveFootprint(def, b.rotation);
       const eastFree = isInsideGrid(b.gridX + fp.w, b.gridZ) && !occupancyMap.has(cellIndex(b.gridX + fp.w, b.gridZ))
         && !world.waterMask[cellIndex(b.gridX + fp.w, b.gridZ)];

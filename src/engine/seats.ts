@@ -19,6 +19,28 @@ export interface SeatAnchor {
   gate?: { boarding(): boolean; docked(): boolean; lap(): number };
 }
 
+/**
+ * A railway line for the Träumer: which station the train stands at and the
+ * seats in its cars. Reported by the line's first station in `userData.railLine`.
+ */
+export interface RailLine {
+  /** Station building id per stop, in timetable order (null: a turning point). */
+  stations: (string | null)[];
+  /** Distance along the line of each stop, in tiles, for estimating trips. */
+  at: number[];
+  closed: boolean;
+  /** Length of the whole line. */
+  length: number;
+  /** Seats in the cars; `object` is the car. */
+  seats: SeatAnchor[];
+  /** Stop the train is standing at, or -1 while it runs. */
+  docked(): number;
+  /** Standing there with time left to climb in. */
+  boarding(): number;
+  /** Counts every arrival at a stop. */
+  arrivals(): number;
+}
+
 export function addSeat(group: THREE.Object3D, seat: SeatAnchor): void {
   const list = (group.userData.seats as SeatAnchor[] | undefined) ?? [];
   list.push(seat);

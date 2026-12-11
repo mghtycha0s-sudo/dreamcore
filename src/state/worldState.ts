@@ -1,11 +1,15 @@
 import {
   getBuildingDefinition,
   getEffectiveFootprint,
-  isKnownBuildingType
+  isKnownBuildingType,
+  PARK_QUEUE,
+  benchRotation,
+  isPathTile
 } from '../engine/buildingRegistry';
 import { hashCoords } from '../utils/prng';
 import { SLIDE_CHANNEL, SLIDE_TUBE, isSlideTrack, slidePlacementProblem } from '../engine/slideNetwork';
 import { COASTER_LOOP, COASTER_TRACK, coasterPlacementProblem, isCoasterTrack } from '../engine/coasterNetwork';
+import { RAIL_TRACK, railPlacementProblem } from '../engine/railNetwork';
 import { DEFAULT_SHOP_VARIANT, SHOP_TYPE, isShopVariant, nextShopVariant, type ShopVariant } from '../engine/shopVariants';
 
 export const GRID_SIZE = 40;
@@ -23,7 +27,7 @@ export function terraceTopY(level: number): number {
 export type WaterCellType = 0 | 1 | 2; // 0 = dry, 1 = natural dream stream/basin, 2 = dug channel
 export type ToolId = 'dig_canal' | 'demolish' | string;
 
-export const BRUSH_TOOLS = ['dream_path', SLIDE_CHANNEL, SLIDE_TUBE, COASTER_TRACK, COASTER_LOOP, 'dig_canal', 'dream_grove', 'park_fence', 'demolish', 'raise_terrace', 'lower_terrace'] as const;
+export const BRUSH_TOOLS = ['dream_path', SLIDE_CHANNEL, SLIDE_TUBE, COASTER_TRACK, COASTER_LOOP, RAIL_TRACK, 'dig_canal', 'dream_grove', 'park_fence', 'park_queue', 'demolish', 'raise_terrace', 'lower_terrace'] as const;
 export type BrushTool = typeof BRUSH_TOOLS[number];
 export function isBrushTool(tool: ToolId | null): tool is BrushTool {
   return BRUSH_TOOLS.some(id => id === tool);
@@ -48,6 +52,11 @@ export interface PlacedBuilding {
 /** Entrances that may stand on paths and keep them until moved or removed. */
 export function isParkGateType(type: string): boolean {
   return type === 'park_gate' || type === 'park_entrance';
+}
+
+/** Gates, queue rails and benches: they keep the paths underneath in `coveredPaths`. */
+function coversPaths(type: string): boolean {
+  return isParkGateType(type) || type === PARK_QUEUE || type === 'park_bench';
 }
 
 export function storeyType(building: PlacedBuilding, floor: number): string {
@@ -535,9 +544,14 @@ export class WorldStateManager {
     rotation: number,
     ignoreBuildingId?: string
   ): PlacementCheckResult {
-    const filteredBuildings = ignoreBuildingId
+    let filteredBuildings = ignoreBuildingId
       ? this.state.buildings.filter((b) => b.id !== ignoreBuildingId)
       : this.state.buildings;
+    // Whatever is being moved leaves its own path behind, which it may use again
+    const moved = ignoreBuildingId ? this.state.buildings.find((b) => b.id === ignoreBuildingId) : undefined;
+    if (moved?.coveredPaths) {
+      filteredBuildings = [...filteredBuildings, ...moved.coveredPaths];
+    }
     return this.validatePlacementInternal(
       this.state.waterMask,
       filteredBuildings,
@@ -671,8 +685,11 @@ export class WorldStateManager {
           return { valid: false, reason: 'Außerhalb des Baurasters' };
         }
         const existing = occ.get(cellIndex(tx, tz));
-        if (existing && !(isParkGateType(type) && existing.type === 'dream_path')) {
+        if (existing && !(coversPaths(type) && existing.type === 'dream_path')) {
           return { valid: false, reason: 'Bereits bebaut' };
+        }
+        if (type === PARK_QUEUE && !existing) {
+          return { valid: false, reason: 'Nur auf Traum-Pfaden – erst den Weg ziehen' };
         }
         if (levelMask[cellIndex(tx, tz)] !== levelMask[cellIndex(gridX, gridZ)]) {
           return { valid: false, reason: 'Muss ganz auf einer Terrassen-Ebene stehen' };
@@ -684,6 +701,8 @@ export class WorldStateManager {
     if (slideProblem) return { valid: false, reason: slideProblem };
     const coasterProblem = coasterPlacementProblem(type, gridX, gridZ, ((rotation % 4) + 4) % 4, occ, { cellIndex, isInsideGrid });
     if (coasterProblem) return { valid: false, reason: coasterProblem };
+    const railProblem = railPlacementProblem(type, gridX, gridZ, ((rotation % 4) + 4) % 4, occ, { cellIndex, isInsideGrid });
+    if (railProblem) return { valid: false, reason: railProblem };
 
     if (def.placementRule === 'land') {
       for (let dz = 0; dz < fp.d; dz++) {
@@ -692,6 +711,16 @@ export class WorldStateManager {
             return { valid: false, reason: 'Benötigt trockenes Land' };
           }
         }
+      }
+      // A bench on a path turns its back to an edge nobody walks through
+      if (type === 'park_bench' && occ.get(cellIndex(gridX, gridZ))?.type === 'dream_path') {
+        let pathSides = 0;
+        [[0, -1], [1, 0], [0, 1], [-1, 0]].forEach(([dx, dz], side) => {
+          const x = gridX + dx, z = gridZ + dz;
+          if (isInsideGrid(x, z) && isPathTile(occ.get(cellIndex(x, z))) &&
+            Math.abs(levelMask[cellIndex(x, z)] - levelMask[cellIndex(gridX, gridZ)]) <= 1) pathSides |= 1 << side;
+        });
+        return { valid: true, suggestedRotation: benchRotation(((rotation % 4) + 4) % 4, pathSides) };
       }
       return { valid: true };
     }
@@ -986,7 +1015,7 @@ export class WorldStateManager {
   }
 
   private coverGatePaths(gate: PlacedBuilding): void {
-    if (!isParkGateType(gate.type)) return;
+    if (!coversPaths(gate.type)) return;
     const { w, d } = getEffectiveFootprint(getBuildingDefinition(gate.type)!, gate.rotation);
     const paths = this.state.buildings.filter(b => b.type === 'dream_path' &&
       b.gridX >= gate.gridX && b.gridX < gate.gridX + w && b.gridZ >= gate.gridZ && b.gridZ < gate.gridZ + d);
@@ -1109,7 +1138,7 @@ export class WorldStateManager {
           const rotation = ((Math.floor(b.rotation || 0) % 4) + 4) % 4;
           const { w, d } = getEffectiveFootprint(def, rotation);
           const gridX = Math.floor(b.gridX), gridZ = Math.floor(b.gridZ);
-          const coveredPaths = isParkGateType(b.type) && Array.isArray(b.coveredPaths)
+          const coveredPaths = coversPaths(b.type) && Array.isArray(b.coveredPaths)
             ? b.coveredPaths.filter(path => path?.type === 'dream_path' && typeof path.id === 'string' &&
               Number.isInteger(path.gridX) && Number.isInteger(path.gridZ) &&
               path.gridX >= gridX && path.gridX < gridX + w && path.gridZ >= gridZ && path.gridZ < gridZ + d)

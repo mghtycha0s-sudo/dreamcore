@@ -1,8 +1,9 @@
 import type { PlacedBuilding, WorldSnapshot } from '../state/worldState';
 import { cellIndex, isInsideGrid, storeyType, terraceTopY } from '../state/worldState';
-import { getBuildingDefinition, getEffectiveFootprint } from './buildingRegistry';
+import { PARK_QUEUE, getBuildingDefinition, getEffectiveFootprint, isPathTile } from './buildingRegistry';
 import { resolveSlideRoutes, type SlideRoute } from './slideNetwork';
 import { resolveCoasterRoutes, type CoasterRoute } from './coasterNetwork';
+import { resolveRailRoutes, type RailRoute } from './railNetwork';
 import type { ShopVariant } from './shopVariants';
 
 export const N = 1, E = 2, S = 4, W = 8;
@@ -12,6 +13,7 @@ type Role = 'nw' | 'ne' | 'sw' | 'se';
 export interface AdjacencyContext {
   slideRoute?: SlideRoute;
   coasterRoute?: CoasterRoute;
+  railRoute?: RailRoute;
   rotation: number;
   sameTypeMask: number;
   localSameTypeMask: number;
@@ -23,6 +25,8 @@ export interface AdjacencyContext {
   waterMask: number;
   // True when the structure's own anchor tile lies on water (floating orbs).
   onWater: boolean;
+  /** Set only for a bench standing on a path: grid sides (N=1…W=8) where the walkway goes on. */
+  benchPathSides?: number;
   /** Grid sides (N=1, E=2, S=4, W=8) where a path continues one terrace level higher. */
   stairUpMask: number;
   /**
@@ -109,8 +113,9 @@ const entranceMasks: Record<string, number> = {
   dream_path: 15, dream_bridge: N | S, pastel_house: S, pink_spire: S, monolith_arch: N | S, dream_door: S,
   vending_machine: S, phone_booth: S, handless_clock: S, stair_tower: 15, wooden_pier: N | S, glass_hall: S,
   lantern_pavilion: N | S, moon_observatory: S, market_shop: 15,
-  park_gate: N | S, park_coaster: S, park_coaster_station: S, park_ferris_wheel: S, park_carousel: 15,
-  park_spiral_slide: E | W, park_wave_slides: N, park_entrance: N | S
+  park_gate: N | S, park_coaster: S, park_coaster_station: S, rail_station: S, park_ferris_wheel: S, park_carousel: 15,
+  park_spiral_slide: E | W, park_wave_slides: N, park_entrance: N | S,
+  park_queue: 15, park_snack: S, park_candyfloss: S, park_bench: S
 };
 
 /** Length of the fence arm from its tile centre towards this neighbour tile, or null. */
@@ -218,6 +223,7 @@ export class AdjacencyResolver {
         cluster2x2: { isPartOf2x2: false, role: null, isAnchor: false, centerX: 0, centerZ: 0, variant: 0 }
       };
       if (type === 'park_fence') ctx.fenceLinks = [null, null, null, null];
+      if (type === 'park_bench' && isPathTile(b)) ctx.benchPathSides = 0;
       for (const [dx, dz, side] of sides) {
         const length = dx ? d : w;
         for (let i = 0; i < length; i++) {
@@ -230,10 +236,15 @@ export class AdjacencyResolver {
           // Neighbours on another terrace level don't merge – except paths one step apart,
           // which open towards each other and the lower one builds a stair.
           const rise = levelOf(x, z) - levelOf(b.gridX, b.gridZ);
+          if (ctx.benchPathSides !== undefined && isPathTile(other.b) && Math.abs(rise) <= 1) {
+            ctx.benchPathSides |= side;
+          }
           if (rise !== 0) {
-            if (type === 'dream_path' && other.type === 'dream_path' && Math.abs(rise) === 1) {
+            if (isPathTile(b) && isPathTile(other.b) && Math.abs(rise) === 1) {
               ctx.pathConnectMask |= side;
               if (rise === 1) ctx.stairUpMask |= side;
+              // A queue line carries on up or down the steps
+              if (type === PARK_QUEUE && other.type === PARK_QUEUE) ctx.sameTypeMask |= side;
             }
             continue;
           }
@@ -251,11 +262,13 @@ export class AdjacencyResolver {
             ctx.contacts.push({ x: lx, z: lz, side: localMask(side, b.rotation), ownsEdge: side === E || side === S });
           }
           const facing = localMask(localMask(side, 2), other.b.rotation);
-          if (other.type === 'dream_path') ctx.pavedNeighborMask = (ctx.pavedNeighborMask ?? 0) | side;
-          const joinsPaving = type === 'dream_path' && PAVING_JOINERS.has(other.type);
+          if (isPathTile(other.b)) ctx.pavedNeighborMask = (ctx.pavedNeighborMask ?? 0) | side;
+          const joinsPaving = isPathTile(b) && PAVING_JOINERS.has(other.type);
+          // Walkway is open on every side, whatever the thing standing on it faces
+          const opens = isPathTile(other.b) ? 15 : entranceMasks[other.type];
           // The 3×1 entrance only opens at its middle tile, not at the booths
           const solidEnd = other.type === 'park_entrance' && !isGatePassage(other, x, z);
-          if (joinsPaving || (!solidEnd && (entranceMasks[other.type] & facing))) ctx.pathConnectMask |= side;
+          if (joinsPaving || (!solidEnd && (opens & facing))) ctx.pathConnectMask |= side;
         }
       }
       ctx.isLocalSeedPeak &&= ctx.sameTypeMask !== 0;
@@ -266,6 +279,9 @@ export class AdjacencyResolver {
 
     for (const [id, route] of resolveSlideRoutes(world, { cellIndex, isInsideGrid }, terraceTopY)) {
       this.contexts.get(id)!.slideRoute = route;
+    }
+    for (const [id, route] of resolveRailRoutes(world, { cellIndex, isInsideGrid }, terraceTopY)) {
+      this.contexts.get(id)!.railRoute = route;
     }
     for (const [id, route] of resolveCoasterRoutes(world, { cellIndex, isInsideGrid }, terraceTopY)) {
       this.contexts.get(id)!.coasterRoute = route;
@@ -343,7 +359,7 @@ export class AdjacencyResolver {
       const facadeOrder = [front, localMask(front, 1), localMask(front, 3), localMask(front, 2)];
       const overhangFits = (x: number, z: number, floor: number) => {
         const below = at(x, z);
-        return (!below || below.type === 'dream_path') && levelOf(x, z) < floor;
+        return (!below || isPathTile(below.b)) && levelOf(x, z) < floor;
       };
       const balconies = new Array<number>(b.level).fill(0);
       for (let k = 1; k < b.level; k++) {

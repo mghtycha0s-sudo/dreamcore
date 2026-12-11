@@ -20,9 +20,14 @@ import {
   buildWaveSlides
 } from './builders/parkBuilders';
 import { buildParkEntrance, buildParkFence } from './builders/parkGateBuilders';
+import {
+  buildCandyflossStand, buildParkBench, buildParkLantern, buildQueueRail, buildSnackStand
+} from './builders/parkFurnitureBuilders';
 import { SLIDE_CHANNEL, SLIDE_LARGE_POOL, SLIDE_POOL, SLIDE_TOWER, SLIDE_TUBE } from './slideNetwork';
 import { COASTER_LOOP, COASTER_STATION, COASTER_TRACK } from './coasterNetwork';
 import { buildCoasterLoop, buildCoasterStation, buildCoasterTrack } from './builders/coasterBuilders';
+import { RAIL_STATION, RAIL_TRACK } from './railNetwork';
+import { buildRailStation, buildRailTrack } from './builders/railBuilders';
 import {
   buildDreamBridgeMesh,
   buildDreamDoorMesh,
@@ -62,6 +67,8 @@ export interface BuildingDefinition {
   retired?: boolean;
   /** A walkable gate between two solid ends: only the middle tile can be entered. */
   walkableCentreOnly?: boolean;
+  /** No decorative rocks or shrubs beside it: they would sit inside the furniture. */
+  noGroundDecor?: boolean;
   autoOrientToWater?: boolean;
   autoSpanBanks?: boolean;
   supportsVariantCycle?: boolean;
@@ -74,6 +81,29 @@ export interface BuildingDefinition {
 
 const ICON = (d: string) =>
   `<path d="${d}" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
+
+/** Queue rails: a path tile with railings, laid over an existing path. */
+export const PARK_QUEUE = 'park_queue';
+
+/** Paving that behaves like a dream path (connections, stairs). */
+export function isPathType(type: string | undefined): boolean {
+  return type === 'dream_path' || type === PARK_QUEUE;
+}
+
+/** Whether this placed tile is walkway: a path, queue rails or a bench set onto a path. */
+export function isPathTile(b: { type: string; coveredPaths?: readonly unknown[] } | undefined): boolean {
+  return Boolean(b && (isPathType(b.type) || (b.type === 'park_bench' && b.coveredPaths?.length)));
+}
+
+/**
+ * A bench on a path backs onto an edge the path does not use, so people can pass.
+ * `pathSides` is a grid mask (N=1, E=2, S=4, W=8).
+ */
+export function benchRotation(rotation: number, pathSides: number): number {
+  // The bench's back is on grid side `rotation`: keep it, flip it, then try the others
+  const turn = [0, 2, 1, 3].find(t => !(pathSides & (1 << ((rotation + t) % 4)))) ?? 0;
+  return (rotation + turn) % 4;
+}
 
 // Central Single Source of Truth for all placeable dream structures.
 export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
@@ -492,6 +522,30 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     previewHeight: 0.95,
     buildMesh: buildCoasterLoop
   },
+  [RAIL_TRACK]: {
+    id: RAIL_TRACK,
+    label: 'Bahngleis',
+    description: 'Gleise ziehen wie Wege. Über Terrassenkanten steigt die Strecke sanft an, über tieferem Gelände läuft sie auf einem Viadukt.',
+    iconSvg: ICON('M8 2l-3 20M16 2l3 20M6.5 7h11M6 12h12M5.5 17h13'),
+    category: 'city',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'any',
+    maxLevel: 1,
+    previewHeight: 0.3,
+    buildMesh: buildRailTrack
+  },
+  [RAIL_STATION]: {
+    id: RAIL_STATION,
+    label: 'Bahnhof',
+    description: 'Bahnsteig mit Dach und Uhr ohne Ziffern. Mit R drehen und ins Gleis setzen: Der Zug hält an jedem Bahnhof seiner Strecke.',
+    iconSvg: ICON('M3 10l9-6 9 6M5 10v9h14v-9M3 21h18M9 19v-5h6v5'),
+    category: 'city',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    previewHeight: 0.7,
+    buildMesh: buildRailStation
+  },
   park_ferris_wheel: {
     id: 'park_ferris_wheel',
     label: 'Riesenrad',
@@ -559,6 +613,76 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     maxLevel: 1,
     previewHeight: 0.5,
     buildMesh: buildParkFence
+  },
+  park_snack: {
+    id: 'park_snack',
+    label: 'Imbissbude',
+    description: 'Kleiner Pastellkiosk mit gestreifter Markise, Tresen und Tafel. Träumer vom Weg kommen an den Tresen.',
+    iconSvg: ICON('M3 10l2-5h14l2 5H3zm2 0v11m14-11v11M5 15h14M8 15v6m8-6v6M9 5l-1 5m7-5l1 5M12 5V3'),
+    category: 'park',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    noGroundDecor: true,
+    previewHeight: 0.65,
+    buildMesh: buildSnackStand
+  },
+  park_candyfloss: {
+    id: 'park_candyfloss',
+    label: 'Zuckerwattestand',
+    description: 'Wagen mit großer Glasschale, rosa und blauen Wattewolken am Stiel und einer kleinen Lampe.',
+    iconSvg: ICON('M4 14h16v4H4v-4zm3 6a1.5 1.5 0 100-.1m10 .1a1.5 1.5 0 100-.1M8 14c-4-1-3-6 1-6 0-5 7-5 7 0 4 0 4 5 0 6M12 14v-3'),
+    category: 'park',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    noGroundDecor: true,
+    previewHeight: 0.8,
+    buildMesh: buildCandyflossStand
+  },
+  [PARK_QUEUE]: {
+    id: PARK_QUEUE,
+    label: 'Schlangengitter',
+    description: 'Warteschlangen-Geländer. Über Traumpfade ziehen: Die Gasse biegt und verzweigt sich von selbst und bleibt begehbar.',
+    iconSvg: ICON('M3 7h14v10H7M3 7v-2m7 2V5m7 2V5M7 17v-2m7 4v-2M3 12h9'),
+    category: 'park',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    isWalkable: true,
+    noGroundDecor: true,
+    previewHeight: 0.3,
+    buildMesh: buildQueueRail
+  },
+  park_bench: {
+    id: 'park_bench',
+    label: 'Parkbank',
+    description: 'Pastellbank für zwei Träumer. Neben dem Weg oder direkt darauf, dann rückt sie an den Rand. Mit R drehen.',
+    iconSvg: ICON('M3 14h18M3 17h18M5 17v4m14-4v4M5 14V7h14v7M5 10h14'),
+    category: 'park',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    noGroundDecor: true,
+    previewHeight: 0.35,
+    buildMesh: buildParkBench
+  },
+  park_lantern: {
+    id: 'park_lantern',
+    label: 'Parklaterne',
+    description: 'Schlanke Pastelllaterne, die abends warm leuchtet.',
+    iconSvg: ICON('M9 21h6M12 21V10M9 10h6l1-5H8l1 5zm-1-5l4-3 4 3'),
+    category: 'park',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    noGroundDecor: true,
+    previewHeight: 0.95,
+    buildMesh: buildParkLantern
   },
   dream_grove: {
     id: 'dream_grove',

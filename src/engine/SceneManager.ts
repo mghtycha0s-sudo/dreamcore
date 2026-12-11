@@ -66,12 +66,13 @@ import {
 import { crossedTiles, type BrushPoint } from './gridBrush';
 import { isSlideModule, isSlideTrack, slideInlet } from './slideNetwork';
 import { COASTER_LOOP, COASTER_TRACK } from './coasterNetwork';
+import { RAIL_TRACK } from './railNetwork';
 import { BuildingBatches } from './BuildingBatches';
 import { InstancedPropManager } from './InstancedPropManager';
 import { AtmosphereParticles } from './AtmosphereParticles';
 import { AmbientMotion } from './AmbientMotion';
 import { DreamerSystem, type DreamerInfo, type DreamerStats } from './Dreamers';
-import type { SeatAnchor } from './seats';
+import type { RailLine, SeatAnchor } from './seats';
 import { moodLook } from './dreamMoods';
 import { cloudFx } from './shaders/cloudShadow';
 import type { ActionSound, ActionSoundDetails } from './AudioManager';
@@ -932,6 +933,8 @@ export class SceneManager {
       ? context.slideRoute.flowing ? 'Wasser läuft · ' : 'Turm und Becken verbinden · '
       : context?.coasterRoute
       ? context.coasterRoute.closed ? 'Rundkurs geschlossen · ' : 'Schienen als Rundkurs zur Station zurückführen · '
+      : context?.railRoute
+      ? context.railRoute.height > 0.16 ? 'Auf dem Viadukt · ' : ''
       : context?.retailPassages?.some(Boolean) ? 'Offene Ladenpassage · '
       : b.type === SHOP_TYPE && context?.pavedNeighborMask ? 'Eingang am Traumpfad · ' : '';
     const variantHint = shopFloor >= 0 ? 'Umschalt+Klick: Ladenart • ' : '';
@@ -2099,6 +2102,7 @@ export class SceneManager {
         ? isSlideTrack(this.activeTool) ? 'Die Strecke vom Rutschenturm zum Auslaufbecken ziehen'
           : this.activeTool === COASTER_TRACK ? 'Von der Station aus einen Rundkurs ziehen, der wieder in die Station mündet'
           : this.activeTool === COASTER_LOOP ? 'Auf ein gerades Schienenstück setzen, am besten unten nach einer Abfahrt'
+          : this.activeTool === RAIL_TRACK ? 'Gleise ziehen, auch über Terrassenkanten; Bahnhöfe ins Gleis setzen'
           : isBrushTool(this.activeTool) ? 'Klicken oder ziehen zum Platzieren · [R] Drehen'
           : 'Klick: Platzieren · [R] / Rechtsklick: Drehen · [Esc]: Auswahl/Verschieben'
         : check.reason || 'Platzierung hier blockiert'
@@ -2279,6 +2283,13 @@ export class SceneManager {
       });
     }
     this.dreamers.setSeats(seats);
+    const railLines: RailLine[] = [];
+    for (const mesh of this.buildingMeshes.values()) {
+      mesh.traverse(node => {
+        if (node.userData.railLine) railLines.push(node.userData.railLine as RailLine);
+      });
+    }
+    this.dreamers.setRails(railLines);
     this.dreamers.setSlides(this.collectSlideRides(data.buildings, resolver));
     this.dreamers.rebuild(data, b => {
       const def = getBuildingDefinition(b.type);
