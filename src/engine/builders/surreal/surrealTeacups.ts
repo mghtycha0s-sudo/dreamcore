@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { withMaterialShimmer } from '../../shaders/materialShimmer';
 import type { AdjacencyContext } from '../../AdjacencyResolver';
 import { addSeat } from '../../seats';
 import { StaticGeometryBatcher } from '../buildingBuilders';
@@ -22,10 +23,10 @@ const bowlCache = new Map<number, THREE.MeshPhysicalMaterial>();
 function bowlMaterial(color: number): THREE.MeshPhysicalMaterial {
   let m = bowlCache.get(color);
   if (!m) {
-    m = new THREE.MeshPhysicalMaterial({
+    m = withMaterialShimmer(new THREE.MeshPhysicalMaterial({
       color, roughness: 0.3, clearcoat: 0.8, clearcoatRoughness: 0.2, sheen: 0.6, sheenColor: 0xffffff,
       side: THREE.DoubleSide
-    });
+    }), 'ceramic');
     bowlCache.set(color, m);
   }
   return m;

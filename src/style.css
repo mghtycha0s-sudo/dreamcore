@@ -642,9 +642,11 @@ body,
   padding-bottom: 3px;
 }
 
+.atmo-effect:disabled { opacity: 0.45; cursor: default; }
+
 .atmo-cycle:hover,
 .atmo-section-header:hover,
-.atmo-effect:hover {
+.atmo-effect:hover:not(:disabled) {
   background-color: rgba(229, 208, 255, 0.13);
 }
 

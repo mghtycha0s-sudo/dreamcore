@@ -50,6 +50,7 @@ interface StoredGraphics {
   gridMode?: GridMode;
   reflections?: ReflectionQuality;
   bloom?: boolean;
+  // Legacy master switch. Migrate its effective state into extendedMist.
   mist?: boolean;
   mistMode?: 'off' | 'original' | 'banks';
   options?: Partial<Record<GraphicsOption, boolean>>;
@@ -75,13 +76,16 @@ for (const key of Object.keys(DEFAULT_GRAPHICS_OPTIONS) as GraphicsOption[]) {
   const v = storedGraphics.options?.[key];
   if (typeof v === 'boolean') graphicsOptions.value[key] = v;
 }
-const mistEnabled = ref(storedGraphics.mistMode === undefined ? storedGraphics.mist ?? true : storedGraphics.mistMode !== 'off');
-watch([gridMode, bloomEnabled, mistEnabled, graphicsOptions, reflections], () => {
+const oldMistMode = storedGraphics.mistMode;
+if (oldMistMode === 'off' || oldMistMode === 'original' ||
+    (oldMistMode === undefined && storedGraphics.mist === false)) {
+  graphicsOptions.value.extendedMist = false;
+}
+watch([gridMode, bloomEnabled, graphicsOptions, reflections], () => {
   const data: StoredGraphics = {
     gridMode: gridMode.value,
     reflections: reflections.value,
     bloom: bloomEnabled.value,
-    mist: mistEnabled.value,
     options: { ...graphicsOptions.value }
   };
   localStorage.setItem(GRAPHICS_KEY, JSON.stringify(data));
@@ -321,12 +325,6 @@ function handleGridMode(mode: GridMode) {
   sceneManager?.setGridMode(mode);
 }
 
-function handleUpdateMist(enabled: boolean) {
-  mistEnabled.value = enabled;
-  sceneManager?.setMistEnabled(enabled);
-  audioManager?.playAction('rotate');
-}
-
 // "Traumzeit läuft": the mood drifts morning → night and back by itself.
 const MOOD_SWEEP_SECONDS = 360;
 let cycleFrame: number | null = null;
@@ -432,7 +430,6 @@ onMounted(() => {
   sceneManager.setGridMode(gridMode.value);
   sceneManager.setBloomEnabled(bloomEnabled.value);
   sceneManager.setReflectionQuality(reflections.value);
-  sceneManager.setMistEnabled(mistEnabled.value);
   for (const [key, enabled] of Object.entries(graphicsOptions.value) as [GraphicsOption, boolean][]) {
     sceneManager.setGraphicsOption(key, enabled);
   }
@@ -489,7 +486,6 @@ onBeforeUnmount(() => {
       :bloom-enabled="bloomEnabled"
       :reflections="reflections"
       :graphics-options="graphicsOptions"
-      :mist-enabled="mistEnabled"
       :mood-cycle="moodCycle"
       :can-undo="canUndo"
       :can-redo="canRedo"
@@ -521,7 +517,6 @@ onBeforeUnmount(() => {
       @update-bloom="handleUpdateBloom"
       @update-reflections="handleReflections"
       @update-graphics="handleGraphicsOption"
-      @update-mist="handleUpdateMist"
       @update-mood-cycle="handleUpdateMoodCycle"
       @dreamer-follow="(on: boolean) => sceneManager?.setDreamerFollow(on)"
       @dreamer-close="sceneManager?.clearDreamerSelection()"

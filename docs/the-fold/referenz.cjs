@@ -10,9 +10,9 @@ const viewport = { width: 1902, height: 852 };
 const url = 'http://localhost:5173/';
 const options = {
   colorDrift: true, prismLight: true, vignette: true, surrealRedesign: true,
-  dayGlow: false, lightRays: false, dreamGrade: false, contactShadows: true, antialias: true
+  dayGlow: false, dreamGrade: false, contactShadows: true, antialias: true, extendedMist: false
 };
-const settings = { gridMode: 'auto', bloom: false, mist: false, options };
+const settings = { gridMode: 'auto', bloom: false, options };
 const overview = [0.5, 0.2, 0.5, 1.35];
 const bridge = [3, 0, 1, 3.55];
 const scenes = [
@@ -59,7 +59,7 @@ async function run() {
         const s = window.__dreamScene;
         if (s.world.getPreset() !== preset) s.world.switchPreset(preset);
         s.world.setAtmosphere({ timeOfDay: mood, windStrength: 0.9 }, false);
-        s.setMistEnabled(effects);
+        s.setGraphicsOption('extendedMist', effects);
         s.setBloomEnabled(effects);
         const [x, y, z, zoom] = camera;
         s.logicalCamPos.add(s.logicalTarget.clone().set(x, y, z).sub(s.logicalTarget));

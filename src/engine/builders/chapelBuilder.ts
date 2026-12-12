@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { withMaterialShimmer } from '../shaders/materialShimmer';
 import { addSeat } from '../seats';
 import { StaticGeometryBatcher, dreamFxUniforms, orbMaterial, pastelMaterial } from './buildingBuilders';
 
@@ -44,9 +45,9 @@ function stainedGlass(color: number): THREE.MeshStandardMaterial {
 }
 
 function brass(): THREE.MeshPhysicalMaterial {
-  return brassMat ??= new THREE.MeshPhysicalMaterial({
+  return brassMat ??= withMaterialShimmer(new THREE.MeshPhysicalMaterial({
     color: BRASS, metalness: 0.55, roughness: 0.32, clearcoat: 0.6, clearcoatRoughness: 0.25
-  });
+  }), 'metal');
 }
 
 function box(batch: StaticGeometryBatcher, material: THREE.Material, size: Point, pos: Point, rot?: Point): void {

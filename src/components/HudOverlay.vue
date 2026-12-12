@@ -12,6 +12,7 @@ import type { ToolId } from '../state/worldState';
 import { MOOD_PRESETS, describeMood } from '../engine/dreamMoods';
 import { SHOP_TYPE, SHOP_VARIANTS, type ShopVariant } from '../engine/shopVariants';
 import { designThumbnail } from '../engine/designThumbnails';
+import { hasGardenPlants } from '../engine/redesigns';
 
 export interface BuildingUiMeta {
   id: string;
@@ -44,7 +45,6 @@ const props = defineProps<{
   bloomEnabled: boolean;
   reflections: ReflectionQuality;
   graphicsOptions: Record<GraphicsOption, boolean>;
-  mistEnabled: boolean;
   moodCycle: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -79,7 +79,6 @@ const emit = defineEmits<{
   (e: 'update-bloom', val: boolean): void;
   (e: 'update-reflections', val: ReflectionQuality): void;
   (e: 'update-graphics', option: GraphicsOption, enabled: boolean): void;
-  (e: 'update-mist', enabled: boolean): void;
   (e: 'update-mood-cycle', val: boolean): void;
   (e: 'dreamer-follow', on: boolean): void;
   (e: 'dreamer-close'): void;
@@ -87,20 +86,29 @@ const emit = defineEmits<{
 
 const gridModes = { auto: 'Auto', on: 'An', off: 'Aus' } as const;
 type GraphicsControl = { id: GraphicsOption; label: string; hint: string };
-const effectControls: GraphicsControl[] = [
+const effectControls = [
   { id: 'waterLight', label: 'Wasserlicht', hint: 'Sanfte Lichtmuster im Flachwasser, an Ufern, Brücken und Poolwänden' },
-  { id: 'wanderLight', label: 'Wanderlicht', hint: 'Weiche Lichtinseln ziehen mit der Traumdrift über die Insel' },
+  { id: 'indirectLight', label: 'Indirektes Licht', hint: 'Fassaden, Wiesen, Pools und warme Fenster färben ihre Umgebung sanft ein' },
+  { id: 'materialShimmer', label: 'Materialschimmer', hint: 'Sanfter Glanz auf Glas, Keramik und Metall, feiner Putz und räumliche Fenster' },
+  { id: 'lightBalance', label: 'Lichtbalance', hint: 'Pfirsichfarbenes Abendlicht, lavendelfarbene Schatten und kräftigeres Grün beim samtigen Boden' },
+  { id: 'extendedMist', label: 'Bodennebel', hint: 'Nebel fließt über Terrassen und sammelt sich in Tälern und unter Brücken' },
   { id: 'dayGlow', label: 'Tagesglühen', hint: 'Warmes, weiches Glühen auf hellen Flächen bei Tag' },
-  { id: 'lightRays', label: 'Lichtstrahlen', hint: 'Weiche Lichtbahnen aus Richtung der Stimmungs-Sonne' },
   { id: 'colorDrift', label: 'Farbdrift', hint: 'Fassaden, Pflaster und Schatten wechseln sanft ihren Farbton' },
-  { id: 'prismLight', label: 'Prismenlicht', hint: 'Helle Flächen schimmern dezent in mehreren Farben' },
+  { id: 'prismLight', label: 'Prismenlicht', hint: 'Helle Flächen und Lichtkanten schimmern in mehreren Farben' },
+  { id: 'dreamWaves', label: 'Bildwellen', hint: 'Traumdrift regelt die Stärke der Wellen auch beim Bauen. Beim Heranzoomen wird die Bewegung schwächer.' },
   { id: 'dreamGrade', label: 'Traumfarben', hint: 'Schatten leicht violett, Lichter leicht rosé' },
   { id: 'vignette', label: 'Vignette', hint: 'Dunkelt die Bildränder sanft ab' },
-];
-const qualityControls: GraphicsControl[] = [
+] satisfies GraphicsControl[];
+const landscapeControls = [
+  { id: 'softMeadow', label: 'Samtiger Boden', hint: 'Ruhige Wiesen mit kleinen Blütengruppen beim Heranzoomen' },
+  { id: 'softVegetation', label: 'Sanfte Vegetation', hint: 'Runde Baumkronen, lockere Haine und kleine Gruppen von Ufergräsern' },
+  { id: 'autoVegetation', label: 'Automatische Vegetation', hint: 'Automatisch verteilte Bäume, Büsche und Ufergräser einblenden' },
+  { id: 'shoreGrass', label: 'Ufergräser', hint: 'Grasbüschel und Schilf an Flüssen, Gräben und Seen einblenden' },
+] satisfies GraphicsControl[];
+const qualityControls = [
   { id: 'antialias', label: 'Kantenglättung', hint: 'Glättet gezackte Bildkanten mit FXAA' },
   { id: 'contactShadows', label: 'Kontaktschatten', hint: 'Weiche Schatten an Gebäudefüßen und in Ecken' },
-];
+] satisfies GraphicsControl[];
 
 const ruleLabels: Record<PlacementRule, string> = {
   land: 'Land',
@@ -143,13 +151,14 @@ function chosenDesignLabel(item: BuildingUiMeta): string | undefined {
 }
 function thumbnailKey(item: BuildingUiMeta, design = chosenDesign(item)): string {
   const shop = item.id === SHOP_TYPE ? props.shopVariant : '';
-  return `${item.id}:${design ?? ''}:${shop}:${props.graphicsOptions.surrealRedesign}`;
+  const plants = hasGardenPlants(item.id) && props.graphicsOptions.softVegetation;
+  return `${item.id}:${design ?? ''}:${shop}:${props.graphicsOptions.surrealRedesign}:${plants}`;
 }
 function requestThumbnail(item: BuildingUiMeta, design = chosenDesign(item)) {
   const key = thumbnailKey(item, design);
   if (thumbnails.value[key]) return;
   const shop = item.id === SHOP_TYPE ? props.shopVariant : undefined;
-  designThumbnail(item.id, props.graphicsOptions.surrealRedesign, design, shop).then(url => {
+  designThumbnail(item.id, props.graphicsOptions.surrealRedesign, design, shop, props.graphicsOptions.softVegetation).then(url => {
     if (url) thumbnails.value[key] = url;
   });
 }
@@ -254,8 +263,9 @@ function storedFlag(key: string, fallback: boolean): boolean {
 }
 const atmoOpen = ref(storedFlag('dreamcore_hud_atmo_open', false));
 const atmoSections = [
-  { id: 'effects', label: 'Licht & Effekte', defaultOpen: true },
-  { id: 'quality', label: 'Grafikqualität', defaultOpen: false },
+  { id: 'effects', label: 'Licht & Effekte', defaultOpen: true, controls: effectControls },
+  { id: 'landscape', label: 'Boden & Vegetation', defaultOpen: false, controls: landscapeControls },
+  { id: 'quality', label: 'Grafikqualität', defaultOpen: false, controls: qualityControls },
   { id: 'display', label: 'Darstellung', defaultOpen: false }
 ] as const;
 type AtmoSection = typeof atmoSections[number]['id'];
@@ -595,7 +605,7 @@ function pickBuilding(item: BuildingUiMeta) {
 
       <Transition name="atmo-fold">
         <div v-show="atmoOpen" id="atmo-options" class="atmo-options" :inert="!atmoOpen">
-          <label class="slider-row atmo-drift">
+          <label class="slider-row atmo-drift" title="Regelt die Bewegung von Wasser, Pflanzen, Nebel und aktivierten Bildwellen">
             <span>Traumdrift</span>
             <input type="range" min="0" max="1" step="0.01" :value="windStrength"
               @input="emit('update-wind', ($event.target as HTMLInputElement).valueAsNumber)"
@@ -636,12 +646,10 @@ function pickBuilding(item: BuildingUiMeta) {
                 </div>
                 <div v-else class="atmo-effect-grid" role="group" :aria-label="section.label">
                   <template v-if="section.id === 'effects'">
-                    <button type="button" class="atmo-effect" :aria-pressed="mistEnabled"
-                      @click="emit('update-mist', !mistEnabled)">Bodennebel</button>
                     <button type="button" class="atmo-effect" :aria-pressed="bloomEnabled"
                       @click="emit('update-bloom', !bloomEnabled)">Traum-Bloom</button>
                   </template>
-                  <button v-for="effect in section.id === 'effects' ? effectControls : qualityControls"
+                  <button v-for="effect in section.controls"
                     :key="effect.id" type="button" class="atmo-effect"
                     :aria-pressed="graphicsOptions[effect.id]" :title="effect.hint"
                     @click="emit('update-graphics', effect.id, !graphicsOptions[effect.id])">{{ effect.label }}</button>

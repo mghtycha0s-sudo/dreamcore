@@ -875,7 +875,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   dream_grove: {
     id: 'dream_grove',
     label: 'Zypressenhain',
-    description: 'Dunkle Zypressen & Nadelbäume als Kontrast zu den Pastellbauten – lässt die Wiese satter wachsen (Land, 1×1)',
+    description: 'Ein kleiner Hain aus Zypressen, Pinien und Büschen. Lässt die Wiese satter wachsen (Land, 1×1)',
     iconSvg: ICON('M12 2c2.2 3.5 3 7 3 10s-1.3 5-3 5-3-2-3-5 .8-6.5 3-10zM12 17v4M6 21V11c-1.5 2-2 4-2 5.5S5 19 6 19M18 21v-8c1.5 2 2 3.5 2 4.5'),
     category: 'nature',
     footprint: { w: 1, d: 1 },

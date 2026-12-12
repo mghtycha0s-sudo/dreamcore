@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { getBuildingDefinition } from './buildingRegistry';
 import { buildShopModule } from './builders/shopModuleBuilder';
-import { meshBuilder, surrealMode } from './redesigns';
+import { hasGardenPlants, meshBuilder, surrealMode } from './redesigns';
 import { SHOP_TYPE, type ShopVariant } from './shopVariants';
 
 /*
@@ -36,7 +36,7 @@ function release(): void {
   renderer = null;
 }
 
-function render(type: string, designId?: string, shopVariant?: ShopVariant): string {
+function render(type: string, designId?: string, shopVariant?: ShopVariant, softVegetation = true): string {
   const def = getBuildingDefinition(type);
   if (!def) return '';
   const scene = new THREE.Scene();
@@ -46,7 +46,7 @@ function render(type: string, designId?: string, shopVariant?: ShopVariant): str
   scene.add(sun);
   const group = type === SHOP_TYPE && shopVariant
     ? buildShopModule(0, 1, { shopVariants: [shopVariant] })
-    : meshBuilder(def, designId)(0, 1);
+    : meshBuilder(def, designId, softVegetation)(0, 1);
   scene.add(group);
 
   try {
@@ -100,9 +100,9 @@ function pump(): void {
 
 /** An image URL showing the building as it appears in the current graphics mode. */
 export function designThumbnail(
-  type: string, surreal: boolean, designId?: string, shopVariant?: ShopVariant
+  type: string, surreal: boolean, designId?: string, shopVariant?: ShopVariant, softVegetation = true
 ): Promise<string> {
-  const key = `${type}:${designId ?? ''}:${shopVariant ?? ''}:${surreal}`;
+  const key = `${type}:${designId ?? ''}:${shopVariant ?? ''}:${surreal}:${hasGardenPlants(type) && softVegetation}`;
   let picture = cache.get(key);
   if (!picture) {
     picture = new Promise<string>(resolve => {
@@ -113,7 +113,7 @@ export function designThumbnail(
           return;
         }
         try {
-          resolve(render(type, designId, shopVariant));
+          resolve(render(type, designId, shopVariant, softVegetation));
         } catch (error) {
           console.warn('Vorschaubild konnte nicht erstellt werden', key, error);
           resolve('');

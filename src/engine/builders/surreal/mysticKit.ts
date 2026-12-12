@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { withMaterialShimmer } from '../../shaders/materialShimmer';
 import { StaticGeometryBatcher, dreamFxUniforms, pastelMaterial } from '../buildingBuilders';
 
 /*
@@ -55,7 +56,7 @@ export const MYSTIC_GOLD = { color: 0xf0d29a, metalness: 0.3, roughness: 0.34, c
 
 let goldMat: THREE.MeshPhysicalMaterial | undefined;
 export function mysticGold(): THREE.MeshPhysicalMaterial {
-  return goldMat ??= new THREE.MeshPhysicalMaterial(MYSTIC_GOLD);
+  return goldMat ??= withMaterialShimmer(new THREE.MeshPhysicalMaterial(MYSTIC_GOLD), 'metal');
 }
 
 const glassCache = new Map<number, THREE.MeshPhysicalMaterial>();
@@ -87,9 +88,9 @@ const veilCache = new Map<number, THREE.ShaderMaterial>();
 export function satin(color: number): THREE.MeshPhysicalMaterial {
   let material = lacquerCache.get(color);
   if (!material) {
-    material = new THREE.MeshPhysicalMaterial({
+    material = withMaterialShimmer(new THREE.MeshPhysicalMaterial({
       color, roughness: 0.42, clearcoat: 0.45, clearcoatRoughness: 0.3, sheen: 0.5, sheenColor: new THREE.Color(0xfff0e6)
-    });
+    }), 'ceramic');
     lacquerCache.set(color, material);
   }
   return material;

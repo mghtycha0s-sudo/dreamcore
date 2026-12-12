@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { withWanderLight, withWaterLight } from './shaders/cloudShadow';
+import { withWaterLight } from './shaders/cloudShadow';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   GRID_SIZE,
@@ -12,13 +12,19 @@ import {
 import { DEFAULT_WORLD_PRESET, isNaturalWaterAt, type WorldPresetId } from '../state/worldPresets';
 import { getBuildingDefinition, getEffectiveFootprint } from './buildingRegistry';
 import { LIGHT_CONIFERS, buildCypressGeometry, buildPineGeometry } from './builders/natureBuilder';
+import { LEAF_TINTS, meadowPlant, meadowReeds } from './builders/meadowPlants';
 import { DRY_LAND_HEIGHT, ISLAND_HALF } from './builders/terrainBuilder';
-import { getDreamTexture } from './textures/pixelTextureFactory';
-import { createRng, hashCoords } from '../utils/prng';
+import { createRng, hashCoords, valueNoise2D } from '../utils/prng';
 
 const BANK_DIRECTIONS = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
 const TILE_COUNT = GRID_SIZE * GRID_SIZE;
 const WHITE = new THREE.Color(1, 1, 1);
+
+// Stable pockets of growth shared by shore, meadow and rim. No dependence on
+// the order of the buildings or on the number of unoccupied tiles.
+function growthAt(x: number, z: number): number {
+  return valueNoise2D(x * 0.39, z * 0.39, 1967);
+}
 
 function cleanGeoAttributes(geo: THREE.BufferGeometry): THREE.BufferGeometry {
   const g = geo.index ? geo.toNonIndexed() : geo;
@@ -62,18 +68,40 @@ function buildGrassTuftPrototype(): THREE.BufferGeometry {
   return mergeGeometries(parts, false)!;
 }
 
-/** Sharp crag needle: a stretched, twisted rock spire for the island rim. */
-function buildCragPrototype(): THREE.BufferGeometry {
-  const parts = [
-    new THREE.ConeGeometry(0.55, 2.2, 5, 1).translate(0, 1.1, 0),
-    new THREE.DodecahedronGeometry(0.5, 0).scale(1.2, 0.7, 1.0).translate(0.25, 0.25, 0.1),
-    new THREE.ConeGeometry(0.3, 1.2, 5, 1).rotateZ(0.25).translate(-0.4, 0.6, 0.2)
-  ].map(g => cleanGeoAttributes(g));
-  const merged = mergeGeometries(parts, false)!;
-  // World-proportional triplanar-ish UVs for the moss rock map
-  const pos = merged.attributes.position, uv = merged.attributes.uv;
-  for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) + pos.getZ(i)) * 0.6, pos.getY(i) * 0.6);
-  return merged;
+/** A tilted outcrop with a low shoulder and a sloping crest. The uneven rings
+ * keep the silhouette broad without changing the underlying heightfield. */
+function buildBluffPrototype(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const sides = 7;
+  for (const [y, radius, lean] of [[-0.44, 0.73, 0], [0.49, 0.67, -0.02],
+    [1.04, 0.47, 0.10], [1.39, 0.235, 0.19]]) {
+    const start = positions.length / 3;
+    for (let i = 0; i < sides; i++) {
+      const angle = i * Math.PI * 2 / sides;
+      const x = Math.cos(angle) * radius, z = Math.sin(angle) * radius;
+      positions.push(x + lean, y + x * 0.47 - z * 0.17, z * 0.78);
+      if (!start) continue;
+      const a = start + i, b = start + (i + 1) % sides;
+      indices.push(a - sides, a, b - sides, b - sides, a, b);
+    }
+  }
+  const top = positions.length / 3 - sides;
+  for (let i = 1; i < sides - 1; i++) {
+    indices.push(0, i, i + 1, top, top + i + 1, top + i);
+  }
+  const main = new THREE.BufferGeometry();
+  main.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  main.setIndex(indices);
+  main.computeVertexNormals();
+  // Keep a hint of each stone face while softening the intersections.
+  const rock = main.toNonIndexed();
+  const smooth = rock.attributes.normal.array.slice();
+  rock.computeVertexNormals();
+  const normals = rock.attributes.normal;
+  for (let i = 0; i < smooth.length; i++) normals.array[i] = 0.44 * normals.array[i] + 0.56 * smooth[i];
+  rock.normalizeNormals();
+  return rock;
 }
 
 // Keep active instances packed. Removing one only relocates the last instance.
@@ -143,32 +171,28 @@ export class InstancedPropManager {
 
   private windUniforms = { uTime: { value: 0 }, uWindStrength: { value: 0.4 } };
 
-  constructor() {
+  constructor(readonly softVegetation: boolean) {
     const treeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.92, flatShading: true });
     this.injectGentleInstancedWind(treeMat, 0.02, 0.5);
     // Instance colours are multiplied by the material colour (linear space): lighter conifers
-    if (LIGHT_CONIFERS) treeMat.color.setRGB(3, 2.3, 2.8);
-    const grassMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, side: THREE.DoubleSide, flatShading: true });
+    if (!softVegetation && LIGHT_CONIFERS) treeMat.color.setRGB(3, 2.3, 2.8);
+    const grassMat = new THREE.MeshStandardMaterial({ vertexColors: softVegetation, roughness: 0.9, side: THREE.DoubleSide, flatShading: true });
     this.injectGentleInstancedWind(grassMat, 0.04, 0.05);
     const rockMat = withWaterLight(new THREE.MeshStandardMaterial({
-      map: getDreamTexture('mossRock'), color: 0xc4aab8, // light rosy-lilac stone (was 0x7d7a8a)
-      roughness: 0.96, flatShading: true
+      color: 0x908ba8, roughness: 0.96
     }));
-    const shrubMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true });
-    withWanderLight(treeMat);
-    withWanderLight(grassMat);
-    withWanderLight(shrubMat);
+    const shrubMat = new THREE.MeshStandardMaterial({ vertexColors: softVegetation, roughness: 0.9, flatShading: true });
 
-    this.pines = this.makeInstanced(buildTreePrototype('pine'), treeMat, TILE_COUNT);
-    this.cypresses = this.makeInstanced(buildTreePrototype('cypress'), treeMat, TILE_COUNT);
-    this.grass = this.makeInstanced(buildGrassTuftPrototype(), grassMat, 4 * TILE_COUNT);
-    this.crags = this.makeInstanced(buildCragPrototype(), rockMat, 260);
+    const tree = softVegetation ? meadowPlant : buildTreePrototype;
+    this.pines = this.makeInstanced(tree('pine'), treeMat, TILE_COUNT);
+    this.cypresses = this.makeInstanced(tree('cypress'), treeMat, TILE_COUNT);
+    this.grass = this.makeInstanced(softVegetation ? meadowReeds() : buildGrassTuftPrototype(), grassMat, 4 * TILE_COUNT);
+    this.crags = this.makeInstanced(buildBluffPrototype(), rockMat, 260);
     this.rocks = this.makeInstanced(new THREE.DodecahedronGeometry(0.17), rockMat, TILE_COUNT * 2);
-    this.shrubs = this.makeInstanced(new THREE.IcosahedronGeometry(0.16, 0), shrubMat, TILE_COUNT);
+    this.shrubs = this.makeInstanced(softVegetation ? meadowPlant('shrub') : new THREE.IcosahedronGeometry(0.16, 0), shrubMat, TILE_COUNT);
     this.root.add(this.crags, this.rocks, this.shrubs, this.pines, this.cypresses, this.grass);
   }
 
-  /** Test look "Helle Zypressen": lifts the dark conifer greens towards a light blue-green. */
   private makeInstanced(geo: THREE.BufferGeometry, mat: THREE.Material, capacity: number): THREE.InstancedMesh {
     const im = new THREE.InstancedMesh(geo, mat, capacity);
     im.count = 0;
@@ -211,6 +235,13 @@ export class InstancedPropManager {
     this.windUniforms.uWindStrength.value = windStrength;
   }
 
+  public setVegetationVisibility(visible: boolean, shoreGrass: boolean): void {
+    this.pines.visible = visible;
+    this.cypresses.visible = visible;
+    this.shrubs.visible = visible;
+    this.grass.visible = visible && shoreGrass;
+  }
+
   public rebuild(
     world: WorldData,
     occupancyMap: Map<number, unknown>,
@@ -235,8 +266,10 @@ export class InstancedPropManager {
       dummy.updateMatrix();
       this.pools.get(mesh)!.add(owner, dummy.matrix, tint);
     };
-    const greens = [0x2a5a3e, 0x214a34, 0x356645, 0x2f4f3c];
-    const shrubGreens = [0x3a6a42, 0x2e5a3a, 0x4a7a4a, 0x5a7d55];
+    const soft = this.softVegetation;
+    const greens = soft ? LEAF_TINTS : [0x2a5a3e, 0x214a34, 0x356645, 0x2f4f3c];
+    const shrubGreens = soft ? LEAF_TINTS : [0x3a6a42, 0x2e5a3a, 0x4a7a4a, 0x5a7d55];
+    const reedGreens = soft ? LEAF_TINTS : [0x4d7a3e, 0x5a8a48, 0x3c6a3a, 0x6a8f5a];
 
     // 1. Rim: crag needles on the high ground, dark forest on the gentler slopes
     for (let i = 0; i < 520; i++) {
@@ -248,11 +281,25 @@ export class InstancedPropManager {
       const h = ground(x, z);
       const slope = Math.abs(ground(x + 0.4, z) - h) + Math.abs(ground(x, z + 0.4) - h);
       const id = 'rim_' + i;
-      if (!changed(id, h.toFixed(2))) continue;
+      if (!changed(id, preset + '/' + h.toFixed(2))) continue;
       if (h > 1.0 && (slope > 0.45 || rng() < 0.35)) {
         const s = 0.5 + rng() * 0.9;
         put(this.crags, id, x, z, rng() * 6.28, s * (0.8 + rng() * 0.4), s * (0.7 + rng() * 1.1), s, 0.2);
       } else if (slope < 0.6 && rng() < 0.75) {
+        if (soft) {
+          if (growthAt(x, z) < 0.46) continue;
+          const angle = rng() * Math.PI * 2;
+          const size = 0.82 + rng() * 0.48;
+          put(this.pines, id, x, z, angle, size, size, size, 0.04, color.setHex(greens[i % 4]));
+          // A shorter companion on the same gentle slope, never over the water or grid.
+          const tx = x + Math.cos(angle) * 0.63, tz = z + Math.sin(angle) * 0.63;
+          const rim = Math.max(Math.abs(tx), Math.abs(tz));
+          if (rim > HALF_GRID + 0.35 && rim < ISLAND_HALF - 0.3 &&
+              !isNaturalWaterAt(tx, tz, preset) && Math.abs(ground(tx, tz) - h) < 0.23) {
+            put(this.cypresses, id, tx, tz, angle, 0.84, size * 0.72, 0.84, 0.03, color.setHex(greens[(i + 1) % 4]));
+          }
+          continue;
+        }
         const s = 0.8 + rng() * 0.9;
         color.setHex(greens[Math.floor(rng() * 4)]);
         put(rng() < 0.55 ? this.pines : this.cypresses, id, x, z, rng() * 6.28, s, s * (0.9 + rng() * 0.4), s, 0.02, color);
@@ -274,16 +321,28 @@ export class InstancedPropManager {
         const rng = createRng(hashCoords(gx, gz, 3819));
         if (banks.length) {
           if (!changed(id, banks.join('/') + ground(x, z).toFixed(2))) continue;
+          if (soft && growthAt(x, z) < 0.49) continue;
           for (const [dx, dz] of banks) {
             const offset = (rng() - 0.5) * 0.48;
             const bx = x + dx * 0.32 + dz * offset;
             const bz = z + dz * 0.32 + dx * offset;
-            color.setHex(rng() < 0.5 ? 0x4d7a3e : 0x3c6a3a);
+            color.setHex(reedGreens[rng() < 0.5 ? 0 : 2]);
             put(this.grass, id, bx, bz, rng() * 6.28, 1.3, 0.9 + rng() * 0.6, 1.3, 0.02, color);
           }
         } else if (rng() < 0.09) {
           if (!changed(id, 'dry/' + ground(x, z).toFixed(3))) continue;
           const kind = rng();
+          if (soft && kind < 0.7) {
+            if (growthAt(x, z) < 0.46) continue;
+            const yaw = rng() * Math.PI * 2;
+            put(this.shrubs, id, x + 0.18, z + 0.14, yaw, 1.05, 0.92, 1.05, 0.02, color.setHex(greens[index % 4]));
+            if (kind > 0.28) {
+              const s = 0.61 + rng() * 0.19;
+              put(kind < 0.52 ? this.pines : this.cypresses, id, x - 0.12, z - 0.1, yaw, s, s, s, 0.02,
+                color.setHex(greens[(index + 1) % 4]));
+            }
+            continue;
+          }
           if (kind < 0.45) {
             color.setHex(shrubGreens[Math.floor(rng() * 4)]);
             put(this.shrubs, id, x + (rng() - 0.5) * 0.4, z + (rng() - 0.5) * 0.4, rng() * 6.28, 1.3, 0.85, 1.3, 0.02, color);
@@ -314,16 +373,18 @@ export class InstancedPropManager {
       const wx = center.x + p.offsetX;
       const wz = center.z + p.offsetZ;
       if (!changed(p.id, JSON.stringify(p) + ground(wx, wz).toFixed(3))) continue;
+      if (soft && growthAt(wx, wz) < (p.kind === 'pine' ? 0.52 : 0.40)) continue;
       if (p.kind === 'pine') {
         color.setHex(greens[p.seed & 3]);
+        const height = p.scale * (soft ? 0.87 : 1.1);
         put((p.seed & 4) ? this.pines : this.cypresses, p.id, wx, wz, ((p.seed & 0xff) / 255) * Math.PI * 2,
-          p.scale, p.scale * 1.1, p.scale, 0.02, color);
+          p.scale, height, p.scale, 0.02, color);
       } else {
         for (let s = 0; s < 2; s++) {
           const sh = hashCoords(p.gridX * 7 + s, p.gridZ * 13 + s, p.seed);
           const sox = s === 0 ? 0 : (((sh & 0xff) / 255) - 0.5) * 0.34;
           const soz = s === 0 ? 0 : ((((sh >>> 8) & 0xff) / 255) - 0.5) * 0.34;
-          color.setHex([0x4d7a3e, 0x5a8a48, 0x3c6a3a, 0x6a8f5a][(sh >>> 4) & 3]);
+          color.setHex(reedGreens[(sh >>> 4) & 3]);
           put(this.grass, p.id, wx + sox, wz + soz, ((sh & 0xffff) / 0xffff) * Math.PI * 2,
             p.scale * (0.85 + s * 0.2), p.scale * (0.85 + s * 0.2), p.scale * (0.85 + s * 0.2), 0.03, color);
         }

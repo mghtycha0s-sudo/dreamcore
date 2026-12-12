@@ -1,38 +1,43 @@
 import * as THREE from 'three';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import type { WorldPresetId } from '../../state/worldPresets';
+import type { PlacedBuilding } from '../../state/worldState';
+import type { MoodLook } from '../dreamMoods';
 
-type GroundMistMode = 'off' | 'original' | 'banks';
 const MAX_SURFACE_Y = 3.2;
 
 /**
- * Integrate a thin, world-space layer only along the visible part of each ray.
+ * Reconstruct the scene surface from depth for the ground mist.
  * The scene depth stops the mist at walls, paths and terrain instead of drawing
  * a translucent card across their silhouettes.
  */
 export class GroundMistPass extends ShaderPass {
   private readonly surface: THREE.DataTexture;
-  mode: GroundMistMode = 'off';
+  private readonly details: THREE.DataTexture;
+  private reliefVersion = -1;
 
   constructor(private readonly camera: THREE.OrthographicCamera, moisture: THREE.DataTexture, terrainSpan: number) {
     const size = moisture.image.width;
     const surface = new THREE.DataTexture(new Uint8Array(size * size * 2), size, size, THREE.RGFormat);
     surface.minFilter = surface.magFilter = THREE.LinearFilter;
+    const details = new THREE.DataTexture(new Uint8Array(size * size * 4), size, size);
+    details.minFilter = details.magFilter = THREE.LinearFilter;
+    details.name = 'Mist relief and landmarks';
     super(new THREE.ShaderMaterial({
-      name: 'Ground mist',
+      name: 'Extended ground mist',
       uniforms: {
         tDiffuse: { value: null },
         uDepth: { value: null },
         uClipToWorld: { value: new THREE.Matrix4() },
         uMoisture: { value: moisture },
         uSurface: { value: surface },
+        uDetails: { value: details },
+        uWindTime: { value: 0 },
+        uGlow: { value: 0 },
         uMaxSurfaceY: { value: MAX_SURFACE_Y },
-        uBanks: { value: false },
         uLake: { value: 0 },
         uMountain: { value: 0 },
         uTerrainSpan: { value: terrainSpan },
-        uTime: { value: 0 },
-        uDrift: { value: 0.4 },
         uMistColor: { value: new THREE.Color() },
         uDensity: { value: 0 }
       },
@@ -50,14 +55,14 @@ export class GroundMistPass extends ShaderPass {
         uniform sampler2D uDepth;
         uniform sampler2D uMoisture;
         uniform sampler2D uSurface;
+        uniform sampler2D uDetails;
+        uniform float uWindTime;
+        uniform float uGlow;
         uniform float uMaxSurfaceY;
-        uniform bool uBanks;
         uniform float uLake;
         uniform float uMountain;
         uniform mat4 uClipToWorld;
         uniform float uTerrainSpan;
-        uniform float uTime;
-        uniform float uDrift;
         uniform float uDensity;
         uniform vec3 uMistColor;
         varying vec2 vUv;
@@ -78,56 +83,64 @@ export class GroundMistPass extends ShaderPass {
           return clamp(xz / uTerrainSpan + 0.5, 0.0, 1.0);
         }
 
-        float surfaceHeight(vec2 xz) {
-          return texture2D(uSurface, mapUv(xz)).r * uMaxSurfaceY;
-        }
+        vec4 extendedMist(vec4 scene, vec3 hit, vec3 ray) {
+          // Walk from the visible surface back towards the orthographic camera.
+          // Transparent water has no depth of its own. Start at its surface,
+          // never at the submerged bed (including the raised stream beds).
+          vec3 upRay = ray / ray.y;
+          hit += upRay * max(0.0, -hit.y);
+          vec2 uv0 = mapUv(hit.xz);
+          vec2 floor0 = texture2D(uSurface, uv0).rg;
+          float base = floor0.r * uMaxSurfaceY;
+          hit += upRay * (floor0.g * max(0.0, base - hit.y));
+          float rise = texture2D(uDetails, uv0).r * 1.5;
+          float span = min(1.24, base + 0.58 + min(0.77, rise) - hit.y);
+          if (span <= 0.0) return scene;
 
-        vec4 banksMist(vec4 scene, vec3 from, vec3 ray, float sceneDepth) {
-          if (abs(ray.y) < 0.001) return scene;
-          // Locate the terrain under the view ray, even when a roof blocks the ray higher up.
-          float guide = clamp((0.22 - from.y) / ray.y, 0.0, sceneDepth);
-          float base = surfaceHeight((from + ray * guide).xz);
-          guide = clamp((base - from.y) / ray.y, 0.0, sceneDepth);
-          base = surfaceHeight((from + ray * guide).xz);
-          float layerHeight = mix(1.0, 0.74, uLake);
-          float top = (base + 0.64 * layerHeight - from.y) / ray.y;
-          float bottom = (base - 0.11 - from.y) / ray.y;
-          float entry = max(min(top, bottom), 0.0);
-          float exit = min(max(top, bottom), sceneDepth);
-          if (exit <= entry) return scene;
-
-          float drift = uTime * (0.025 + uDrift * 0.085);
-          float cloud = 0.0;
-          for (int i = 0; i < 3; i++) {
-            float t = mix(entry, exit, (float(i) + 0.5) / 3.0);
-            vec3 p = from + ray * t;
+          float drift = uWindTime * 0.047;
+          float cloud = 0.0, scattering = 0.0;
+          for (int i = 0; i < 4; i++) {
+            vec3 p = hit + upRay * (span * (float(i) + 0.5) * 0.25);
             vec2 uv = mapUv(p.xz);
             vec2 surface = texture2D(uSurface, uv).rg;
+            vec4 detail = texture2D(uDetails, uv);
             vec3 wet = texture2D(uMoisture, uv).rgb;
             float ground = surface.r * uMaxSurfaceY;
-            float airborne = (p.y - ground) / layerHeight;
-            float profile = smoothstep(-0.02, 0.09, airborne) * (1.0 - smoothstep(0.16, 0.52, airborne));
-            float deepWater = smoothstep(0.12, 0.61, wet.b);
-            float shore = smoothstep(0.19, 0.70, wet.r) * (1.0 - 0.86 * deepWater);
-            float bank = max(shore, mix(0.30, 0.13, uLake) * surface.g);
-            bank *= 1.0 - 0.75 * uLake * deepWater;
-            float hollow = 0.13 * (1.0 - smoothstep(0.24, 0.76, ground)) * smoothstep(0.05, 0.38, wet.r);
-            float valley = (1.0 - smoothstep(6.5, 12.0, abs(p.x + 3.5)))
-              * (1.0 - smoothstep(0.29, 0.68, ground));
-            hollow = max(hollow, 0.19 * uMountain * valley);
+            float h = p.y - ground;
+            float water = surface.g;
+            float deep = water * smoothstep(0.26, 0.70, wet.b);
             float rim = 1.0 - smoothstep(20.0, 25.0, max(abs(p.x), abs(p.z)));
-            vec2 flow = p.xz - vec2(drift * 0.82, drift * 0.44);
-            float bankShape = noise(flow * vec2(0.34, 0.42));
-            vec2 ribbons = vec2(flow.x * 0.72 + flow.y * 0.36, flow.y - flow.x * 0.46);
-            float strands = noise(ribbons * vec2(0.45, 0.92) + vec2(drift * 0.11, -drift * 0.68));
-            float gaps = smoothstep(0.42, 0.73, 0.68 * bankShape + 0.32 * strands);
-            // Let the mist gather on the banks without veiling the whole channel.
-            float openWater = surface.g * mix(0.65, 1.0, deepWater);
-            cloud += rim * max(bank, hollow) * profile * gaps * (1.0 - 0.78 * openWater);
+            float low = 1.0 - smoothstep(0.24, 0.98, ground);
+            float meadow = smoothstep(0.06, 0.58, wet.r);
+            float hollow = max(detail.g, low * meadow * (0.50 + 0.28 * uMountain));
+            float shore = smoothstep(0.22, 0.78, wet.r) * (1.0 - 0.72 * water);
+            float ledge = smoothstep(0.22, 0.52, detail.r * 1.5);
+
+            // Stretched bands cross the valley slowly. A vertical phase on the
+            // lee side of a step carries wisps from the lip down to its foot.
+            vec2 flow = p.xz - vec2(0.48, 0.86) * drift;
+            float broad = noise(flow * vec2(0.35, 0.23));
+            vec2 ribbon = vec2(flow.x - 0.37 * flow.y, flow.y + 0.4 * flow.x);
+            float fine = noise(ribbon * vec2(0.94, 0.43) + vec2(broad, drift * 0.24));
+            float gaps = smoothstep(0.35, 0.76, 0.62 * broad + 0.38 * fine);
+            float fall = noise(p.xz * 0.81 + vec2(broad, p.y * 1.68 + drift * 1.32));
+            float above = smoothstep(-0.02, 0.075, h);
+            float profile = 1.0 - smoothstep(0.09, mix(0.40, 0.59, hollow), h);
+            float banks = max(0.68 * shore, 0.64 * hollow * (1.0 - water));
+            float haze = water * mix(0.14, 0.08, uLake) * smoothstep(0.38, 0.71, fine);
+            float layer = (banks * gaps + haze + 0.12 * detail.a * fine) * profile;
+            float spill = ledge * (1.0 - smoothstep(0.08, detail.r * 1.5 + 0.34, h))
+              * (0.12 + 0.42 * smoothstep(0.27, 0.79, fall)) * (0.34 + 0.66 * gaps);
+            float bridge = detail.b * water * (0.21 + 0.42 * fine) * (1.0 - smoothstep(0.055, 0.24, h));
+            float density = max(layer, spill) * (1.0 - deep) + bridge;
+            density *= above * rim;
+            cloud += density;
+            scattering += density * detail.a;
           }
-          float opacity = 1.0 - exp(-cloud * uDensity * (exit - entry) * length(ray) * 0.85);
-          vec3 silver = mix(uMistColor, vec3(0.49, 0.57, 0.66), 0.22);
-          return vec4(mix(scene.rgb, silver, opacity), scene.a);
+          float opacity = 1.0 - exp(-cloud * uDensity * span * length(upRay) * 0.38);
+          vec3 silver = mix(uMistColor, vec3(0.49, 0.57, 0.66), 0.23);
+          vec3 tint = mix(silver, vec3(1.12, 0.64, 0.42), uGlow * scattering / max(cloud, 0.001) * 0.58);
+          return vec4(mix(scene.rgb, tint, opacity), scene.a);
         }
 
         void main() {
@@ -136,47 +149,14 @@ export class GroundMistPass extends ShaderPass {
           vec3 from = (uClipToWorld * vec4(clip, -1.0, 1.0)).xyz;
           vec3 ray = (uClipToWorld * vec4(clip, 1.0, 1.0)).xyz - from;
           float sceneDepth = texture2D(uDepth, vUv).r;
-          if (uBanks) {
-            gl_FragColor = banksMist(scene, from, ray, sceneDepth);
-            return;
-          }
-          float nearLayer = (0.96 - from.y) / ray.y;
-          float farLayer = (-0.08 - from.y) / ray.y;
-          float entry = max(min(nearLayer, farLayer), 0.0);
-          float exit = min(max(nearLayer, farLayer), sceneDepth);
-          if (exit <= entry) {
-            gl_FragColor = scene;
-            return;
-          }
-
-          float cloud = 0.0;
-          float drift = uTime * (0.04 + uDrift * 0.12);
-          for (int i = 0; i < 3; i++) {
-            float t = mix(entry, exit, (float(i) + 0.5) / 3.0);
-            vec3 p = from + ray * t;
-            vec2 uv = p.xz / uTerrainSpan + 0.5;
-            vec2 wet = texture2D(uMoisture, clamp(uv, 0.0, 1.0)).rg;
-            float valley = smoothstep(0.15, 0.79, max(wet.x * 0.83, wet.y));
-            float rim = 1.0 - smoothstep(23.0, 26.0, max(abs(p.x), abs(p.z)));
-            vec2 flow = p.xz - vec2(drift * 0.55, drift);
-            float wisps = noise(flow * vec2(0.68, 0.31) + vec2(p.y * 1.8, p.y * 1.1));
-            float broad = noise(flow * vec2(0.21, 0.15));
-            float height = smoothstep(-0.08, 0.12, p.y) * (1.0 - smoothstep(0.20, 0.94, p.y));
-            cloud += rim * valley * height * smoothstep(0.18, 0.82, wisps * 0.63 + broad * 0.37);
-          }
-          float opacity = 1.0 - exp(-cloud * uDensity * (exit - entry) * length(ray) / 3.0);
-          gl_FragColor = vec4(mix(scene.rgb, uMistColor, opacity), scene.a);
+          gl_FragColor = sceneDepth >= 1.0 || abs(ray.y) < 0.001
+            ? scene : extendedMist(scene, from + ray * sceneDepth, ray);
         }
       `
     }));
     this.surface = surface;
+    this.details = details;
     this.enabled = false;
-  }
-
-  setMode(mode: GroundMistMode): void {
-    this.mode = mode;
-    this.enabled = mode !== 'off';
-    this.uniforms.uBanks.value = mode === 'banks';
   }
 
   setLandscape(preset: WorldPresetId): void {
@@ -198,14 +178,63 @@ export class GroundMistPass extends ShaderPass {
     this.surface.needsUpdate = true;
   }
 
-  setLook(color: THREE.Color, density: number, drift: number): void {
-    this.uniforms.uMistColor.value.copy(color);
-    this.uniforms.uDensity.value = density;
-    this.uniforms.uDrift.value = drift;
+  /** R: local step up to a ledge. G: shelter from higher surrounding ground.
+   * B: bridge footprint. A: scattered light near luminous landmarks. */
+  updateDetails(buildings: readonly PlacedBuilding[], meshes: ReadonlyMap<string, THREE.Group>): void {
+    const { data, width } = this.details.image as { data: Uint8Array; width: number };
+    const scale = width / this.uniforms.uTerrainSpan.value;
+    if (this.reliefVersion !== this.surface.version) {
+      const heights = this.surface.image.data as Uint8Array;
+      const height = (x: number, z: number) => {
+        const col = THREE.MathUtils.clamp(x, 0, width - 1);
+        const row = THREE.MathUtils.clamp(z, 0, width - 1);
+        return heights[2 * (row * width + col)] * MAX_SURFACE_Y / 255;
+      };
+      // Half-tile samples near a cliff, longer sightlines for a valley.
+      for (let z = 0; z < width; z++) for (let x = 0; x < width; x++) {
+        const i = 4 * (z * width + x);
+        const base = height(x, z);
+        let rise = 0, shelter = 0;
+        for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dz) continue;
+          const near = height(x + dx, z + dz) - base;
+          const far = height(x + 2 * dx, z + 2 * dz) - base;
+          rise = Math.max(rise, near, far * 0.56);
+          shelter += THREE.MathUtils.smoothstep(height(x + 6 * dx, z + 6 * dz) - base, 0.23, 1.15);
+        }
+        data[i] = Math.round(255 * THREE.MathUtils.clamp(rise / 1.5, 0, 1));
+        data[i + 1] = Math.round(255 * Math.min(1, shelter / 3.5));
+      }
+      this.reliefVersion = this.surface.version;
+    }
+    for (let i = 0; i < data.length; i += 4) data[i + 2] = data[i + 3] = 0;
+    for (const b of buildings) {
+      const mesh = meshes.get(b.id);
+      if (!mesh) continue;
+      const bridge = b.type === 'dream_bridge';
+      if (!bridge && b.type !== 'pink_spire' && !(mesh.userData.nightLightPriority >= 2)) continue;
+      const cx = mesh.position.x * scale + width / 2 - 0.5;
+      const cz = mesh.position.z * scale + width / 2 - 0.5;
+      const radius = (bridge ? 1.18 : 2.45) * scale;
+      for (let z = Math.max(0, Math.ceil(cz - radius)); z <= Math.min(width - 1, cz + radius); z++) {
+        for (let x = Math.max(0, Math.ceil(cx - radius)); x <= Math.min(width - 1, cx + radius); x++) {
+          const i = 4 * (z * width + x) + (bridge ? 2 : 3);
+          const weight = 1 - THREE.MathUtils.smoothstep(Math.hypot(x - cx, z - cz) / radius, 0.22, 1);
+          data[i] = Math.max(data[i], Math.round(255 * weight));
+        }
+      }
+    }
+    this.details.needsUpdate = true;
   }
 
-  setTime(elapsed: number): void {
-    this.uniforms.uTime.value = elapsed;
+  setLook(look: MoodLook): void {
+    this.uniforms.uMistColor.value.copy(look.mistColor);
+    this.uniforms.uDensity.value = look.mistDensity;
+    this.uniforms.uGlow.value = look.glow;
+  }
+
+  setTime(windTime: number): void {
+    this.uniforms.uWindTime.value = windTime;
   }
 
   override render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget,
@@ -217,6 +246,7 @@ export class GroundMistPass extends ShaderPass {
 
   override dispose(): void {
     this.surface.dispose();
+    this.details.dispose();
     super.dispose();
   }
 }

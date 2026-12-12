@@ -366,6 +366,7 @@ export function buildShopModule(seed: number, level = 1, ctx?: ShopContext): THR
     const variant = ctx?.shopVariants?.[floor] ?? DEFAULT_SHOP_VARIANT;
     const theme = themesNow()[variant];
     const wall = hostColor !== undefined ? houseWallMaterial(hostColor) : pastelMaterial(theme.wall);
+    if (floor === 0) root.userData.bounceColor = wall.color;
     const frame = pastelMaterial(theme.frame);
     const awning = pastelMaterial(theme.awning);
     const counter = pastelMaterial(theme.counter);

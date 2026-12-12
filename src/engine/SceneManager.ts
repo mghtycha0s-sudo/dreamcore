@@ -6,8 +6,11 @@ import { DreamBloomPass } from './shaders/dreamBloomPass';
 import { WaterReflection, type ReflectionQuality } from './WaterReflection';
 import { WaterLightField } from './WaterLightField';
 import { waterLightFx } from './shaders/waterLight';
+import { IndirectLightField } from './IndirectLightField';
+import { indirectFx } from './shaders/indirectLight';
+import { shimmerFx } from './shaders/materialShimmer';
 import { POOL_WATER_Y } from './builders/poolBuilders';
-import { meshBuilder, setSurrealRedesign, surrealMode } from './redesigns';
+import { hasGardenPlants, meshBuilder, setSurrealRedesign, surrealMode } from './redesigns';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
@@ -59,7 +62,7 @@ import {
 import { createDreamTerrainMaterial, DreamTerrainUniforms } from './shaders/dreamTerrainShader';
 import { createDreamWaterMaterial, createRaisedWaterMaterial, DreamWaterUniforms } from './shaders/dreamWaterShader';
 import { createDreamBackdrop, DreamSkyUniforms } from './shaders/dreamSkyShader';
-import { createDreamGradePass, DreamGradeUniforms } from './shaders/dreamGradeShader';
+import { createDreamGradePass, DreamGradeUniforms, wavePointerNdc } from './shaders/dreamGradeShader';
 import { GroundMistPass } from './shaders/groundMist';
 import { DEFAULT_SHOP_VARIANT, SHOP_TYPE, shopVariantLabel, type ShopVariant } from './shopVariants';
 import { buildShopModule } from './builders/shopModuleBuilder';
@@ -156,15 +159,22 @@ const HOLD_TO_GRAB_MS = 220;
 const HOLD_MOVE_TOLERANCE = 6;
 export const DEFAULT_GRAPHICS_OPTIONS = {
   waterLight: true,
-  wanderLight: true,
+  indirectLight: true,
+  extendedMist: true,
+  materialShimmer: true,
+  lightBalance: true,
+  softMeadow: true,
+  softVegetation: true,
+  autoVegetation: true,
+  shoreGrass: true,
   dayGlow: false,
   antialias: true,
   contactShadows: true,
   vignette: true,
   dreamGrade: true,
-  lightRays: true,
   colorDrift: false,
   prismLight: false,
+  dreamWaves: false,
   /** Building redesign A/B preview: true = "Surreal-Test", false = "Original". */
   surrealRedesign: true
 };
@@ -237,6 +247,7 @@ export class SceneManager {
   private bloomPass: DreamBloomPass;
   private mistPass: GroundMistPass;
   private mistSurfaceDirty = true;
+  private mistDetailsDirty = true;
   private gtaoPass: DreamGTAOPass;
   private gradePass: ShaderPass;
   private readonly fxaaPass = new ShaderPass(FXAAShader);
@@ -282,6 +293,7 @@ export class SceneManager {
   private waterUniforms: DreamWaterUniforms;
   private reflection: WaterReflection;
   private readonly waterLight = new WaterLightField();
+  private readonly indirectLight = new IndirectLightField();
   private readonly reflectionExcluded: THREE.Object3D[] = [];
   private readonly buildingWater: THREE.Object3D[] = [];
   private skyUniforms: DreamSkyUniforms;
@@ -300,7 +312,6 @@ export class SceneManager {
   private dreamers = new DreamerSystem();
   private nextDreamerInfo = 0;
   private followPoint = new THREE.Vector3();
-  private rayDir3 = new THREE.Vector3();
 
   private renderKeys = new Map<string, string>();
   private lastResolver: AdjacencyResolver | null = null;
@@ -340,6 +351,8 @@ export class SceneManager {
   private previewRotation = 0;
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
+  private screenPointer = new THREE.Vector2();
+  private wavePointer = new THREE.Vector2();
   private hasPointer = false;
   private hoveredGrid = { gx: -1, gz: -1 };
 
@@ -573,7 +586,7 @@ export class SceneManager {
     this.scene.add(this.raisedWaterMesh, this.fallSheets, this.fallFoam, this.fallSpray);
 
     // 8. Buildings and shared prop batches
-    this.propManager = new InstancedPropManager();
+    this.propManager = new InstancedPropManager(this.graphicsOptions.softVegetation);
     this.scene.add(this.buildingsGroup, this.buildingBatches.root);
     this.scene.add(this.propManager.root);
 
@@ -758,11 +771,6 @@ export class SceneManager {
     this.animate();
   }
 
-  public setMistEnabled(enabled: boolean): void {
-    this.mistPass.setMode(enabled ? 'banks' : 'off');
-    this.updateMistSurface();
-  }
-
   public setReflectionQuality(quality: ReflectionQuality): void {
     this.reflection.setQuality(quality);
   }
@@ -802,8 +810,40 @@ export class SceneManager {
   public setGraphicsOption(option: GraphicsOption, enabled: boolean): void {
     this.graphicsOptions[option] = enabled;
     switch (option) {
-      case 'wanderLight':
-        cloudFx.uWanderLight.value = enabled;
+      case 'autoVegetation':
+      case 'shoreGrass':
+        this.propManager.setVegetationVisibility(this.graphicsOptions.autoVegetation, this.graphicsOptions.shoreGrass);
+        this.shadowStale = true;
+        this.reflection.invalidate();
+        break;
+      case 'softVegetation':
+        if (enabled === this.propManager.softVegetation) break;
+        this.scene.remove(this.propManager.root);
+        this.propManager.dispose();
+        this.propManager = new InstancedPropManager(enabled);
+        this.propManager.setVegetationVisibility(this.graphicsOptions.autoVegetation, this.graphicsOptions.shoreGrass);
+        this.scene.add(this.propManager.root);
+        this.cachedGhostKey = '';
+        this.syncObjects({});
+        this.updateHoverAndPreview();
+        break;
+      case 'softMeadow':
+        indirectFx.uSoftMeadow.value = enabled;
+        this.reflection.invalidate();
+        break;
+      case 'lightBalance':
+        this.applyAtmosphere();
+        this.reflection.invalidate();
+        break;
+      case 'materialShimmer':
+        shimmerFx.uMaterialShimmer.value = enabled;
+        this.reflection.invalidate();
+        break;
+      case 'extendedMist':
+        this.mistPass.enabled = enabled;
+        break;
+      case 'indirectLight':
+        indirectFx.uIndirectLight.value = enabled;
         this.reflection.invalidate();
         break;
       case 'waterLight':
@@ -831,10 +871,10 @@ export class SceneManager {
         cloudFx.uColorDrift.value = enabled;
         break;
       case 'prismLight':
-        this.gradeUniforms.uPrismLight.value = Number(enabled);
+        this.gradeUniforms.uPrismLight.value = enabled ? 1.75 : 0;
         break;
-      case 'lightRays':
-        this.applyAtmosphere();
+      case 'dreamWaves':
+        this.updateWaveStrength(this.world.getData().atmosphere.windStrength);
         break;
       case 'surrealRedesign':
         // Only the 3D look is rebuilt; the world state stays untouched
@@ -909,7 +949,7 @@ export class SceneManager {
   private buildToolPreview(def: BuildingDefinition, seed: number, level: number, upperSection = false): THREE.Group {
     return def.id === SHOP_TYPE
       ? buildShopModule(seed, level, { shopVariants: [this.shopVariant], upperSection })
-      : meshBuilder(def, this.designFor(def.id))(seed, level);
+      : meshBuilder(def, this.designFor(def.id), this.graphicsOptions.softVegetation)(seed, level);
   }
 
   public getActiveTool(): ToolId | null {
@@ -934,6 +974,18 @@ export class SceneManager {
   }
 
   private updateBuildingDrawMatrices(): void {
+    // Both the animation and screenshot paths arrive here after all world edits.
+    if (this.mistPass.enabled) {
+      if (this.mistSurfaceDirty) this.updateMistSurface();
+      if (this.mistDetailsDirty) {
+        this.mistPass.updateDetails(this.world.getData().buildings, this.buildingMeshes);
+        this.mistDetailsDirty = false;
+      }
+    }
+    if (indirectFx.uIndirectLight.value && this.indirectLight.dirty && this.lastResolver) {
+      this.indirectLight.update(this.world.getData(), this.buildingsGroup, this.lastResolver.occupancy,
+        (x, z) => this.groundAt(x, z));
+    }
     this.buildingsGroup.updateMatrixWorld();
     this.buildingBatches.update();
   }
@@ -1330,9 +1382,23 @@ export class SceneManager {
 
   private updatePointerNdc(e: PointerEvent): void {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    this.screenPointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    this.screenPointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    wavePointerNdc(this.screenPointer, this.gradeUniforms, this.pointerNdc);
     this.hasPointer = true;
+  }
+
+  private refreshWavePointer(): boolean {
+    if (!this.hasPointer) return false;
+    if (!this.gradeUniforms.uWavePixels.value && this.pointerNdc.equals(this.screenPointer)) return false;
+    wavePointerNdc(this.screenPointer, this.gradeUniforms, this.wavePointer);
+    // Refresh a stationary preview only after half a pixel of movement.
+    const texel = this.gradeUniforms.uTexel.value;
+    if (this.gradeUniforms.uWavePixels.value &&
+        Math.abs(this.wavePointer.x - this.pointerNdc.x) < texel.x &&
+        Math.abs(this.wavePointer.y - this.pointerNdc.y) < texel.y) return false;
+    this.pointerNdc.copy(this.wavePointer);
+    return true;
   }
 
   private raycastWorldPlane(planeY: number): THREE.Vector3 | null {
@@ -1470,6 +1536,8 @@ export class SceneManager {
   private paintToPointer(): void {
     const stroke = this.stroke;
     if (!stroke) return;
+    // A wave passing under a stationary brush must not paint another cell on release.
+    if (stroke.last && stroke.last.screenX === this.screenPointer.x && stroke.last.screenY === this.screenPointer.y) return;
     const hit = this.raycastGround();
     if (!hit) return;
     if (!stroke.last && isSlideTrack(stroke.tool)) {
@@ -1483,7 +1551,7 @@ export class SceneManager {
     const end: BrushPoint = {
       x: hit.x + HALF_GRID + (stroke.slideOffset?.x ?? 0),
       z: hit.z + HALF_GRID + (stroke.slideOffset?.z ?? 0),
-      screenX: this.pointerNdc.x, screenY: this.pointerNdc.y
+      screenX: this.screenPointer.x, screenY: this.screenPointer.y
     };
     const cells = crossedTiles(stroke.last ?? end, end).filter(({ gx, gz }) => {
       const index = cellIndex(gx, gz);
@@ -2148,7 +2216,8 @@ export class SceneManager {
       const target = this.world.getBuildingAt(gx, gz)!;
       const ctx = this.lastResolver?.contexts.get(target.id);
       const center = gridToWorldCenter(gx, gz);
-      this.ensureGhostModel(`${def.id}_replace_${target.id}_${JSON.stringify(ctx)}`, () => meshBuilder(def, target.design)(target.seed, 1, ctx));
+      this.ensureGhostModel(`${def.id}_replace_${target.id}_${JSON.stringify(ctx)}`, () =>
+        meshBuilder(def, target.design, this.graphicsOptions.softVegetation)(target.seed, 1, ctx));
       this.setGhostColors(true, true);
       this.ghostPadMesh.scale.set(0.98, 1, 0.98);
       this.ghostRoot.position.set(center.x, planeY, center.z);
@@ -2279,6 +2348,7 @@ export class SceneManager {
   }
 
   private rebuildTerrain(): void {
+    this.indirectLight.dirty = true;
     this.waterLight.dirty = true;
     this.shadowStale = true;
     const data = this.world.getData();
@@ -2314,11 +2384,10 @@ export class SceneManager {
     }
     this.ambient.rebuildSpecks(data.waterMask, (x, z) => this.groundAt(x, z));
     this.mistSurfaceDirty = true;
-    this.updateMistSurface();
+    this.mistDetailsDirty = true;
   }
 
   private updateMistSurface(): void {
-    if (!this.mistSurfaceDirty || this.mistPass.mode !== 'banks') return;
     const data = this.world.getData();
     const preset = this.world.getPreset();
     this.mistPass.updateSurface((x, z) => {
@@ -2382,6 +2451,8 @@ export class SceneManager {
   }
 
   private collectAnimatedSceneNodes(): void {
+    this.mistDetailsDirty = true;
+    this.indirectLight.dirty = true;
     this.waterLight.dirty = true;
     this.windCrowns = [];
     this.floatingOrbs = [];
@@ -2460,8 +2531,10 @@ export class SceneManager {
     const bbox = new THREE.Box3();
     for (const b of data.buildings) {
       const ctx = resolver.contexts.get(b.id)!;
+      const planted = b.type === 'dream_path' ? ctx.cluster2x2?.isAnchor && ctx.cluster2x2.variant === 1 : hasGardenPlants(b.type);
       const key = JSON.stringify([b.type, b.gridX, b.gridZ, this.world.getLevelAt(b.gridX, b.gridZ),
-        b.level, b.storeys, b.shopVariants, b.seed, b.design, ctx, surrealMode()]);
+        b.level, b.storeys, b.shopVariants, b.seed, b.design, ctx, surrealMode(),
+        planted && this.graphicsOptions.softVegetation]);
       if (key === this.renderKeys.get(b.id)) continue;
       const old = this.buildingMeshes.get(b.id);
       if (old) this.removeBuildingMesh(b.id, old);
@@ -2543,7 +2616,8 @@ export class SceneManager {
 
     const fp = getEffectiveFootprint(def, b.rotation);
     const center = gridToWorldCenter(b.gridX, b.gridZ, fp.w, fp.d);
-    const group = adjacency.sections ? new THREE.Group() : meshBuilder(def, b.design)(b.seed, b.level, adjacency);
+    const group = adjacency.sections ? new THREE.Group() :
+      meshBuilder(def, b.design, this.graphicsOptions.softVegetation)(b.seed, b.level, adjacency);
     for (const section of adjacency.sections ?? []) {
       const sectionDef = getBuildingDefinition(section.type)!;
       const mesh = sectionDef.buildMesh(b.seed, section.level, section.context);
@@ -2576,7 +2650,8 @@ export class SceneManager {
 
   private applyAtmosphere(): void {
     const { timeOfDay, windStrength } = this.world.getData().atmosphere;
-    const look = moodLook(timeOfDay);
+    const look = moodLook(timeOfDay, this.graphicsOptions.lightBalance);
+    indirectFx.uLightBalance.value = this.graphicsOptions.lightBalance;
 
     this.currentGlow = look.glow;
     this.activeLightDir.copy(look.sunDir);
@@ -2603,7 +2678,10 @@ export class SceneManager {
     dreamFxUniforms.uMood.value = timeOfDay;
     // Cloud shadows only read where there is a sun to cast them
     cloudFx.uCloudShadow.value = 0.5 * (1 - look.night) * Math.min(1, look.sunIntensity / 2.2);
-    cloudFx.uWanderTint.value.copy(look.wanderTint);
+    indirectFx.uBounceNight.value = look.night;
+    shimmerFx.uShimmerSun.value.copy(look.sunDir).normalize();
+    shimmerFx.uShimmerLight.value.copy(look.sunColor).lerp(look.mistColor, 0.53)
+      .multiplyScalar(1 - 0.60 * look.night);
 
     this.skyUniforms.uTop.value.copy(look.skyTop);
     this.skyUniforms.uBottom.value.copy(look.skyBottom);
@@ -2630,10 +2708,8 @@ export class SceneManager {
     this.terrainUniforms.uNightTint.value = look.night;
 
     this.gradeUniforms.uTint.value.copy(look.gradeTint);
-    this.gradeUniforms.uRays.value = this.graphicsOptions.lightRays ? look.rays : 0;
-    this.gradeUniforms.uRayColor.value.copy(look.sunColor);
 
-    this.mistPass.setLook(look.mistColor, look.mistDensity, windStrength);
+    this.mistPass.setLook(look);
     this.atmosphere.setLook({
       orbGlow: look.glow,
       dustColor: look.dustColor,
@@ -2751,10 +2827,20 @@ export class SceneManager {
     report((1 - nearest / range) ** 2, pan);
   }
 
+  private updateWaveStrength(drift: number): void {
+    const zoom = THREE.MathUtils.smoothstep(this.camera.zoom, 1.35, 3.15);
+    // At the default 40% drift the overview moves by about three CSS pixels.
+    const amplitudeCssPixels = 7.5 * drift * (1 - 0.8 * zoom);
+    this.gradeUniforms.uWavePixels.value = this.graphicsOptions.dreamWaves
+      ? amplitudeCssPixels * this.renderer.getPixelRatio()
+      : 0;
+  }
+
   private animate = (): void => {
     this.animFrameId = requestAnimationFrame(this.animate);
 
-    const dt = Math.min(0.05, this.clock.getDelta());
+    const frameSeconds = this.clock.getDelta();
+    const dt = Math.min(0.05, frameSeconds);
     const elapsed = this.clock.elapsedTime;
 
     if (this.hasLogicalCamState) {
@@ -2791,7 +2877,11 @@ export class SceneManager {
 
     this.skyMesh.position.copy(this.logicalTarget);
 
-    if (panned && this.hasPointer) {
+    const wind = this.world.getData().atmosphere.windStrength;
+    this.gradeUniforms.uTime.value = elapsed;
+    if (this.graphicsOptions.dreamWaves) this.updateWaveStrength(wind);
+    const waveMoved = this.refreshWavePointer();
+    if (this.hasPointer && (panned || (waveMoved && (this.activeTool !== null || this.draggingBuilding)))) {
       if (this.draggingBuilding) {
         if (this.draggingBuilding.hasMoved) this.updateDraggingState();
       } else {
@@ -2815,6 +2905,10 @@ export class SceneManager {
     }
 
     this.terrainUniforms.uTime.value = elapsed;
+    if (this.graphicsOptions.softMeadow) {
+      // Orthographic zoom controls apparent size regardless of camera distance or device DPR.
+      this.terrainUniforms.uMeadowDetail.value = THREE.MathUtils.smoothstep(this.camera.zoom, 1.35, 3.15);
+    }
     this.waterUniforms.uTime.value = elapsed;
     if (waterLightFx.uWaterLight.value) {
       waterLightFx.uWaterLightTime.value = this.cloudClock * 0.55;
@@ -2823,25 +2917,18 @@ export class SceneManager {
           this.lastResolver.occupancy);
       }
     }
-    this.mistPass.setTime(elapsed);
+    if (this.mistPass.enabled) this.mistPass.setTime(this.cloudClock);
     this.skyUniforms.uTime.value = elapsed;
     this.frameTime.value = elapsed;
     dreamFxUniforms.uTime.value = elapsed;
-    this.cloudClock += dt * (0.6 + this.world.getData().atmosphere.windStrength);
+    this.cloudClock += dt * (0.6 + wind);
     cloudFx.uCloudTime.value = this.cloudClock;
     cloudFx.uColorDriftTime.value = elapsed;
-    this.gradeUniforms.uTime.value = elapsed;
-    // Light shafts travel the way the mood light falls, as seen from the current camera angle
-    this.rayDir3.copy(this.activeLightDir).negate().transformDirection(this.camera.matrixWorldInverse);
-    if (Math.hypot(this.rayDir3.x, this.rayDir3.y) > 0.05) {
-      this.gradeUniforms.uRayDir.value.set(this.rayDir3.x, this.rayDir3.y).normalize();
-    }
 
     if (this.ghostRoot.visible) {
       this.ghostRingMat.opacity = 0.24 + Math.sin(elapsed * 4.5) * 0.08;
     }
 
-    const wind = this.world.getData().atmosphere.windStrength;
     this.propManager.update(elapsed, wind);
 
     const swayAmp = 0.022 + wind * 0.09;
@@ -2974,6 +3061,7 @@ export class SceneManager {
     this.fxaaPass.dispose();
     this.reflection.dispose();
     this.waterLight.dispose();
+    this.indirectLight.dispose();
     this.waterUniforms.uFlowMap.value.dispose();
     this.mistPass.dispose();
     this.composer.dispose();

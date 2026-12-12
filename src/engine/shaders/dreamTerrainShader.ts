@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { HALF_GRID } from '../../state/worldState';
-import { getDreamTexture } from '../textures/pixelTextureFactory';
 import { CLOUD_SHADOW_GLSL, cloudFx, withDriftingLight } from './cloudShadow';
 import { addWaterLight, waterLightFx } from './waterLight';
+import { addIndirectLight, indirectFx } from './indirectLight';
 
 export interface DreamTerrainUniforms {
   uMoistureMap: { value: THREE.DataTexture };
@@ -13,14 +13,14 @@ export interface DreamTerrainUniforms {
   uTime: { value: number };
   uVolcano: { value: THREE.Vector3 };
   uNightTint: { value: number };
+  uMeadowDetail: { value: number };
   uContactShade: { value: number };
-  /** Test look "Helle Terrassenwände": 0 dark violet rock, 1 light rosy stone on terrace walls. */
 }
 
 const GLSL_HELPERS = /* glsl */ `
   varying vec3 vWorldPos;
   uniform sampler2D uMoistureMap;
-  uniform sampler2D uRockMap;
+  varying vec2 vStone;
   uniform float uTerrainSpan;
   uniform float uGridOpacity;
   uniform vec2 uHoverPos;
@@ -28,6 +28,7 @@ const GLSL_HELPERS = /* glsl */ `
   uniform float uTime;
   uniform vec3 uVolcano;
   uniform float uNightTint;
+  uniform float uMeadowDetail;
   uniform float uContactShade;
 
   float hash21(vec2 p) {
@@ -47,6 +48,32 @@ const GLSL_HELPERS = /* glsl */ `
     mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
     for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = rot * p * 2.04 + vec2(17.1, 31.7); a *= 0.5; }
     return v;
+  }
+
+  vec3 softMeadow(vec2 pos, float moisture, float macro, float detail, float pixelWidth) {
+    // Keep the broad, quiet patches even with the richer summer greens.
+    vec3 base = uLightBalance ? vec3(0.115, 0.415, 0.136) : vec3(0.135, 0.42, 0.30);
+    vec3 sunny = uLightBalance ? vec3(0.285, 0.57, 0.155) : vec3(0.27, 0.56, 0.285);
+    vec3 bank = uLightBalance ? vec3(0.073, 0.315, 0.153) : vec3(0.085, 0.335, 0.26);
+    vec3 meadow = mix(base, sunny, smoothstep(0.24, 0.77, macro));
+    meadow = mix(meadow, bank, smoothstep(0.16, 0.90, moisture) * 0.82);
+    meadow *= 1.0 + (detail - 0.47) * 0.085;
+
+    // The existing detail field defines little drifts of flowers. Jitter their centres
+    // in world space and soften each silhouette over a pixel as the camera moves.
+    if (uMeadowDetail > 0.0) {
+      float flowerMask = smoothstep(0.55, 0.71, detail) * (1.0 - smoothstep(0.48, 0.72, moisture));
+      vec2 p = pos * 6.0;
+      vec2 cell = floor(p);
+      float seed = hash21(cell);
+      vec2 center = 0.5 + (vec2(hash21(cell + 3.1), hash21(cell + 7.7)) - 0.5) * 0.34;
+      float radius = mix(0.19, 0.265, seed);
+      float aa = clamp(3.0 * pixelWidth, 0.025, 0.14);
+      float bloom = 1.0 - smoothstep(radius - aa, radius + aa, length(fract(p) - center));
+      vec3 petals = mix(vec3(0.98, 0.66, 0.73), vec3(1.0, 0.9, 0.64), step(0.83, seed));
+      meadow = mix(meadow, petals, 0.70 * uMeadowDetail * flowerMask * step(0.65, seed) * bloom);
+    }
+    return meadow;
   }
 `;
 
@@ -68,20 +95,23 @@ export function createDreamTerrainMaterial(
     uTime: { value: 0.0 },
     uVolcano: { value: new THREE.Vector3(volcano.x, volcano.z, volcano.radius) },
     uNightTint: { value: 0 },
+    uMeadowDetail: { value: 0 },
     uContactShade: { value: 1 }
   };
 
   const material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0 });
 
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, uniforms, cloudFx, waterLightFx);
-    shader.uniforms.uRockMap = { value: getDreamTexture('mossRock') };
+    Object.assign(shader.uniforms, uniforms, cloudFx, waterLightFx, indirectFx);
 
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
-         varying vec3 vWorldPos;`)
+         varying vec3 vWorldPos;
+         attribute float aWallHeight;
+         varying vec2 vStone;`)
       .replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
-         vWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
+         vWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+         vStone = vec2(aWallHeight, normal.y);`);
 
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
@@ -96,31 +126,40 @@ export function createDreamTerrainMaterial(
         float bankWetness = mData.g;
         float inPlayable = 1.0 - step(${HALF_GRID.toFixed(1)}, max(abs(vWorldPos.x), abs(vWorldPos.z)));
 
-        float macro = fbm(vWorldPos.xz * 0.12);
-        float detail = fbm(vWorldPos.xz * 0.9 + vec2(5.2, -3.1));
-        float fine = vnoise(vWorldPos.xz * 9.0);
-
-        // Saturated moss meadow with sunlit yellow-green tips and deep lush hollows.
-        vec3 mossDeep  = vec3(0.05, 0.22, 0.08);
-        vec3 moss      = vec3(0.13, 0.40, 0.11);
-        vec3 mossLight = vec3(0.34, 0.60, 0.12);
-        vec3 meadow = mix(moss, mossLight, smoothstep(0.35, 0.75, macro) * 0.75);
-        meadow = mix(meadow, mossDeep, smoothstep(0.25, 0.9, moisture) * 0.55);
-        meadow *= 0.9 + 0.2 * detail + (fine - 0.5) * 0.08;
-        // Tiny pale flower specks scattered through the grass
-        float flower = step(0.985, hash21(floor(vWorldPos.xz * 14.0))) * step(moisture, 0.7);
-        meadow = mix(meadow, vec3(0.95, 0.78, 0.86), flower * 0.7);
-
-        // Steep faces become dark, slightly violet rock with moss clinging on top.
         vec3 dx = dFdx(vWorldPos), dy = dFdy(vWorldPos);
+        float macro = fbm(vWorldPos.xz * (uSoftMeadow ? 0.085 : 0.12));
+        float detail = fbm(vWorldPos.xz * 0.9 + vec2(5.2, -3.1));
+        vec3 meadow;
+        if (uSoftMeadow) {
+          meadow = softMeadow(vWorldPos.xz, moisture, macro, detail, max(length(dx.xz), length(dy.xz)));
+        } else {
+          float fine = vnoise(vWorldPos.xz * 9.0);
+          vec3 mossDeep  = vec3(0.05, 0.22, 0.08);
+          vec3 moss      = vec3(0.13, 0.40, 0.11);
+          vec3 mossLight = vec3(0.34, 0.60, 0.12);
+          meadow = mix(moss, mossLight, smoothstep(0.35, 0.75, macro) * 0.75);
+          meadow = mix(meadow, mossDeep, smoothstep(0.25, 0.9, moisture) * 0.55);
+          meadow *= 0.9 + 0.2 * detail + (fine - 0.5) * 0.08;
+          float flower = step(0.985, hash21(floor(vWorldPos.xz * 14.0))) * step(moisture, 0.7);
+          meadow = mix(meadow, vec3(0.95, 0.78, 0.86), flower * 0.7);
+        }
+
         vec3 faceN = normalize(cross(dx, dy));
-        float steep = smoothstep(0.82, 0.58, abs(faceN.y));
-        vec3 an = abs(faceN);
-        vec2 rockUv = an.y >= max(an.x, an.z) ? vWorldPos.xz : (an.x > an.z ? vWorldPos.zy : vWorldPos.xy);
-        vec3 rockTex = texture2D(uRockMap, rockUv * 0.45).rgb;
-        vec3 rock = rockTex * vec3(0.46, 0.44, 0.52);
-        float heightRock = smoothstep(1.4, 3.2, vWorldPos.y) * (1.0 - inPlayable);
-        float rockMask = clamp(max(steep, heightRock * 0.65), 0.0, 1.0);
+        // Interpolated slope keeps grass from breaking into isolated triangles
+        // across a ridge. Retain the low banks and grassy plateau tops.
+        float steep = 1.0 - smoothstep(0.62, 0.84, abs(vStone.y));
+        float high = smoothstep(0.94, 1.82, vWorldPos.y + (detail - 0.47) * 0.45) * (1.0 - inPlayable);
+        float rockMask = max(steep, high);
+        vec3 rock = mix(vec3(0.20, 0.20, 0.31), vec3(0.335, 0.315, 0.415),
+                        smoothstep(0.45, 4.7, vWorldPos.y));
+        if (vStone.x > 0.0) {
+          // Match the old moss rock's dark midtone without its high-frequency speckle.
+          rockMask = 1.0;
+          rock = mix(vec3(0.078, 0.076, 0.097), vec3(0.148, 0.136, 0.158),
+                     smoothstep(0.28, 1.0, vStone.x));
+          rock += vec3(0.024, 0.019, 0.018) * smoothstep(0.90, 1.0, vStone.x);
+        }
+        rock *= 1.0 + 0.21 * (detail - 0.47) + 0.155 * (abs(faceN.y) - 0.5);
         // Pink volcano body with a darker crater
         float dv = length(vWorldPos.xz - uVolcano.xy) / uVolcano.z;
         float volcanoMask = smoothstep(1.0, 0.55, dv) * smoothstep(0.8, 1.6, vWorldPos.y);
@@ -171,7 +210,8 @@ export function createDreamTerrainMaterial(
           float pulse = 0.5 + 0.5 * sin(uTime * (0.6 + gr * 1.4) + gr * 30.0);
           vec3 tint = mix(vec3(0.45, 1.0, 0.75), vec3(0.85, 0.7, 1.0), step(0.6, hash21(gc + 9.3)));
           float rockFree = 1.0 - smoothstep(1.4, 2.6, vWorldPos.y);
-          totalEmissiveRadiance += tint * speck * step(0.82, gr) * pulse * levelGround * rockFree * smoothstep(0.05, 0.6, uNightTint) * 1.6;
+          float glow = uSoftMeadow ? mix(0.15, 1.25, uMeadowDetail) : 1.6;
+          totalEmissiveRadiance += tint * speck * step(0.82, gr) * pulse * levelGround * rockFree * smoothstep(0.05, 0.6, uNightTint) * glow;
         }
         `)
       .replace('#include <roughnessmap_fragment>', /* glsl */ `
@@ -187,8 +227,9 @@ export function createDreamTerrainMaterial(
         `);
     shader.fragmentShader = withDriftingLight(shader.fragmentShader, 'vWorldPos');
     shader.fragmentShader = addWaterLight(shader.fragmentShader, 'vWorldPos', true);
+    shader.fragmentShader = addIndirectLight(shader.fragmentShader, 'vWorldPos');
   };
 
-  material.customProgramCacheKey = () => 'dreamcore-meadow-terrain-v3';
+  material.customProgramCacheKey = () => 'dreamcore-meadow-terrain-v6';
   return { material, uniforms };
 }

@@ -16,11 +16,24 @@ export interface DreamGradeUniforms {
   uSplitTone: { value: number };
   uShadowTint: { value: THREE.Color };
   uHighlightTint: { value: THREE.Color };
-  /** Soft light shafts across the frame, travelling in uRayDir (screen space). */
-  uRays: { value: number };
-  uRayDir: { value: THREE.Vector2 };
-  uRayColor: { value: THREE.Color };
   uPrismLight: { value: number };
+  uWavePixels: { value: number };
+}
+
+/** Map a screen pointer to the scene sample under it. Mirrors the sceneUv calculation below. */
+export function wavePointerNdc(screen: THREE.Vector2, grade: DreamGradeUniforms, target: THREE.Vector2): void {
+  target.copy(screen);
+  const pixels = grade.uWavePixels.value;
+  if (!pixels) return;
+  const x = screen.x * 0.5 * grade.uAspect.value;
+  const y = screen.y * 0.5;
+  const t = grade.uTime.value;
+  const swell = Math.sin(3.2 * x + 8.6 * y - 0.51 * t);
+  const drift = Math.sin(7.5 * x - 2.6 * y + 0.43 * t + 0.45 * swell);
+  const border = 0.5 * (1 - Math.max(Math.abs(screen.x), Math.abs(screen.y)));
+  const scale = 2 * pixels * THREE.MathUtils.smoothstep(border, 0, 0.04);
+  target.x += (0.82 * swell - 0.20 * drift) * scale * grade.uTexel.value.x;
+  target.y += (0.26 * swell + 0.54 * drift) * scale * grade.uTexel.value.y;
 }
 
 /**
@@ -41,17 +54,11 @@ const GRADE_FRAG = /* glsl */ `
   uniform float uSplitTone;
   uniform vec3 uShadowTint;
   uniform vec3 uHighlightTint;
-  uniform float uRays;
-  uniform vec2 uRayDir;
-  uniform vec3 uRayColor;
   uniform float uPrismLight;
+  uniform float uWavePixels;
   varying vec2 vUv;
 
   float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-  float noise1(float x) {
-    float i = floor(x), f = fract(x);
-    return mix(hash(vec2(i, 3.7)), hash(vec2(i + 1.0, 3.7)), f * f * (3.0 - 2.0 * f));
-  }
 
   float paleHighlight(vec3 color) {
     float brightest = max(max(color.r, color.g), color.b);
@@ -61,11 +68,21 @@ const GRADE_FRAG = /* glsl */ `
 
   void main() {
     vec2 c = vUv - 0.5;
+    vec2 sceneUv = vUv;
+    if (uWavePixels > 0.0) {
+      // Move all scene samples together. Taper at the frame to avoid stretching edge pixels.
+      vec2 p = c * vec2(uAspect, 1.0);
+      float swell = sin(dot(p, vec2(3.2, 8.6)) - uTime * 0.51);
+      float drift = sin(dot(p, vec2(7.5, -2.6)) + uTime * 0.43 + 0.45 * swell);
+      vec2 wave = vec2(0.82 * swell - 0.20 * drift, 0.26 * swell + 0.54 * drift);
+      float border = 0.5 - max(abs(c.x), abs(c.y));
+      sceneUv += wave * uTexel * uWavePixels * smoothstep(0.0, 0.04, border);
+    }
     // Lens-like colour fringing that only appears towards the frame edge
     float edge = smoothstep(0.25, 0.75, length(c * vec2(uAspect, 1.0)));
     vec2 shift = c * uAberration * edge;
-    vec4 src = texture2D(tDiffuse, vUv);
-    vec3 col = vec3(texture2D(tDiffuse, vUv + shift).r, src.g, texture2D(tDiffuse, vUv - shift).b);
+    vec4 src = texture2D(tDiffuse, sceneUv);
+    vec3 col = vec3(texture2D(tDiffuse, sceneUv + shift).r, src.g, texture2D(tDiffuse, sceneUv - shift).b);
 
     // Tilt-shift: a sharp horizontal band through the middle, soft focus above and below,
     // which is what makes the island read as a tabletop miniature.
@@ -78,7 +95,7 @@ const GRADE_FRAG = /* glsl */ `
         float fi = float(i);
         float a = fi * 2.39996;
         float r = sqrt((fi + 0.5) / 16.0);
-        acc += texture2D(tDiffuse, vUv + vec2(cos(a), sin(a)) * r * blur * uTexel * 6.0).rgb;
+        acc += texture2D(tDiffuse, sceneUv + vec2(cos(a), sin(a)) * r * blur * uTexel * 6.0).rgb;
       }
       col = mix(col, acc / 16.0, smoothstep(0.0, 0.5, blur));
     }
@@ -90,18 +107,6 @@ const GRADE_FRAG = /* glsl */ `
     col *= mix(vec3(1.0), uShadowTint, lows * uSplitTone);
     col *= mix(vec3(1.0), uHighlightTint, highs * uSplitTone);
 
-    // Light shafts: soft bands along the light's screen direction, strongest on the sun's side
-    if (uRays > 0.0005) {
-      vec2 p = c * vec2(uAspect, 1.0);
-      vec2 d = uRayDir;
-      float across = dot(p, vec2(-d.y, d.x));
-      float along = dot(p, d);
-      float bands = smoothstep(0.32, 0.82, noise1(across * 5.0 + uTime * 0.035))
-                  * (0.55 + 0.45 * noise1(across * 14.0 - uTime * 0.05 + 7.3));
-      float fall = 1.0 - smoothstep(-0.75, 0.85, along);
-      col += uRayColor * bands * fall * uRays * (0.4 + 0.6 * smoothstep(0.0, 0.8, lum));
-    }
-
     if (uPrismLight > 0.0) {
       vec2 p = c * vec2(uAspect, 1.0);
       float phase = p.x * 7.3 + p.y * 5.2 + sin(p.y * 7.0 - uTime * 0.14) * 1.3 + uTime * 0.17;
@@ -109,9 +114,9 @@ const GRADE_FRAG = /* glsl */ `
       vec2 direction = vec2(cos(phase * 0.6), sin(phase * 0.6)) * uTexel * 3.2;
       // Separate highlight channels on both sides of their source. White stays luminous at its centre.
       vec3 bleed = vec3(
-        paleHighlight(texture2D(tDiffuse, vUv + direction).rgb),
-        paleHighlight(texture2D(tDiffuse, vUv + vec2(-direction.y, direction.x)).rgb),
-        paleHighlight(texture2D(tDiffuse, vUv - direction).rgb)
+        paleHighlight(texture2D(tDiffuse, sceneUv + direction).rgb),
+        paleHighlight(texture2D(tDiffuse, sceneUv + vec2(-direction.y, direction.x)).rgb),
+        paleHighlight(texture2D(tDiffuse, sceneUv - direction).rgb)
       );
       float highlight = paleHighlight(src.rgb);
       vec3 fringe = max(bleed - highlight, 0.0);
@@ -142,10 +147,8 @@ export function createDreamGradePass(): { pass: ShaderPass; uniforms: DreamGrade
     uSplitTone: { value: 1 },
     uShadowTint: { value: new THREE.Color(0.88, 0.8, 1.2) },
     uHighlightTint: { value: new THREE.Color(1.12, 0.96, 0.95) },
-    uRays: { value: 0 },
-    uRayDir: { value: new THREE.Vector2(0.7, -0.7) },
-    uRayColor: { value: new THREE.Color(1, 0.9, 0.8) },
-    uPrismLight: { value: 0 }
+    uPrismLight: { value: 0 },
+    uWavePixels: { value: 0 }
   };
   const pass = new ShaderPass({
     uniforms,

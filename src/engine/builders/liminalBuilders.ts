@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { withWaterLight } from '../shaders/cloudShadow';
+import { withMaterialShimmer } from '../shaders/materialShimmer';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { AdjacencyContext } from '../AdjacencyResolver';
 import { createRng } from '../../utils/prng';
@@ -16,7 +17,7 @@ import {
   sharedLampMaterial,
   spillMaterial
 } from './buildingBuilders';
-import { buildCypressGeometry, groveMaterials } from './natureBuilder';
+import { addGardenCypress, groveMaterials } from './natureBuilder';
 
 // Liminal additions: places that feel familiar, empty and slightly wrong.
 // Custom ShaderMaterials are added straight to the group (never batched).
@@ -90,7 +91,9 @@ export function poolWaterMaterial(park = false): THREE.ShaderMaterial {
 
 let chromeMat: THREE.MeshStandardMaterial | undefined;
 export function chromeMaterial(): THREE.MeshStandardMaterial {
-  return chromeMat ??= new THREE.MeshStandardMaterial({ color: 0xe3e8f2, metalness: 0.85, roughness: 0.22 });
+  return chromeMat ??= withMaterialShimmer(new THREE.MeshStandardMaterial({
+    color: 0xe3e8f2, metalness: 0.85, roughness: 0.22
+  }), 'metal');
 }
 
 let tileMat: THREE.MeshStandardMaterial | undefined;
@@ -113,7 +116,9 @@ export function poolTileMaterial(): THREE.MeshStandardMaterial {
   tex.generateMipmaps = true;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
-  return tileMat = withWaterLight(new THREE.MeshStandardMaterial({ map: tex, color: 0xdff4f2, roughness: 0.35 }));
+  return tileMat = withMaterialShimmer(withWaterLight(new THREE.MeshStandardMaterial({
+    map: tex, color: 0xdff4f2, roughness: 0.35
+  })), 'tile');
 }
 
 export function buildDreamPoolMesh(seed: number): THREE.Group {
@@ -417,7 +422,7 @@ function waterColumn(seed: number, withCloud: boolean): THREE.Group {
 // Schwebefels (1×1, land & water): a slowly bobbing rock islet with a cypress
 // ---------------------------------------------------------------------------
 
-export function buildFloatingRockMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
+export function buildFloatingRockMesh(seed: number, _level = 1, adjacency?: AdjacencyContext, soft = false): THREE.Group {
   const rng = createRng(seed);
   const group = new THREE.Group();
   const floater = new THREE.Group();
@@ -439,8 +444,9 @@ export function buildFloatingRockMesh(seed: number, _level = 1, adjacency?: Adja
       pos: [Math.cos(a) * r * 0.6, -0.25, Math.sin(a) * r * 0.6], rot: [Math.PI, 0, (rng() - 0.5) * 0.4]
     });
   }
-  const tree = buildCypressGeometry(0.55 + rng() * 0.25, 0.1, 7);
-  batch.add(pick(rng, groveMaterials().foliage), tree, { pos: [(rng() - 0.5) * 0.12, 0.05, (rng() - 0.5) * 0.12] });
+  const treeHeight = 0.55 + rng() * 0.25, tint = Math.floor(rng() * 4);
+  addGardenCypress(floater, batch, soft, treeHeight, 0.1,
+    [(rng() - 0.5) * 0.12, 0.05, (rng() - 0.5) * 0.12], tint, 7);
   if (rng() < 0.5) {
     batch.add(sharedLampMaterial, new THREE.SphereGeometry(0.035, 8, 6), { pos: [-r * 0.6, 0.1, r * 0.4] });
   }

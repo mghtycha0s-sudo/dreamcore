@@ -9,7 +9,7 @@ import {
   pavingMaterial,
   sharedLampMaterial
 } from './buildingBuilders';
-import { buildCypressGeometry, groveMaterials } from './natureBuilder';
+import { addGardenCypress } from './natureBuilder';
 import { TERRACE_STEP } from '../../state/worldState';
 
 const axes = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
@@ -51,7 +51,7 @@ function addCornerBollards(batch: StaticGeometryBatcher, openEdges: number): boo
   return placed;
 }
 
-function addPlazaHighlight(batch: StaticGeometryBatcher, group: THREE.Group, variant: number): void {
+function addPlazaHighlight(batch: StaticGeometryBatcher, group: THREE.Group, variant: number, soft: boolean): void {
   const trim = pastelMaterial(PASTEL.cream);
   // Built in grid coordinates on the NW owner, at the common corner of all four tiles.
   const x = 0.5, z = 0.5;
@@ -68,8 +68,7 @@ function addPlazaHighlight(batch: StaticGeometryBatcher, group: THREE.Group, var
   } else if (variant === 1) {
     // Cypress in a pastel planter
     batch.add(pastelMaterial(PASTEL.peach), new THREE.BoxGeometry(0.42, 0.2, 0.42), { pos: [x, 0.13, z] });
-    const g = groveMaterials();
-    batch.add(g.foliage[0], buildCypressGeometry(1.3, 0.2), { pos: [x, 0.23, z] });
+    addGardenCypress(group, batch, soft, 1.3, 0.2, [x, 0.23, z], 0);
   } else if (variant === 2) {
     // Miniature ribbed pink needle
     batch.add(trim, new THREE.BoxGeometry(0.44, 0.08, 0.44), { pos: [x, 0.07, z] });
@@ -116,7 +115,7 @@ function addStairs(batch: StaticGeometryBatcher, side: number, rise: number): vo
 }
 
 /** Smooth lilac-grey paving that connects to neighbours and entrances. */
-export function buildDreamPathMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
+export function buildDreamPathMesh(seed: number, _level = 1, adjacency?: AdjacencyContext, soft = false): THREE.Group {
   const group = new THREE.Group();
   const batch = new StaticGeometryBatcher();
   const plaza = adjacency?.cluster2x2;
@@ -134,7 +133,7 @@ export function buildDreamPathMesh(seed: number, _level = 1, adjacency?: Adjacen
     group.userData.nightLightColor = 0xffc08a;
     group.userData.nightLightPriority = 0.5;
   }
-  if (plaza?.isAnchor) addPlazaHighlight(batch, group, plaza.variant);
+  if (plaza?.isAnchor) addPlazaHighlight(batch, group, plaza.variant, soft);
   for (let side = 0; side < 4; side++) {
     if ((adjacency?.stairUpMask ?? 0) & (1 << side)) addStairs(batch, side, TERRACE_STEP);
   }

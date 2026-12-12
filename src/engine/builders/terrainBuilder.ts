@@ -588,6 +588,8 @@ export function buildTerrainMeshes(
     TERRAIN_SEGMENTS
   );
   terrainGeo.rotateX(-Math.PI / 2);
+  // Shared terrain shader. Zero marks natural slopes and horizontal ground.
+  terrainGeo.setAttribute('aWallHeight', new THREE.Uint8BufferAttribute(new Uint8Array(terrainGeo.attributes.position.count), 1, true));
 
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMaterial);
   terrainMesh.receiveShadow = true;
@@ -726,8 +728,10 @@ function sideEdge(gx: number, gz: number, dx: number, dz: number): [number, numb
  */
 export function buildTerraceGeometry(levelMask: number[], waterMask: WaterCellType[]): THREE.BufferGeometry {
   const pos: number[] = [];
-  const quad = (a: number[], b: number[], c: number[], d: number[]) => {
+  const wallHeight: number[] = [];
+  const quad = (a: number[], b: number[], c: number[], d: number[], low = 0, high = 0) => {
     pos.push(...a, ...b, ...c, ...a, ...c, ...d);
+    wallHeight.push(low, low, high, low, high, high);
   };
   const bulge = (x: number, z: number, y: number) => 0.03 + 0.07 * fbm2D(x * 1.7 + y * 0.9, z * 1.7 - y * 0.6, 2, 911);
   const segs = 3;
@@ -758,14 +762,17 @@ export function buildTerraceGeometry(levelMask: number[], waterMask: WaterCellTy
           const topA = [px0, top, pz0], topB = [px1, top, pz1];
           const midA = o(px0, pz0, mid, t0), midB = o(px1, pz1, mid, t1);
           const botA = o(px0, pz0, bottom, t0), botB = o(px1, pz1, bottom, t1);
-          quad(midA, midB, topB, topA);
-          quad(botA, botB, midB, midA);
+          // One byte per vertex. Store the visible height above the neighbouring
+          // tile, with 1 reserved for the buried foot and 255 for the upper lip.
+          quad(midA, midB, topB, topA, 128, 255);
+          quad(botA, botB, midB, midA, 1, 128);
         }
       }
     }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('aWallHeight', new THREE.Uint8BufferAttribute(wallHeight, 1, true));
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
   return geo;

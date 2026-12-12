@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import { withMaterialShimmer } from '../shaders/materialShimmer';
 import { StaticGeometryBatcher, dreamFxUniforms } from './buildingBuilders';
-import { buildCypressGeometry, groveMaterials } from './natureBuilder';
+import { addGardenCypress, groveMaterials } from './natureBuilder';
+import type { AdjacencyContext } from '../AdjacencyResolver';
 
 /*
  * Okulus-Sanktuarium (4×4 landmark), after docs/reference_lodge_temple.webp:
@@ -54,7 +56,9 @@ function shade(color: number, f: number): number {
 }
 
 function gold(): THREE.MeshPhysicalMaterial {
-  return goldMat ??= new THREE.MeshPhysicalMaterial({ color: GOLD, metalness: 0.7, roughness: 0.28, clearcoat: 0.6 });
+  return goldMat ??= withMaterialShimmer(new THREE.MeshPhysicalMaterial({
+    color: GOLD, metalness: 0.7, roughness: 0.28, clearcoat: 0.6
+  }), 'metal');
 }
 
 /** Still moat water that mirrors the sky. */
@@ -189,7 +193,7 @@ function oculusPyramid(half: number, apex: number, cut: number, holeY: number, h
   return { body, lining, top };
 }
 
-export function buildOculusSanctuary(seed: number): THREE.Group {
+export function buildOculusSanctuary(seed: number, _level = 1, _adjacency?: AdjacencyContext, soft = false): THREE.Group {
   const group = new THREE.Group();
   const batch = new StaticGeometryBatcher();
   const variant = seed % STYLES.length;
@@ -301,12 +305,11 @@ export function buildOculusSanctuary(seed: number): THREE.Group {
   const foliage = groveMaterials().foliage;
   for (let k = 0; k < 4; k++) {
     const a = k * Math.PI / 2 + Math.PI / 4;
-    batch.add(foliage[(seed + k) % foliage.length], buildCypressGeometry(0.46, 0.075), {
-      pos: [Math.sin(a) * 1.63, 0.02, Math.cos(a) * 1.63]
-    });
+    addGardenCypress(group, batch, soft, 0.46, 0.075,
+      [Math.sin(a) * 1.63, 0.02, Math.cos(a) * 1.63], (seed + k) % foliage.length);
     const [cx, cz] = turn(1.66, 1.66, k);
     box(batch, relief, [0.15, 0.07, 0.15], [cx, 0.035, cz]);
-    batch.add(foliage[(seed + k + 1) % foliage.length], buildCypressGeometry(0.62, 0.09), { pos: [cx, 0.07, cz] });
+    addGardenCypress(group, batch, soft, 0.62, 0.09, [cx, 0.07, cz], (seed + k + 1) % foliage.length);
   }
   batch.flushInto(group);
 

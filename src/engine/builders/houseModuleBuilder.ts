@@ -287,6 +287,7 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
     const e = full.map((v, i) => (k === 0 && arcadeAt(i) ? v - ARCADE_DEPTH : v));
     const colorHash = (seed * 31 + k * 7) % 9;
     const wall = houseWallMaterial(colorHash === 0 ? altWall : baseWall, Math.min(0.3, k * 0.1));
+    if (k === 0) group.userData.bounceColor = wall.color;
     const cx = (e[1] - e[3]) / 2, cz = (e[2] - e[0]) / 2;
     const sx = e[1] + e[3], sz = e[0] + e[2];
 

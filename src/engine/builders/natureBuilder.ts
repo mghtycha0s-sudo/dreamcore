@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { LEAF_TINTS, meadowPlant } from './meadowPlants';
 import type { AdjacencyContext } from '../AdjacencyResolver';
 import { createRng } from '../../utils/prng';
 import { StaticGeometryBatcher } from './buildingBuilders';
@@ -53,14 +55,14 @@ export function buildPineGeometry(height: number, radius: number, layers = 3): T
 }
 
 /**
- * Zypressen- & Nebelhain: three to five dark cypresses and pines with a few low
+ * Zypressen- & Nebelhain: three to five cypresses and pines with a few low
  * shrubs. Seeds vary the mix, heights and layout.
  */
-export function buildDreamGroveMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
+export function buildDreamGroveMesh(seed: number, _level = 1, adjacency?: AdjacencyContext, soft = false): THREE.Group {
   const rng = createRng(seed);
   const group = new THREE.Group();
   const batch = new StaticGeometryBatcher();
-  const m = groveMaterials();
+  const parts: THREE.BufferGeometry[] = [];
 
   const slots: [number, number][] = [[-0.24, -0.22], [0.22, -0.26], [-0.2, 0.22], [0.25, 0.2], [0.0, 0.0]];
   for (let i = slots.length - 1; i > 0; i--) {
@@ -74,21 +76,68 @@ export function buildDreamGroveMesh(seed: number, _level = 1, adjacency?: Adjace
     const [sx, sz] = slots[i];
     const x = sx + (rng() - 0.5) * 0.1, z = sz + (rng() - 0.5) * 0.1;
     const h = (0.7 + rng() * 0.75) * (1 + dense * 0.07);
-    const foliage = m.foliage[Math.floor(rng() * m.foliage.length)];
+    const tint = Math.floor(rng() * 4);
+    const cypress = rng() < 0.6;
+    const width = rng(), yaw = rng() * 3;
+    if (soft) {
+      // Reuse the same seeded slots and species as the original grove.
+      const radiusScale = (cypress ? 0.65 : 0.48) + width * 0.14;
+      const tree = meadowPlant(cypress ? 'cypress' : 'pine');
+      tintPlant(tree, tint);
+      parts.push(tree.scale(radiusScale, 0.26 + h * 0.54, radiusScale).rotateY(yaw).translate(x, 0, z));
+      continue;
+    }
+    const m = groveMaterials();
+    const foliage = m.foliage[tint];
     batch.add(m.trunk, new THREE.CylinderGeometry(0.02, 0.03, 0.12, 5), { pos: [x, 0.06, z] });
-    if (rng() < 0.6) {
-      batch.add(foliage, buildCypressGeometry(h, 0.1 + rng() * 0.05), { pos: [x, 0.08, z], rot: [0, rng() * 3, 0] });
+    if (cypress) {
+      batch.add(foliage, buildCypressGeometry(h, 0.1 + width * 0.05), { pos: [x, 0.08, z], rot: [0, yaw, 0] });
     } else {
-      batch.add(foliage, buildPineGeometry(h * 0.85, 0.17 + rng() * 0.05), { pos: [x, 0.04, z], rot: [0, rng() * 3, 0] });
+      batch.add(foliage, buildPineGeometry(h * 0.85, 0.17 + width * 0.05), { pos: [x, 0.04, z], rot: [0, yaw, 0] });
     }
   }
   // Low round shrubs fill the gaps
   for (let i = 0; i < 2; i++) {
     const r = 0.06 + rng() * 0.05;
-    batch.add(m.foliage[(i + 1) % m.foliage.length], new THREE.IcosahedronGeometry(r, 0), {
-      pos: [(rng() - 0.5) * 0.7, r * 0.6, (rng() - 0.5) * 0.7], scale: [1.2, 0.8, 1.2]
+    const x = (rng() - 0.5) * 0.7, z = (rng() - 0.5) * 0.7;
+    if (soft) parts.push(meadowPlant('shrub').scale(r * 6, r * 6, r * 6).translate(x, 0, z));
+    else batch.add(groveMaterials().foliage[i + 1], new THREE.IcosahedronGeometry(r, 0), {
+      pos: [x, r * 0.6, z], scale: [1.2, 0.8, 1.2]
     });
   }
-  batch.flushInto(group);
+  if (soft) addFoliage(group, mergeGeometries(parts));
+  else batch.flushInto(group);
   return group;
+}
+
+let meadowMaterial: THREE.MeshStandardMaterial | undefined;
+
+// Keep the vertex gradients on the pickable mesh, shared with the building batches.
+function addFoliage(group: THREE.Group, geometry: THREE.BufferGeometry): void {
+  meadowMaterial ??= withCloudShadow(new THREE.MeshStandardMaterial({
+    vertexColors: true, flatShading: true, roughness: 0.92
+  }));
+  const mesh = new THREE.Mesh(geometry, meadowMaterial);
+  mesh.userData.batchStatic = true;
+  mesh.castShadow = mesh.receiveShadow = true;
+  group.add(mesh);
+}
+
+export function addGardenCypress(group: THREE.Group, batch: StaticGeometryBatcher, soft: boolean,
+  height: number, radius: number, pos: [number, number, number], tint: number, segments = 8): void {
+  if (!soft) {
+    batch.add(groveMaterials().foliage[tint], buildCypressGeometry(height, radius, segments), { pos });
+    return;
+  }
+  const tree = meadowPlant('cypress');
+  tintPlant(tree, tint);
+  addFoliage(group, tree.scale(radius * 5, height * 0.87, radius * 5).translate(...pos));
+}
+
+function tintPlant(g: THREE.BufferGeometry, tint: number): void {
+  const c = new THREE.Color(LEAF_TINTS[tint]);
+  const col = g.getAttribute('color');
+  for (let i = 0; i < col.count; i++) {
+    col.setXYZ(i, col.getX(i) * c.r, col.getY(i) * c.g, col.getZ(i) * c.b);
+  }
 }

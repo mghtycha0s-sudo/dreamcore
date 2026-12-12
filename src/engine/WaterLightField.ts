@@ -7,6 +7,18 @@ const SIZE = MOISTURE_TEX_SIZE * 2;
 const STEP = TERRAIN_SPAN / SIZE;
 const REACH = 5; // quarter-tile samples, faded out before the second row of houses
 
+const local = new THREE.Matrix4();
+const unit = new THREE.Vector3(1, 1, 1);
+
+/** Source positions must not depend on the construction spring of the root. */
+export function buildingRestMatrix(node: THREE.Object3D, buildings: THREE.Group, target: THREE.Matrix4): THREE.Matrix4 {
+  target.identity();
+  for (let obj: THREE.Object3D | null = node; obj && obj !== buildings; obj = obj.parent) {
+    target.premultiply(local.compose(obj.position, obj.quaternion, obj.parent === buildings ? unit : obj.scale));
+  }
+  return target;
+}
+
 /** Local sources in world XZ. Red/green point to the nearest water, blue stores
  * its surface height premultiplied by the falloff in alpha for filtered banks. */
 export class WaterLightField {
@@ -16,8 +28,6 @@ export class WaterLightField {
   private readonly texture = new THREE.DataTexture(this.pixels, SIZE, SIZE);
   private readonly bounds = new THREE.Box3();
   private readonly matrix = new THREE.Matrix4();
-  private readonly rest = new THREE.Matrix4();
-  private readonly unit = new THREE.Vector3(1, 1, 1);
   dirty = true;
 
   constructor() {
@@ -82,10 +92,7 @@ export class WaterLightField {
     const oval = geometry instanceof THREE.CircleGeometry;
     if (!oval && !(geometry instanceof THREE.PlaneGeometry)) return; // skip slides
     // Use the filled surface itself, excluding empty pools and the construction spring scale.
-    this.matrix.identity();
-    for (let obj: THREE.Object3D | null = mesh; obj && obj !== buildings; obj = obj.parent) {
-      this.matrix.premultiply(this.rest.compose(obj.position, obj.quaternion, obj.parent === buildings ? this.unit : obj.scale));
-    }
+    buildingRestMatrix(mesh, buildings, this.matrix);
     if (!geometry.boundingBox) geometry.computeBoundingBox();
     const box = this.bounds.copy(geometry.boundingBox!).applyMatrix4(this.matrix);
     const cx = (box.min.x + box.max.x) * 0.5, cz = (box.min.z + box.max.z) * 0.5;

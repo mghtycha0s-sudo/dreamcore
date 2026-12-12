@@ -459,6 +459,8 @@ Arbeite pro Freigabe genau einen Teilschritt aus [WEITER.md](WEITER.md) ab.
 Halte danach an, damit ich selbst committen oder pausieren kann.
 Erst auf ausdrückliches „Weiter“ fortfahren.
 
+Die aktuelle Auswahl der Effekte steht in [WEITER.md](WEITER.md). Für spätere Phasen und die Verifikation gilt der dort dokumentierte Stand der entfernten und zurückgestellten Effekte.
+
 Kontrolliere nach jeder Phase die tatsächliche Bildwirkung.
 Überarbeite Effekte, die im Browser künstlich, überladen,
 zu hell oder zu schwach wirken.

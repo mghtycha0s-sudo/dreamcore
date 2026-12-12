@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { withMaterialShimmer } from '../shaders/materialShimmer';
 import type { AdjacencyContext } from '../AdjacencyResolver';
 import { StaticGeometryBatcher, dreamFxUniforms, pastelMaterial, spillMaterial } from './buildingBuilders';
 
@@ -32,9 +33,9 @@ let metalMat: THREE.MeshPhysicalMaterial | undefined;
 
 /** Rose-gold mirror metal for the gallery and the rings. */
 function mirrorMetal(): THREE.MeshPhysicalMaterial {
-  return metalMat ??= new THREE.MeshPhysicalMaterial({
+  return metalMat ??= withMaterialShimmer(new THREE.MeshPhysicalMaterial({
     color: ROSE_GOLD, metalness: 0.75, roughness: 0.2, clearcoat: 0.7, clearcoatRoughness: 0.15
-  });
+  }), 'metal');
 }
 
 /** Lantern glass: pale and faintly lit by day, a calm warm light at night. */

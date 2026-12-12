@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { withMaterialShimmer } from '../shaders/materialShimmer';
 import { surrealMode } from '../surrealFlag';
 import { addSeat } from '../seats';
 import { createRng } from '../../utils/prng';
@@ -19,9 +20,9 @@ const enamel = new Map<number, THREE.MeshPhysicalMaterial>();
 function glaze(color: number): THREE.MeshPhysicalMaterial {
   let material = enamel.get(color);
   if (!material) {
-    material = new THREE.MeshPhysicalMaterial({
+    material = withMaterialShimmer(new THREE.MeshPhysicalMaterial({
       color, metalness: 0.22, roughness: 0.31, clearcoat: 0.72, clearcoatRoughness: 0.23
-    });
+    }), 'ceramic');
     enamel.set(color, material);
   }
   return material;

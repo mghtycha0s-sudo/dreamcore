@@ -5,6 +5,8 @@ import { N, E, S, W, type AdjacencyContext } from '../AdjacencyResolver';
 import { createRng } from '../../utils/prng';
 import { applyWorldProportionalUVs, getDreamTexture } from '../textures/pixelTextureFactory';
 import { withCloudShadow } from '../shaders/cloudShadow';
+import { shimmerFx, withMaterialShimmer } from '../shaders/materialShimmer';
+import { addPaneCoordinates, WINDOW_INTERIOR } from '../shaders/architectureGlass';
 
 const STUCCO_UV_SCALE = 1.1;
 // Land structures stand on the meadow plateau (DRY_LAND_HEIGHT); hovering water
@@ -61,16 +63,17 @@ export const PASTEL = {
 
 const pastelCache = new Map<number, THREE.MeshStandardMaterial>();
 
+function plaster(color: THREE.ColorRepresentation): THREE.MeshStandardMaterial {
+  return withMaterialShimmer(withCloudShadow(new THREE.MeshStandardMaterial({
+    map: getDreamTexture('pastelStucco'), color, roughness: 0.86, metalness: 0
+  })), 'plaster');
+}
+
 /** Matte pastel plaster with a fine stucco grain; one material per tint. */
 export function pastelMaterial(color: number): THREE.MeshStandardMaterial {
   let mat = pastelCache.get(color);
   if (!mat) {
-    mat = withCloudShadow(new THREE.MeshStandardMaterial({
-      map: getDreamTexture('pastelStucco'),
-      color,
-      roughness: 0.86,
-      metalness: 0.0
-    }));
+    mat = plaster(color);
     pastelCache.set(color, mat);
   }
   return mat;
@@ -84,12 +87,7 @@ export function houseWallMaterial(base: number, toCream = 0): THREE.MeshStandard
   const key = `${base}:${t}`;
   let mat = houseWallCache.get(key);
   if (!mat) {
-    mat = withCloudShadow(new THREE.MeshStandardMaterial({
-      map: getDreamTexture('pastelStucco'),
-      color: new THREE.Color(base).lerp(new THREE.Color(PASTEL.cream), t),
-      roughness: 0.86,
-      metalness: 0.0
-    }));
+    mat = plaster(new THREE.Color(base).lerp(new THREE.Color(PASTEL.cream), t));
     houseWallCache.set(key, mat);
   }
   return mat;
@@ -111,16 +109,21 @@ export const sharedWindowMaterial = new THREE.MeshStandardMaterial({
 sharedWindowMaterial.onBeforeCompile = (shader) => {
   shader.uniforms.uTime = dreamFxUniforms.uTime;
   shader.uniforms.uGlow = dreamFxUniforms.uGlow;
+  shader.uniforms.uMaterialShimmer = shimmerFx.uMaterialShimmer;
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', `#include <common>
+attribute vec2 paneUv;
+varying vec2 vPaneUv;
 varying vec2 vWinId;`)
     .replace('#include <uv_vertex>', `#include <uv_vertex>
+vPaneUv = paneUv;
 vWinId = uv;`);
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', `#include <common>
       varying vec2 vWinId;
       uniform float uTime;
       uniform float uGlow;
+      ${WINDOW_INTERIOR}
       float winHash(float n) { return fract(sin(n) * 43758.5453); }`)
     .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
       {
@@ -139,9 +142,12 @@ vWinId = uv;`);
         float flick = cut * (0.8 + 0.2 * sin(uTime * 23.0 + h * 40.0));
         vec3 tvCol = vec3(0.45, 0.66, 1.0) * dot(totalEmissiveRadiance, vec3(0.33)) * 1.2 * flick;
         totalEmissiveRadiance = mix(warm, tvCol, tv) * on;
+        if (uMaterialShimmer) {
+          windowInterior(inverseTransformDirection(normal, viewMatrix), h, diffuseColor.rgb, totalEmissiveRadiance);
+        }
       }`);
 };
-sharedWindowMaterial.customProgramCacheKey = () => 'dreamcore-living-windows-v1';
+sharedWindowMaterial.customProgramCacheKey = () => 'dreamcore-living-windows-v2';
 
 /*
  * The "Original" look of the small lights. Surreal-Test overrides it in the
@@ -347,6 +353,7 @@ export function elsewhereMaterial(kind: number): THREE.ShaderMaterial {
  * world-proportional UVs and merges into one low-draw-call mesh per material.
  */
 export class StaticGeometryBatcher {
+  private windowCenters: number[] = [];
   private repeated: THREE.Mesh[] = [];
   private buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
   private tmpMat = new THREE.Matrix4();
@@ -385,6 +392,8 @@ export class StaticGeometryBatcher {
     // Window panes: one constant id per pane so the living-window shader can
     // switch each room on its own (windows have no texture map)
     if (material === sharedWindowMaterial) {
+      this.windowCenters.push(...pos);
+      addPaneCoordinates(baked);
       const uv = baked.getAttribute('uv') as THREE.BufferAttribute | undefined;
       if (uv) {
         const a = Math.random() * 97.0, b = Math.random() * 89.0;
@@ -421,6 +430,10 @@ export class StaticGeometryBatcher {
       if (geos.length > 1) for (const g of geos) g.dispose();
       if (merged) {
         const mesh = new THREE.Mesh(merged, mat);
+        if (mat === sharedWindowMaterial) {
+          mesh.userData.windowCenters = this.windowCenters;
+          this.windowCenters = [];
+        }
         mesh.userData.batchStatic = true;
         mesh.castShadow = true;
         mesh.receiveShadow = true;

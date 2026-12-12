@@ -232,8 +232,6 @@ const WATER_FRAG = /* glsl */ `
     float weight = fresnel * mix(0.52, 1.0, interior);
     weight += imprint * (0.16 + 0.15 * depth + 0.12 * uNightFactor + 0.13 * grazing);
     vec3 col = mix(body, reflected.rgb, min(weight, 0.72));
-    // Reflected buildings already carry their own light. Leave glints and moonlight untouched.
-    col = mix(col, wanderingLight(col, vWorldPos), 1.0 - imprint * weight);
 
     // Broad pastel sheen with sparse HDR tips. Even with the orthographic
     // view facing away from the sun, a few crests catch the horizon light.

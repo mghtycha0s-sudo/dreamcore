@@ -12,7 +12,6 @@ export interface MoodLook {
   exposure: number;
   sunDir: THREE.Vector3;
   sunColor: THREE.Color;
-  wanderTint: THREE.Color;
   sunIntensity: number;
   fillColor: THREE.Color;
   fillIntensity: number;
@@ -32,12 +31,9 @@ export interface MoodLook {
   dustColor: THREE.Color;
   dustOpacity: number;
   bloomStrength: number;
-  /** Strength of the soft light shafts (grade pass). */
-  rays: number;
 }
 
 interface MoodKey {
-  wanderTint: number;
   night: number; glow: number; exposure: number;
   sunDir: [number, number, number]; sunColor: number; sunIntensity: number;
   fillColor: number; fillIntensity: number;
@@ -49,11 +45,9 @@ interface MoodKey {
   mistColor: number; mistDensity: number;
   dustColor: number; dustOpacity: number;
   bloomStrength: number;
-  rays: number;
 }
 
 const MORNING: MoodKey = {
-  wanderTint: 0xffb792,
   night: 0, glow: 0.3, exposure: 1.08,
   sunDir: [-0.72, 0.66, -0.22], sunColor: 0xffd2a8, sunIntensity: 2.2,
   fillColor: 0xffc2d4, fillIntensity: 0.3,
@@ -64,12 +58,10 @@ const MORNING: MoodKey = {
   gradeTint: 0xfff6f4,
   mistColor: 0xfff0fa, mistDensity: 0.42,
   dustColor: 0xfff0d8, dustOpacity: 0.35,
-  bloomStrength: 0.35,
-  rays: 0.15
+  bloomStrength: 0.35
 };
 
 const DAY: MoodKey = {
-  wanderTint: 0xffefcf,
   night: 0, glow: 0.1, exposure: 1.05,
   sunDir: [-0.45, 0.86, -0.25], sunColor: 0xfff1dc, sunIntensity: 2.6,
   fillColor: 0xd8e4ff, fillIntensity: 0.26,
@@ -80,12 +72,10 @@ const DAY: MoodKey = {
   gradeTint: 0xfffaf6,
   mistColor: 0xffffff, mistDensity: 0.35,
   dustColor: 0xfff8ea, dustOpacity: 0.25,
-  bloomStrength: 0.28,
-  rays: 0.075
+  bloomStrength: 0.28
 };
 
 const GOLDEN: MoodKey = {
-  wanderTint: 0xffbd63,
   night: 0.12, glow: 0.55, exposure: 1.1,
   sunDir: [-0.82, 0.36, -0.2], sunColor: 0xffb878, sunIntensity: 2.8,
   fillColor: 0xff9fb8, fillIntensity: 0.32,
@@ -96,12 +86,10 @@ const GOLDEN: MoodKey = {
   gradeTint: 0xfff0e6,
   mistColor: 0xffe0d8, mistDensity: 0.45,
   dustColor: 0xffd8a8, dustOpacity: 0.5,
-  bloomStrength: 0.45,
-  rays: 0.18
+  bloomStrength: 0.45
 };
 
 const DUSK: MoodKey = {
-  wanderTint: 0xf49cfa,
   night: 0.45, glow: 0.8, exposure: 1.12,
   sunDir: [-0.72, 0.52, -0.3], sunColor: 0xffd0a8, sunIntensity: 2.6,
   fillColor: 0xffa8c8, fillIntensity: 0.28,
@@ -112,12 +100,10 @@ const DUSK: MoodKey = {
   gradeTint: 0xfff8f6,
   mistColor: 0xe6d8ff, mistDensity: 0.45,
   dustColor: 0xffe2c4, dustOpacity: 0.55,
-  bloomStrength: 0.45, // was 0.55, see docs 12
-  rays: 0.1
+  bloomStrength: 0.45 // was 0.55, see docs 12
 };
 
 const NIGHT: MoodKey = {
-  wanderTint: 0xa2caff,
   night: 1, glow: 1.0, exposure: 1.12,
   sunDir: [-0.6, 0.7, -0.35], sunColor: 0xa9b6ff, sunIntensity: 0.9,
   fillColor: 0xb18cff, fillIntensity: 0.3,
@@ -128,8 +114,7 @@ const NIGHT: MoodKey = {
   gradeTint: 0xeef0ff,
   mistColor: 0xa8a0e8, mistDensity: 0.4,
   dustColor: 0xd8d4ff, dustOpacity: 0.75,
-  bloomStrength: 0.42, // was 0.75 (too strong at night), see docs 12
-  rays: 0.04
+  bloomStrength: 0.42 // was 0.75 (too strong at night), see docs 12
 };
 
 const c = (hex: number) => new THREE.Color(hex);
@@ -137,13 +122,23 @@ const lerpC = (a: number, b: number, t: number) => c(a).lerp(c(b), t);
 const lerpN = THREE.MathUtils.lerp;
 
 const KEYS = [MORNING, DAY, GOLDEN, DUSK, NIGHT];
+// Only change the light falling on the scene. The sky, fog and grade keep
+// their original colours, including when the optional split tone is off.
+const BALANCED_KEYS = [MORNING, DAY, {
+  ...GOLDEN,
+  sunColor: 0xffc594, sunIntensity: 2.64,
+  fillColor: 0xffbfd0, fillIntensity: 0.30,
+  hemiSky: 0xdcd4fa, hemiGround: 0x647a62, hemiIntensity: 1.18
+}, DUSK, NIGHT];
+
 /** Fraction of each segment, at either end, where the mood holds still. */
 const HOLD = 0.22;
 
-export function moodLook(t: number): MoodLook {
-  const m = THREE.MathUtils.clamp(t, 0, 1) * (KEYS.length - 1);
-  const i = Math.min(KEYS.length - 2, Math.floor(m));
-  const a = KEYS[i], b = KEYS[i + 1];
+export function moodLook(t: number, lightBalance: boolean): MoodLook {
+  const keys = lightBalance ? BALANCED_KEYS : KEYS;
+  const m = THREE.MathUtils.clamp(t, 0, 1) * (keys.length - 1);
+  const i = Math.min(keys.length - 2, Math.floor(m));
+  const a = keys[i], b = keys[i + 1];
   const k = THREE.MathUtils.clamp((m - i - HOLD) / (1 - 2 * HOLD), 0, 1);
   const f = k * k * (3 - 2 * k);
   return {
@@ -152,7 +147,6 @@ export function moodLook(t: number): MoodLook {
     exposure: lerpN(a.exposure, b.exposure, f),
     sunDir: new THREE.Vector3(...a.sunDir).lerp(new THREE.Vector3(...b.sunDir), f).normalize(),
     sunColor: lerpC(a.sunColor, b.sunColor, f),
-    wanderTint: lerpC(a.wanderTint, b.wanderTint, f),
     sunIntensity: lerpN(a.sunIntensity, b.sunIntensity, f),
     fillColor: lerpC(a.fillColor, b.fillColor, f),
     fillIntensity: lerpN(a.fillIntensity, b.fillIntensity, f),
@@ -171,8 +165,7 @@ export function moodLook(t: number): MoodLook {
     mistDensity: lerpN(a.mistDensity, b.mistDensity, f),
     dustColor: lerpC(a.dustColor, b.dustColor, f),
     dustOpacity: lerpN(a.dustOpacity, b.dustOpacity, f),
-    bloomStrength: lerpN(a.bloomStrength, b.bloomStrength, f),
-    rays: lerpN(a.rays, b.rays, f)
+    bloomStrength: lerpN(a.bloomStrength, b.bloomStrength, f)
   };
 }
 

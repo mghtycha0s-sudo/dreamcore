@@ -28,4 +28,6 @@ Der *Laternenpavillon* unter **Wohnen & Wege** lässt sich an beiden offenen Sei
 
 Im Reiter **Vergnügungspark** kannst du einen *Rutschenturm* und ein *Auslaufbecken* setzen und dazwischen offene *Rutschenrinnen* und geschlossene *Rutschenröhren* ziehen. Übermale einen Abschnitt mit der jeweils anderen Bauform, um ihn zu öffnen oder zu schließen. Die Teile verbinden sich auch über Wasser, Kurven und unterschiedliche Terrassenhöhen. Mit vollständig verbundener Strecke fließt Wasser. Ein Zug mit der Rutschenbürste lässt sich in einem Schritt rückgängig machen. Fertige Fahrgeschäfte findest du im selben Reiter.
 
+Der [Leitfaden für neue Gebäude](docs/Gebaeude-Leitfaden.md) enthält eine kopierbare Auftragsvorlage, die gemeinsamen Materialien und ein Beispiel für Fenster, Licht und Batching.
+
 Der [Plan für den Godot-Pilot](docs/godot-plan.md) beschreibt das erste Testviertel mit Bewohnern, den Vergleich der Optik und die Kriterien für einen späteren Engine-Wechsel.
