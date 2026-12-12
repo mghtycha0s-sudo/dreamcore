@@ -5,6 +5,7 @@ import { N, E, S, W, type AdjacencyContext } from '../AdjacencyResolver';
 import { createRng } from '../../utils/prng';
 import { applyWorldProportionalUVs, getDreamTexture } from '../textures/pixelTextureFactory';
 import { withCloudShadow } from '../shaders/cloudShadow';
+import { filmGlowFx, markFilmEmitter } from '../shaders/filmGlow';
 import { shimmerFx, withMaterialShimmer } from '../shaders/materialShimmer';
 import { addPaneCoordinates, WINDOW_INTERIOR } from '../shaders/architectureGlass';
 
@@ -44,8 +45,9 @@ function calmInSurreal(material: THREE.MeshStandardMaterial): void {
           totalEmissiveRadiance = uLampColor * (0.2 + smoothstep(0.12, 0.6, uGlow) * 0.72) * 0.92;
           diffuseColor.rgb *= mix(vec3(1.0), uLampColor, 0.5) * 0.75;
         }`);
+    markFilmEmitter(shader);
   };
-  material.customProgramCacheKey = () => 'dreamcore-calm-lamps-v1';
+  material.customProgramCacheKey = () => 'dreamcore-calm-lamps-v2';
 }
 
 export const PASTEL = {
@@ -146,6 +148,7 @@ vWinId = uv;`);
           windowInterior(inverseTransformDirection(normal, viewMatrix), h, diffuseColor.rgb, totalEmissiveRadiance);
         }
       }`);
+  markFilmEmitter(shader);
 };
 sharedWindowMaterial.customProgramCacheKey = () => 'dreamcore-living-windows-v2';
 
@@ -223,6 +226,7 @@ const PORTAL_VERT = /* glsl */ `
 const PORTAL_FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uGlow;
+  uniform bool uFilmGlow;
   uniform vec3 uCore;
   uniform vec3 uEdge;
   varying vec3 vLocal;
@@ -242,13 +246,14 @@ const PORTAL_FRAG = /* glsl */ `
     float shimmer = centre * (0.85 + 0.15 * sin(uTime * 1.3)) + streaks * 0.18 * rise;
     vec3 col = mix(uEdge, uCore, clamp(centre * 1.3, 0.0, 1.0)) * (0.65 + 1.6 * shimmer);
     col *= mix(0.75, 1.35, uGlow);
-    gl_FragColor = vec4(col, 1.0);
+    gl_FragColor = vec4(col, uFilmGlow ? 1.0 - 0.55 * centre : 1.0);
   }
 `;
 let portalMat: THREE.ShaderMaterial | undefined;
 function portalMaterial(): THREE.ShaderMaterial {
   return portalMat ??= new THREE.ShaderMaterial({
     uniforms: {
+      uFilmGlow: filmGlowFx.uFilmGlow,
       uTime: dreamFxUniforms.uTime,
       uGlow: dreamFxUniforms.uGlow,
       uCore: { value: new THREE.Color(2.6, 1.35, 0.55) },

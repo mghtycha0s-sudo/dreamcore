@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { DreamBloomPass } from './shaders/dreamBloomPass';
+import { filmGlowFx } from './shaders/filmGlow';
 import { WaterReflection, type ReflectionQuality } from './WaterReflection';
 import { WaterLightField } from './WaterLightField';
 import { waterLightFx } from './shaders/waterLight';
@@ -10,6 +11,7 @@ import { IndirectLightField } from './IndirectLightField';
 import { indirectFx } from './shaders/indirectLight';
 import { shimmerFx } from './shaders/materialShimmer';
 import { POOL_WATER_Y } from './builders/poolBuilders';
+import { moonPalette } from './builders/moonHouse';
 import { hasGardenPlants, meshBuilder, setSurrealRedesign, surrealMode } from './redesigns';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
@@ -167,7 +169,7 @@ export const DEFAULT_GRAPHICS_OPTIONS = {
   softVegetation: true,
   autoVegetation: true,
   shoreGrass: true,
-  dayGlow: false,
+  filmGlow: true,
   antialias: true,
   contactShadows: true,
   vignette: true,
@@ -255,7 +257,6 @@ export class SceneManager {
 
   private bloomEnabled = true;
   private bloomStrength = 0.5;
-  private dayGlowStrength = 0;
   private graphicsOptions = { ...DEFAULT_GRAPHICS_OPTIONS };
   private lastRenderStats: RenderStats = { fps: null, calls: 0, reflectionCalls: 0, triangles: 0, bloomActive: false };
   private perfSampleStart: number | null = null;
@@ -850,7 +851,7 @@ export class SceneManager {
         waterLightFx.uWaterLight.value = enabled;
         this.reflection.invalidate();
         break;
-      case 'dayGlow':
+      case 'filmGlow':
         this.updateBloomActivation();
         break;
       case 'antialias':
@@ -886,19 +887,9 @@ export class SceneManager {
   }
 
   private updateBloomActivation(): void {
-    const day = this.graphicsOptions.dayGlow ? this.dayGlowStrength : 0;
-    const normal = this.bloomEnabled ? this.bloomStrength : 0;
-    this.bloomPass.enabled = this.bloomEnabled || day > 0.01;
-    this.bloomPass.strength = THREE.MathUtils.lerp(normal, 0.31, day);
-    this.bloomPass.threshold = THREE.MathUtils.lerp(1.05, 0.43, day);
-    this.waterUniforms.uBloomThreshold.value = this.bloomPass.enabled ? this.bloomPass.threshold : 0;
-    this.bloomPass.radius = THREE.MathUtils.lerp(0.65, 0.85, day);
-    const highPass = this.bloomPass.highPassUniforms as { smoothWidth: THREE.IUniform<number> };
-    highPass.smoothWidth.value = THREE.MathUtils.lerp(0.01, 0.39, day);
-    this.bloomPass.bloomTintColors.forEach((tint, i, colors) => {
-      const warm = day * (i + 1) / colors.length;
-      tint.set(1, 1 - warm * 0.15, 1 - warm * 0.32);
-    });
+    this.bloomPass.enabled = this.bloomEnabled || this.graphicsOptions.filmGlow;
+    this.bloomPass.strength = this.bloomEnabled ? this.bloomStrength : 0;
+    this.waterUniforms.uBloomThreshold.value = this.bloomEnabled ? this.bloomPass.threshold : 0;
   }
 
   public setGridMode(mode: GridMode): void {
@@ -990,6 +981,15 @@ export class SceneManager {
     this.buildingBatches.update();
   }
 
+  private renderComposedScene(): void {
+    filmGlowFx.uFilmGlow.value = this.graphicsOptions.filmGlow;
+    try {
+      this.composer.render();
+    } finally {
+      filmGlowFx.uFilmGlow.value = false;
+    }
+  }
+
   public captureScreenshot(): string {
     const prevGhost = this.ghostRoot.visible;
     const prevSel = this.selectionBoxGroup.visible;
@@ -1001,7 +1001,7 @@ export class SceneManager {
       this.updateBuildingDrawMatrices();
       this.renderer.shadowMap.needsUpdate = true; // exact shadows for the picture
       this.reflection.render(this.renderer, this.scene, this.camera, this.clock.elapsedTime, true);
-      this.composer.render();
+      this.renderComposedScene();
       return this.renderer.domElement.toDataURL('image/png');
     } finally {
       this.ghostRoot.visible = prevGhost;
@@ -1105,7 +1105,9 @@ export class SceneManager {
       ? `${shopName || ensemble.label}${ensemble.size > 1 ? ` · ${ensemble.size} Module` : ''} · ${b.level}/${def.maxLevel} Geschosse`
       : def.maxLevel > 1 ? `${def.label} (Stufe ${b.level}/${def.maxLevel})` : def.label;
     const clickHint = context?.showStationClock !== undefined
-      ? `Klick: ${surrealMode() ? 'Schwebeuhr' : 'Uhrturm'} ${context.showStationClock ? 'ausblenden' : 'einblenden'} • `
+      ? surrealMode() && context.showStationClock && !context.raisedStationClock
+        ? 'Klick: Uhr höher schweben lassen • '
+        : `Klick: ${surrealMode() ? 'Schwebeuhr' : 'Uhrturm'} ${context.showStationClock ? 'ausblenden' : 'einblenden'} • `
       : def.stackable
       ? b.level < def.maxLevel ? 'Mit Bauwerkzeug klicken: Aufstocken • ' : ''
       : b.level < def.maxLevel ? 'Klick: Ausbauen • '
@@ -1121,8 +1123,11 @@ export class SceneManager {
       : context?.retailPassages?.some(Boolean) ? 'Offene Ladenpassage · '
       : b.type === SHOP_TYPE && context?.pavedNeighborMask ? 'Eingang am Traumpfad · ' : '';
     const selected = b.id === this.selectedBuildingId;
+    const moon = context?.storeyDesigns?.includes('moon') ? moonPalette(b.seed) : undefined;
     const variantHint = selected && def.stackable
-      ? shopFloor >= 0 ? 'Klick: Ladenart • ' : def.supportsVariantCycle ? 'Klick: Variante • ' : ''
+      ? shopFloor >= 0 ? 'Klick: Ladenart • '
+        : moon && def.supportsVariantCycle ? `${moon.name} • Klick: Farbe wechseln • `
+        : def.supportsVariantCycle ? 'Klick: Variante • ' : ''
       : shopFloor >= 0 ? 'Umschalt+Klick: Ladenart • ' : '';
     const stackHint = def.stackable ? clickHint : '';
     const subtitle = subtitleOverride ?? (selected
@@ -1788,7 +1793,7 @@ export class SceneManager {
       } else {
         const b = this.world.getData().buildings.find(item => item.id === drag.id);
         if (b && this.lastResolver?.contexts.get(b.id)?.showStationClock !== undefined) {
-          this.world.toggleStationClock(drag.id);
+          this.world.toggleStationClock(drag.id, surrealMode());
           this.callbacks.onActionSound?.('rotate');
         } else if (b && e.shiftKey && (topShopFloor(b) >= 0 || def?.supportsVariantCycle)) {
           // Shops change their kind, houses their facade
@@ -2654,6 +2659,7 @@ export class SceneManager {
     indirectFx.uLightBalance.value = this.graphicsOptions.lightBalance;
 
     this.currentGlow = look.glow;
+    filmGlowFx.uFilmNight.value = look.night;
     this.activeLightDir.copy(look.sunDir);
 
     this.sunLight.color.copy(look.sunColor);
@@ -2719,7 +2725,6 @@ export class SceneManager {
     this.dreamers.setLook(timeOfDay, Math.min(1, look.night * 1.25));
 
     this.bloomStrength = look.bloomStrength;
-    this.dayGlowStrength = 1 - THREE.MathUtils.smoothstep(look.night, 0.05, 0.55);
     this.updateBloomActivation();
     this.updateNightPointLights(this.clock.elapsedTime);
   }
@@ -2977,7 +2982,7 @@ export class SceneManager {
     this.renderer.info.reset();
     this.reflection.render(this.renderer, this.scene, this.camera, elapsed);
     this.lastRenderStats.reflectionCalls = this.renderer.info.render.calls;
-    this.composer.render();
+    this.renderComposedScene();
     this.lastRenderStats.calls = this.renderer.info.render.calls;
     this.lastRenderStats.triangles = this.renderer.info.render.triangles;
     this.lastRenderStats.bloomActive = this.bloomPass.enabled;
@@ -3064,6 +3069,8 @@ export class SceneManager {
     this.indirectLight.dispose();
     this.waterUniforms.uFlowMap.value.dispose();
     this.mistPass.dispose();
+    this.bloomPass.dispose();
+    this.gradePass.dispose();
     this.composer.dispose();
     this.renderer.dispose();
   }

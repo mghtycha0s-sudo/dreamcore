@@ -32,6 +32,7 @@ export interface AdjacencyContext {
   stationHallLinks?: number;
   stationHallVault?: number;
   showStationClock?: boolean;
+  raisedStationClock?: boolean;
   stationCounterSides?: number;
   parkForecourt?: boolean;
   rotation: number;
@@ -103,6 +104,7 @@ export interface AdjacencyContext {
   /** Doors that join a shop to a glass hall at the same physical height. */
   retailPassages?: number[];
   shopVariants?: readonly (ShopVariant | null)[];
+  storeyDesigns?: readonly (string | null)[];
   upperSection?: boolean;
   coveredSection?: boolean;
   glassRoof?: { axis: 'x' | 'z'; rise: number };
@@ -255,7 +257,10 @@ export class AdjacencyResolver {
       if (this.stationPaths.forecourts.has(index)) ctx.parkForecourt = true;
       ctx.station = this.stationPaths.stations.get(index);
       if (isRailCrossing(b)) ctx.railCrossing = true;
-      if (ctx.station?.vaultSide !== undefined) ctx.showStationClock = !b.clockTowerHidden;
+      if (ctx.station?.vaultSide !== undefined) {
+        ctx.showStationClock = !b.clockTowerHidden;
+        ctx.raisedStationClock = b.raisedStationClock;
+      }
       ctx.stationHallDoors = this.stationPaths.hallDoors.get(index);
       ctx.stationHallLinks = this.stationPaths.hallLinks.get(index);
       ctx.stationHallVault = this.stationPaths.hallVaults.get(index);
@@ -472,6 +477,7 @@ export class AdjacencyResolver {
       const own = levelOf(b.gridX, b.gridZ);
       const neighbours = sides.map(([dx, dz]) => at(b.gridX + dx, b.gridZ + dz));
       ctx.shopVariants = b.shopVariants;
+      if (b.design || b.upperDesigns) ctx.storeyDesigns = [b.design ?? null, ...b.upperDesigns ?? []];
       const joined = new Array<number>(b.level).fill(0);
       const mixed = new Array<number>(b.level).fill(0);
       const retail = new Array<number>(b.level).fill(0);
@@ -546,6 +552,7 @@ export class AdjacencyResolver {
             penthouseOnShop: type === 'glass_hall' && lower && storeyType(b, offset - 1) === 'market_shop' ? true : undefined,
             retailPassages: ctx.retailPassages?.slice(offset, end),
             shopVariants: ctx.shopVariants?.slice(offset, end),
+            storeyDesigns: ctx.storeyDesigns?.slice(offset, end),
             moduleSides: neighbours.map(neighbor => {
               if (!neighbor) return null;
               const bottom = levelOf(neighbor.b.gridX, neighbor.b.gridZ) - own;

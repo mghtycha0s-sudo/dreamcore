@@ -4,6 +4,8 @@ Diese Entwürfe beschreiben Varianten der vorhandenen Gebäude. Die Reihenfolge 
 
 ## Gemeinsame Gestaltung
 
+Für alle künftigen Gebäude gilt das [Mondhaus als Stilreferenz](../Gebaeude-Leitfaden.md#stilreferenz-für-neue-gebäude--das-mondhaus). Die folgenden Entwürfe übertragen seine weichen Konturen, räumlichen Öffnungen und sein warmes Innenlicht auf jeweils eigene Silhouetten.
+
 Die Stadt soll an einen mediterranen Ferienort erinnern, den man aus einem Traum kennt. Kreideheller Putz, erwärmter Stein und tiefe Fensterlaibungen machen die Häuser vertraut. Ein ungewöhnliches Detail pro Gebäudegruppe bricht diese Vertrautheit, etwa eine schwebende Dachplatte oder ein viel zu großes Rundfenster. Eine ruhige Häuserzeile darf ganz ohne solchen Akzent auskommen.
 
 - **Silhouette.** Aus der üblichen schrägen Spielansicht zuerst die Dachform zeichnen. Große, ruhige Flächen mit einer klaren Öffnung kombinieren. Rippen vom Spire-Turm, Rundungen vom Monolith-Bogen und das Licht der versunkenen Perle als Vorbilder verwenden.
@@ -14,7 +16,13 @@ Die Stadt soll an einen mediterranen Ferienort erinnern, den man aus einem Traum
 
 Eine eingeschossige Glashalle direkt neben einem ebenerdigen Bahnhof auf gleicher Höhe bildet mit ihm die Bahnhofshalle. Über dem Bahnsteig setzt sich das hohe, elliptische Gewölbe der Halle fort. Die Scheiben schimmern tagsüber aquamarin bis fliederfarben, nachts violett und apricot. Breite, elfenbeinfarbene Rippen mit roségoldenen Kanten gliedern die Glasfläche. Die schlanken Eckpfeiler weiten sich oben zu Bögen. Am geschlossenen Giebel liegt eine opale Sonne zwischen zwei Halbkreisen.
 
-Über einem gestuften runden Sockel schwebt die Bahnhofsuhr. Ein feiner äußerer Ring mit einer Lichtperle umgibt das beidseitige Zifferblatt mit zwölf Punkten. Die Uhr lässt sich per Klick auf den Bahnhof ausblenden. Alle Bahnhofsuhren sind zeigerlos, auch im Original. Dort bleibt der Turm mit der kleinen Kuppel erhalten. Der einfache Bahnsteig ohne Glashalle behält sein bisheriges Dach.
+Über einem gestuften runden Sockel schwebt die Bahnhofsuhr. Ein feiner äußerer Ring mit einer Lichtperle umgibt das beidseitige Zifferblatt mit zwölf Punkten. Am ausgewählten Glasbahnhof wechselt jeder weitere Klick zwischen der bisherigen Schwebehöhe, einer höheren Uhr und einem freien Dach. Alle Bahnhofsuhren sind zeigerlos, auch im Original. Dort bleibt der Turm mit der kleinen Kuppel ein- und ausblendbar. Der einfache Bahnsteig ohne Glashalle behält sein bisheriges Dach.
+
+## Mondhaus · Zusätzliche Bauform des Wohnmoduls
+
+Unter **Wohnen & Wege → Wohnmodul** bleiben das klassische Pastellhaus und das [Mondhaus](5-mondhaus-daemmerung.jpg) nebeneinander verfügbar. Das Mondhaus hat abgerundete Außenecken, ein tiefes Rundfenster mit einer schwebenden Lichtperle und einen offenen Ring aus Roségold. Ein opalfarbenes Oberlicht greift die Kreisform auf dem Dach auf. Jedes Wohngeschoss lässt sich einzeln wählen.
+
+Die [Farbvarianten bei Tag](5-farben-tag.jpg) und [in der Dämmerung](5-farben-abend.jpg) zeigen dieselben zwölf Kombinationen von Fassade, Dach und Tür. Mit dem Auswahlwerkzeug auf das Mondhaus klicken und mit jedem weiteren Klick die Farbe wechseln. Die Bauform bleibt erhalten.
 
 Die folgenden Entwürfe sind für später vorgemerkt.
 

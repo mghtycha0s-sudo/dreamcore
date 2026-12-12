@@ -86,17 +86,21 @@ const emit = defineEmits<{
 
 const gridModes = { auto: 'Auto', on: 'An', off: 'Aus' } as const;
 type GraphicsControl = { id: GraphicsOption; label: string; hint: string };
-const effectControls = [
-  { id: 'waterLight', label: 'Wasserlicht', hint: 'Sanfte Lichtmuster im Flachwasser, an Ufern, Brücken und Poolwänden' },
-  { id: 'indirectLight', label: 'Indirektes Licht', hint: 'Fassaden, Wiesen, Pools und warme Fenster färben ihre Umgebung sanft ein' },
-  { id: 'materialShimmer', label: 'Materialschimmer', hint: 'Sanfter Glanz auf Glas, Keramik und Metall, feiner Putz und räumliche Fenster' },
+const lightControls = [
+  { id: 'filmGlow', label: 'Filmisches Leuchten', hint: 'Breiter Lichtschein um Fenster, Laternen, Kugeln und Portale. Funktioniert auch ohne Traum-Bloom.' },
   { id: 'lightBalance', label: 'Lichtbalance', hint: 'Pfirsichfarbenes Abendlicht, lavendelfarbene Schatten und kräftigeres Grün beim samtigen Boden' },
-  { id: 'extendedMist', label: 'Bodennebel', hint: 'Nebel fließt über Terrassen und sammelt sich in Tälern und unter Brücken' },
-  { id: 'dayGlow', label: 'Tagesglühen', hint: 'Warmes, weiches Glühen auf hellen Flächen bei Tag' },
-  { id: 'colorDrift', label: 'Farbdrift', hint: 'Fassaden, Pflaster und Schatten wechseln sanft ihren Farbton' },
+  { id: 'indirectLight', label: 'Indirektes Licht', hint: 'Fassaden, Wiesen, Pools und warme Fenster färben ihre Umgebung sanft ein' },
   { id: 'prismLight', label: 'Prismenlicht', hint: 'Helle Flächen und Lichtkanten schimmern in mehreren Farben' },
-  { id: 'dreamWaves', label: 'Bildwellen', hint: 'Traumdrift regelt die Stärke der Wellen auch beim Bauen. Beim Heranzoomen wird die Bewegung schwächer.' },
+  { id: 'materialShimmer', label: 'Materialschimmer', hint: 'Sanfter Glanz auf Glas, Keramik und Metall, feiner Putz und räumliche Fenster' },
+] satisfies GraphicsControl[];
+const waterControls = [
+  { id: 'waterLight', label: 'Wasserlicht', hint: 'Sanfte Lichtmuster im Flachwasser, an Ufern, Brücken und Poolwänden' },
+  { id: 'extendedMist', label: 'Bodennebel', hint: 'Nebel fließt über Terrassen und sammelt sich in Tälern und unter Brücken' },
+] satisfies GraphicsControl[];
+const imageControls = [
   { id: 'dreamGrade', label: 'Traumfarben', hint: 'Schatten leicht violett, Lichter leicht rosé' },
+  { id: 'colorDrift', label: 'Farbdrift', hint: 'Fassaden, Pflaster und Schatten wechseln sanft ihren Farbton' },
+  { id: 'dreamWaves', label: 'Bildwellen', hint: 'Traumdrift regelt die Stärke der Wellen auch beim Bauen. Beim Heranzoomen wird die Bewegung schwächer.' },
   { id: 'vignette', label: 'Vignette', hint: 'Dunkelt die Bildränder sanft ab' },
 ] satisfies GraphicsControl[];
 const landscapeControls = [
@@ -263,10 +267,11 @@ function storedFlag(key: string, fallback: boolean): boolean {
 }
 const atmoOpen = ref(storedFlag('dreamcore_hud_atmo_open', false));
 const atmoSections = [
-  { id: 'effects', label: 'Licht & Effekte', defaultOpen: true, controls: effectControls },
+  { id: 'effects', label: 'Licht & Glanz', defaultOpen: true, controls: lightControls },
+  { id: 'water', label: 'Wasser & Nebel', defaultOpen: false, controls: waterControls },
+  { id: 'image', label: 'Farben & Kamera', defaultOpen: false, controls: imageControls },
   { id: 'landscape', label: 'Boden & Vegetation', defaultOpen: false, controls: landscapeControls },
-  { id: 'quality', label: 'Grafikqualität', defaultOpen: false, controls: qualityControls },
-  { id: 'display', label: 'Darstellung', defaultOpen: false }
+  { id: 'display', label: 'Grafik & Anzeige', defaultOpen: storedFlag('dreamcore_hud_atmo_quality_open', false), controls: qualityControls }
 ] as const;
 type AtmoSection = typeof atmoSections[number]['id'];
 const sectionStorageKey = (id: AtmoSection) => `dreamcore_hud_atmo_${id}_open`;
@@ -622,6 +627,22 @@ function pickBuilding(item: BuildingUiMeta) {
             </button>
             <Transition name="atmo-fold">
               <div v-show="sectionOpen[section.id]" :id="`atmo-${section.id}`" :inert="!sectionOpen[section.id]">
+                <div class="atmo-effect-grid" role="group" :aria-label="section.label">
+                  <button v-if="section.id === 'effects'" type="button" class="atmo-effect" :aria-pressed="bloomEnabled"
+                    title="Weicher Lichtschein um besonders helle Stellen" @click="emit('update-bloom', !bloomEnabled)">Traum-Bloom</button>
+                  <button v-for="effect in section.controls"
+                    :key="effect.id" type="button" class="atmo-effect"
+                    :aria-pressed="graphicsOptions[effect.id]" :title="effect.hint"
+                    @click="emit('update-graphics', effect.id, !graphicsOptions[effect.id])">{{ effect.label }}</button>
+                  <div v-if="section.id === 'water'" class="reflection-quality" role="group" aria-labelledby="reflection-label">
+                    <span id="reflection-label">Wasserspiegelungen</span>
+                    <div class="grid-options">
+                      <button v-for="(label, quality) in reflectionLabels" :key="quality" type="button"
+                        class="pill-toggle" :class="{ on: reflections === quality }" :aria-pressed="reflections === quality"
+                        @click="emit('update-reflections', quality)">{{ label }}</button>
+                    </div>
+                  </div>
+                </div>
                 <div v-if="section.id === 'display'" class="atmo-display">
                   <div class="toggle-row">
                     <span id="grid-label">Bauraster</span>
@@ -643,24 +664,6 @@ function pickBuilding(item: BuildingUiMeta) {
                     title="FPS und Draw-Calls anzeigen" @click="showPerformance = !showPerformance">
                     Leistungsdaten
                   </button>
-                </div>
-                <div v-else class="atmo-effect-grid" role="group" :aria-label="section.label">
-                  <template v-if="section.id === 'effects'">
-                    <button type="button" class="atmo-effect" :aria-pressed="bloomEnabled"
-                      @click="emit('update-bloom', !bloomEnabled)">Traum-Bloom</button>
-                  </template>
-                  <button v-for="effect in section.controls"
-                    :key="effect.id" type="button" class="atmo-effect"
-                    :aria-pressed="graphicsOptions[effect.id]" :title="effect.hint"
-                    @click="emit('update-graphics', effect.id, !graphicsOptions[effect.id])">{{ effect.label }}</button>
-                  <div v-if="section.id === 'quality'" class="reflection-quality" role="group" aria-labelledby="reflection-label">
-                    <span id="reflection-label">Wasserspiegelungen</span>
-                    <div class="grid-options">
-                      <button v-for="(label, quality) in reflectionLabels" :key="quality" type="button"
-                        class="pill-toggle" :class="{ on: reflections === quality }" :aria-pressed="reflections === quality"
-                        @click="emit('update-reflections', quality)">{{ label }}</button>
-                    </div>
-                  </div>
                 </div>
               </div>
             </Transition>

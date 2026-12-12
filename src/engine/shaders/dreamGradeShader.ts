@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { filmGlowFx } from './filmGlow';
 
 export interface DreamGradeUniforms {
   [uniform: string]: THREE.IUniform;
@@ -56,6 +57,7 @@ const GRADE_FRAG = /* glsl */ `
   uniform vec3 uHighlightTint;
   uniform float uPrismLight;
   uniform float uWavePixels;
+  uniform bool uFilmGlow;
   varying vec2 vUv;
 
   float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -64,6 +66,15 @@ const GRADE_FRAG = /* glsl */ `
     float brightest = max(max(color.r, color.g), color.b);
     float darkest = min(min(color.r, color.g), color.b);
     return smoothstep(0.31, 1.0, brightest) * smoothstep(0.40, 0.82, darkest / max(brightest, 0.001));
+  }
+
+  vec3 filmLight(vec3 color) {
+    float peak = max(color.r, max(color.g, color.b));
+    // A continuous shoulder below ACES. Scale all channels together to keep
+    // the hue of bright glass, portals and water without clipping their cores.
+    float excess = max(peak - 0.85, 0.0);
+    float compressed = excess / (1.0 + excess * 0.46);
+    return color * (1.0 - (excess - compressed) / max(peak, 0.001));
   }
 
   void main() {
@@ -125,11 +136,12 @@ const GRADE_FRAG = /* glsl */ `
     }
 
     col *= uTint;
+    if (uFilmGlow) col = filmLight(col);
 
     vec2 v = c * vec2(uAspect, 1.0);
     col *= 1.0 - uVignette * smoothstep(0.35, 1.05, length(v));
     col += (hash(vUv * 731.0 + fract(uTime) * 17.0) - 0.5) * uGrain;
-    gl_FragColor = vec4(max(col, 0.0), src.a);
+    gl_FragColor = vec4(max(col, 0.0), uFilmGlow ? 1.0 : src.a);
   }
 `;
 
@@ -158,6 +170,7 @@ export function createDreamGradePass(): { pass: ShaderPass; uniforms: DreamGrade
     `,
     fragmentShader: GRADE_FRAG
   });
-  // ShaderPass clones uniforms; expose the live ones.
+  // ShaderPass clones uniforms. Link the same ones as the emitting materials.
+  pass.uniforms.uFilmGlow = filmGlowFx.uFilmGlow;
   return { pass, uniforms: pass.uniforms as DreamGradeUniforms };
 }

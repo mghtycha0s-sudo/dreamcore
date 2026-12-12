@@ -10,7 +10,7 @@ const viewport = { width: 1902, height: 852 };
 const url = 'http://localhost:5173/';
 const options = {
   colorDrift: true, prismLight: true, vignette: true, surrealRedesign: true,
-  dayGlow: false, dreamGrade: false, contactShadows: true, antialias: true, extendedMist: false
+  filmGlow: false, dreamGrade: false, contactShadows: true, antialias: true, extendedMist: false
 };
 const settings = { gridMode: 'auto', bloom: false, options };
 const overview = [0.5, 0.2, 0.5, 1.35];

@@ -2,11 +2,26 @@
 
 ## Auftrag zum Kopieren
 
-> Lies `docs/Gebaeude-Leitfaden.md` und prüfe die dort genannten Funktionen im aktuellen Projekt. Baue **[Gebäudename und Idee]** für **[Breite × Tiefe]** Felder in **[Kategorie]** auf **[Land, Wasser oder Ufer]**. Gewünscht sind **[Farben, Materialien, besondere Details, Funktion und Varianten]**. Orientiere dich an **[Referenzbild oder bestehendes Gebäude]**.
+> Lies `docs/Gebaeude-Leitfaden.md` und betrachte die Bilder des Mondhauses als Stilreferenz. Baue **[Gebäudename und Idee]** für **[Breite × Tiefe]** Felder in **[Kategorie]** auf **[Land, Wasser oder Ufer]**. Gewünscht sind **[Farben, Materialien, besondere Details, Funktion und Varianten]**. Übertrage die Gestaltung des Mondhauses auf die Funktion und Silhouette des neuen Gebäudes.
 >
 > Integriere das Gebäude in Baumenü, Vorschau und Spielwelt. Nutze die gemeinsamen Materialien für die passenden Effekte, das bestehende Batching und die gespeicherten Grafikschalter. Bewahre bestehende Gebäude, Spielstände und lokale Änderungen. Prüfe TypeScript und Build. Teste im Browser kurz die Platzierung, Drehung und Wirkung bei Tag und Dämmerung mit Materialschimmer an und aus. Nenne Einschränkungen und geänderte Dateien. Kein automatischer Commit oder Push.
 
 Im selben Repository genügt der Verweis auf diese Datei. Bei einem neuen Chat ohne Projektzugriff die Datei und den aktuellen Quellstand mitgeben. Die Pfade unten beziehen sich auf das Vue-/Three.js-Projekt.
+
+## Stilreferenz für neue Gebäude · Das Mondhaus
+
+| [Bei Tag](the-fold/5-mondhaus-tag.jpg) | [In der Dämmerung](the-fold/5-mondhaus-daemmerung.jpg) |
+| --- | --- |
+| ![Gerundeter Baukörper und tiefes Rundfenster](the-fold/5-mondhaus-tag.jpg) | ![Lichtperle und schmale, warme Fenster](the-fold/5-mondhaus-daemmerung.jpg) |
+
+Das Mondhaus ist die gestalterische Referenz für künftige Gebäude und Gebäudevarianten. In der schrägen Spielansicht erkennt man es am offenen Ring auf dem Dach. Aus der Nähe entdeckt man die schwebende Perle. Diese beiden Blickabstände sind der Prüfstein für einen neuen Entwurf.
+
+- **Silhouette.** Große, ruhige Putzflächen, weich gerundete Außenecken und echte Tiefe in der Fassade. Eine wiedererkennbare Form von der Fassade auf dem Dach aufgreifen. Gemeinsame Wände schließen bündig an.
+- **Farben.** Fassade, helleres Dach und dunklere Tür bilden eine abgestimmte Familie. Die [zwölf Paletten bei Tag](the-fold/5-farben-tag.jpg) und [bei Abendlicht](the-fold/5-farben-abend.jpg) zeigen die Bandbreite. Helle Sockel, opales Glas und sparsame Kanten aus Roségold verbinden unterschiedliche Farbtöne.
+- **Ein ungewöhnliches Detail.** Dem Gebäude eine eigene Idee geben. Beim Mondhaus schwebt eine Perle im Fenster, bei einer Schwimmhalle könnte eine Lichtlinie knapp über dem Becken schweben. Kreisfenster und Kuppel gehören zur Identität des Mondhauses. Andere Gebäudetypen dürfen eigene Formen finden.
+- **Licht.** Öffnungen bleiben am Tag über Schatten lesbar. Abends glühen einzelne Lichtquellen im Inneren. Das vorhandene filmische Leuchten und den Materialschimmer nutzen, die globale Lichtstärke beibehalten.
+
+Die Umsetzung steht in [moonHouse.ts](../src/engine/builders/moonHouse.ts) und [houseModuleBuilder.ts](../src/engine/builders/houseModuleBuilder.ts). Der Stil gilt für künftige Entwürfe. Bestehende Modelle bleiben bis zu einem eigenen Auftrag erhalten.
 
 ## Welches Material passt?
 

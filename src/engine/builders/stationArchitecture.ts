@@ -360,10 +360,10 @@ export function addMoonArcade(batch: StaticGeometryBatcher, halls: number): void
 }
 
 /** A floating, double-sided clock. The hour beads are the only marks on the face. */
-export function addMoonClock(batch: StaticGeometryBatcher, side: number): void {
+export function addMoonClock(batch: StaticGeometryBatcher, side: number, raised = false): void {
   const ridge = STATION_EAVE + MOON_CROWN;
   const yaw = side % 2 ? Math.PI / 2 : 0;
-  const y = ridge + 0.414;
+  const y = ridge + (raised ? 0.59 : 0.414);
   const brass = moonBrass(), stone = moonStone();
   for (const [radius, height, dy, mat] of [
     [0.218, 0.075, 0, stone], [0.196, 0.018, 0.046, brass], [0.164, 0.022, 0.065, stationRose()]

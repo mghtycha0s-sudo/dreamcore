@@ -15,6 +15,7 @@ import {
 } from '../../state/worldPresets';
 import { getBuildingDefinition, getEffectiveFootprint } from '../buildingRegistry';
 import { fbm2D } from '../../utils/prng';
+import { filmGlowFx } from '../shaders/filmGlow';
 
 // The floating island: 40×40 buildable meadow plus a 6-unit rim of crags.
 export const TERRAIN_SPAN = 52; // World [-26, +26]
@@ -538,7 +539,7 @@ export function buildWaterfallSheets(timeUniform: { value: number }, preset: Wor
   const spans = getWaterfallSpans(preset);
   if (!spans.length) return [];
   const mat = new THREE.ShaderMaterial({
-    uniforms: { uTime: timeUniform },
+    uniforms: { uTime: timeUniform, ...filmGlowFx },
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
@@ -548,6 +549,8 @@ export function buildWaterfallSheets(timeUniform: { value: number }, preset: Wor
     `,
     fragmentShader: /* glsl */ `
       uniform float uTime;
+      uniform bool uFilmGlow;
+      uniform float uFilmNight;
       varying vec2 vUv;
       float h(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
       float n(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
@@ -559,6 +562,11 @@ export function buildWaterfallSheets(timeUniform: { value: number }, preset: Wor
         float body = smoothstep(0.0, 0.75, vUv.y);
         float alpha = edges * (0.25 + 0.55 * smoothstep(0.35, 0.8, fall)) * body;
         vec3 col = mix(vec3(0.95, 0.75, 0.95), vec3(0.75, 0.92, 1.0), vUv.y) * (0.9 + 0.6 * fall);
+        if (uFilmGlow) {
+          // Keep the fine strands legible against a much darker night sky.
+          col *= mix(vec3(0.92, 0.96, 1.0), vec3(0.29, 0.46, 0.74), uFilmNight);
+          col *= 0.78 + 0.34 * smoothstep(0.36, 0.74, fall);
+        }
         gl_FragColor = vec4(col, alpha);
       }
     `

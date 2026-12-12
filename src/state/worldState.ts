@@ -55,8 +55,11 @@ export interface PlacedBuilding {
   /** Times a house module's variant was changed: turns the colour of its whole ensemble on. */
   colorShift?: number;
   clockTowerHidden?: boolean;
+  raisedStationClock?: boolean;
   /** Look picked in the build menu (`BuildingDefinition.designs`); kept when the colour changes. */
   design?: string;
+  /** Optional designs above the ground floor. Missing entries use the classic module. */
+  upperDesigns?: readonly (string | null)[];
 }
 
 /**
@@ -641,11 +644,18 @@ export class WorldStateManager {
     );
   }
 
-  public toggleStationClock(id: string): void {
+  public toggleStationClock(id: string, allowRaised = false): void {
     const b = this.state.buildings.find(item => item.id === id && item.type === RAIL_STATION);
     if (!b) return;
     this.pushHistory();
-    b.clockTowerHidden = !b.clockTowerHidden;
+    // The original tower keeps its two states. Surreal stations cycle through
+    // the existing low clock, the higher clock and an empty roof.
+    if (allowRaised && !b.clockTowerHidden && !b.raisedStationClock) {
+      b.raisedStationClock = true;
+    } else {
+      b.clockTowerHidden = !b.clockTowerHidden;
+      if (allowRaised) b.raisedStationClock = false;
+    }
     this.saveToStorage();
     this.emit({ terrainChanged: false, buildingsChanged: true, atmosphereChanged: false, cycledBuildingId: id });
   }
@@ -1008,6 +1018,10 @@ export class WorldStateManager {
       if (stored && stored.level > 1 && getBuildingDefinition(stored.type)?.stackable) {
         // Stacked modules lose their top storey first.
         stored.level -= 1;
+        if (stored.upperDesigns) {
+          const upper = stored.upperDesigns.slice(0, stored.level - 1);
+          stored.upperDesigns = upper.some(Boolean) ? upper : undefined;
+        }
         if (stored.storeys) {
           const remaining = stored.storeys.slice(0, stored.level);
           stored.storeys = remaining.some(type => type !== stored.type) ? remaining : undefined;
@@ -1078,6 +1092,11 @@ export class WorldStateManager {
       } else {
         if (def.stackable && (target.storeys || type !== target.type)) {
           target.storeys = [...Array.from({ length: target.level }, (_, i) => storeyType(target, i)), type];
+        }
+        const chosen = def.stackable && def.designs ? validDesign(type, design) : undefined;
+        if (chosen && chosen !== def.designs?.[0].id) {
+          target.upperDesigns = Array.from({ length: target.level }, (_, i) =>
+            i === target.level - 1 ? chosen : target.upperDesigns?.[i] ?? null);
         }
         if (type === SHOP_TYPE) {
           const below = Array.from({ length: target.level }, (_, floor) => target.shopVariants?.[floor] ?? null);
@@ -1280,6 +1299,10 @@ export class WorldStateManager {
               return index > 0 && typeof type === 'string' && getBuildingDefinition(type)?.stackable ? type : b.type;
             })
             : undefined;
+          const upperDesigns = def.stackable && Array.isArray(b.upperDesigns)
+            ? Array.from({ length: level - 1 }, (_, i) =>
+                validDesign(storeys?.[i + 1] ?? b.type, b.upperDesigns?.[i]) ?? null)
+            : undefined;
           const shopVariants = def.stackable && Array.isArray(b.shopVariants)
             ? Array.from({ length: level }, (_, floor) => {
                 const variant = b.shopVariants?.[floor];
@@ -1295,10 +1318,12 @@ export class WorldStateManager {
             level,
             seed: typeof b.seed === 'number' ? b.seed : 12345,
             storeys: storeys?.some(type => type !== b.type) ? storeys : undefined,
+            upperDesigns: upperDesigns?.some(Boolean) ? upperDesigns : undefined,
             shopVariants: shopVariants?.some(Boolean) ? shopVariants : undefined,
             coveredPaths: coveredPaths?.length ? coveredPaths : undefined,
             colorShift: typeof b.colorShift === 'number' && b.colorShift > 0 ? Math.floor(b.colorShift) : undefined,
             clockTowerHidden: b.type === RAIL_STATION && b.clockTowerHidden === true ? true : undefined,
+            raisedStationClock: b.type === RAIL_STATION && b.raisedStationClock === true ? true : undefined,
             design: validDesign(b.type, b.design)
           });
         }

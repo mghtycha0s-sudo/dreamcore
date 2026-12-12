@@ -275,7 +275,7 @@ export function buildRailStation(seed: number, _level: number, ctx?: AdjacencyCo
     canopy.userData.noAO = true;
     root.add(canopy);
     if (moon) {
-      if (ctx?.showStationClock) addMoonClock(batch, vaultSide);
+      if (ctx?.showStationClock) addMoonClock(batch, vaultSide, ctx.raisedStationClock);
       addMoonArcade(batch, station.halls);
     } else {
       if (ctx?.showStationClock) addStationClockTower(batch);

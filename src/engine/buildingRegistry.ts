@@ -134,7 +134,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   pastel_house: {
     id: 'pastel_house',
     label: 'Wohnmodul',
-    description: 'Pastell-Kubus mit Dachterrassen. Auf ein Wohnmodul oder eine Glashalle klicken, um ein Wohngeschoss aufzusetzen (bis 4 Geschosse).',
+    description: 'Pastellhaus oder Mondhaus mit rundem Fenster. Pro Geschoss eine Variante wählen und auf freie Felder, Wohnmodule oder Glashallen setzen (bis 4 Geschosse).',
     iconSvg: ICON('M4 20h16V10H4v10zm3-7h3v3H7v-3zm7 0h3v3h-3v-3zM4 10h16M9 20v-3h2v3M14 10V6h6v4'),
     category: 'city',
     footprint: { w: 1, d: 1 },
@@ -143,6 +143,10 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     stackable: true,
     supportsVariantCycle: true,
     previewHeight: 0.7,
+    designs: [
+      { id: 'pastel', label: 'Pastellhaus', buildMesh: buildHouseModuleMesh },
+      { id: 'moon', label: 'Mondhaus', buildMesh: (seed, level, context) => buildHouseModuleMesh(seed, level, context, true) }
+    ],
     buildMesh: buildHouseModuleMesh
   },
   glass_hall: {
@@ -660,7 +664,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   [RAIL_STATION]: {
     id: RAIL_STATION,
     label: 'Bahnhof',
-    description: 'Mit R drehen und ins Gleis setzen. Eine direkt angrenzende eingeschossige Glashalle auf gleicher Höhe macht daraus einen Glasbahnhof mit zeigerloser Uhr. Der Zug hält an jedem Bahnhof seiner Strecke.',
+    description: 'Mit R drehen und ins Gleis setzen. Eine angrenzende eingeschossige Glashalle auf gleicher Höhe bildet einen Glasbahnhof. Im Surreal-Test wechselt ein Klick zwischen zwei Schwebehöhen der Uhr und einem freien Dach. Der Zug hält an jedem Bahnhof seiner Strecke.',
     iconSvg: ICON('M3 10l9-6 9 6M5 10v9h14v-9M3 21h18M9 19v-5h6v5'),
     category: 'city',
     footprint: { w: 1, d: 1 },

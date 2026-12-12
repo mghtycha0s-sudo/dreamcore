@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { shimmerFx } from './materialShimmer';
+import { filmGlowFx } from './filmGlow';
 
 const vertexShader = /* glsl */ `
   varying vec2 vUv;
@@ -119,12 +120,13 @@ export function createRibbedGlass(time: { value: number }, glow: { value: number
 export function createDeepWindow(time: { value: number }, glow: { value: number }): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader,
-    uniforms: { uTime: time, uGlow: glow, uMaterialShimmer: shimmerFx.uMaterialShimmer },
+    uniforms: { uTime: time, uGlow: glow, uMaterialShimmer: shimmerFx.uMaterialShimmer, uFilmGlow: filmGlowFx.uFilmGlow },
     fragmentShader: /* glsl */ `
       varying vec2 vUv;
       varying vec3 vNormal;
       varying vec3 vRight;
       varying vec3 vUp;
+      uniform bool uFilmGlow;
       uniform bool uMaterialShimmer;
       uniform float uTime;
       uniform float uGlow;
@@ -155,7 +157,7 @@ export function createDeepWindow(time: { value: number }, glow: { value: number 
           color += opening * mix(vec3(0.12, 0.17, 0.36), vec3(0.52, 0.26, 0.14), uGlow);
           color += vec3(0.18, 0.25, 0.36) * pow(max(0.0, 1.0 - normal), 2.0);
         }
-        gl_FragColor = vec4(color, 1.0);
+        gl_FragColor = vec4(color, uFilmGlow ? 1.0 - lantern : 1.0);
       }
     `
   });
