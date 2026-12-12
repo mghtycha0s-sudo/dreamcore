@@ -660,7 +660,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   [RAIL_STATION]: {
     id: RAIL_STATION,
     label: 'Bahnhof',
-    description: 'Bahnsteig mit Dach und Uhr ohne Ziffern. Mit R drehen und ins Gleis setzen: Der Zug hält an jedem Bahnhof seiner Strecke.',
+    description: 'Mit R drehen und ins Gleis setzen. Eine direkt angrenzende eingeschossige Glashalle auf gleicher Höhe macht daraus einen Glasbahnhof mit zeigerloser Uhr. Der Zug hält an jedem Bahnhof seiner Strecke.',
     iconSvg: ICON('M3 10l9-6 9 6M5 10v9h14v-9M3 21h18M9 19v-5h6v5'),
     category: 'city',
     footprint: { w: 1, d: 1 },

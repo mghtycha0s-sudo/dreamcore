@@ -10,6 +10,14 @@ Die Stadt soll an einen mediterranen Ferienort erinnern, den man aus einem Traum
 - **Farben.** Als Ausgangspunkt für die Materialfarben dienen Kalkweiß `#F6E6D1`, Aprikose `#F3C6AB`, Altrosa `#CF9FA3` und Salbei `#BFCAB2`. Pro Baukörper einen Hauptton und einen Akzent wählen. Für Glas blasses Aquamarin, für wenige Metallkanten warmes Roségold verwenden. Die Goldene Stunde liefert die zusätzliche Wärme.
 - **Licht.** Tiefe Öffnungen tagsüber durch Schatten lesbar machen. Abends Licht aus einzelnen Innenräumen, Laternen und Glasfugen treten lassen. Die Dachkonturen bleiben auch bei aktivem Bloom erkennbar. Riesenrad, Pyramide, Bogen, Tür ins Nichts, Brücken, Wassersäulen und Glasgalerien behalten ihre Rolle als Orientierungspunkte.
 
+## Glasbahnhof · Im Surreal-Test umgesetzt
+
+Eine eingeschossige Glashalle direkt neben einem ebenerdigen Bahnhof auf gleicher Höhe bildet mit ihm die Bahnhofshalle. Über dem Bahnsteig setzt sich das hohe, elliptische Gewölbe der Halle fort. Die Scheiben schimmern tagsüber aquamarin bis fliederfarben, nachts violett und apricot. Breite, elfenbeinfarbene Rippen mit roségoldenen Kanten gliedern die Glasfläche. Die schlanken Eckpfeiler weiten sich oben zu Bögen. Am geschlossenen Giebel liegt eine opale Sonne zwischen zwei Halbkreisen.
+
+Über einem gestuften runden Sockel schwebt die Bahnhofsuhr. Ein feiner äußerer Ring mit einer Lichtperle umgibt das beidseitige Zifferblatt mit zwölf Punkten. Die Uhr lässt sich per Klick auf den Bahnhof ausblenden. Alle Bahnhofsuhren sind zeigerlos, auch im Original. Dort bleibt der Turm mit der kleinen Kuppel erhalten. Der einfache Bahnsteig ohne Glashalle behält sein bisheriges Dach.
+
+Die folgenden Entwürfe sind für später vorgemerkt.
+
 ## 1 · Wohnmodule und Wohnviertel
 
 **Einzelhaus.** Ein kompakter Putzkörper mit zwei weich gerundeten, freien Außenecken. Als erster Versuch reicht ein Radius von etwa einem Zehntel der Feldbreite. Ein tiefer Rundbogen nimmt ungefähr die halbe Eingangsseite ein. Dahinter liegen eine zurückgesetzte Tür und ein warmes Fenster. An der Seitenwand sitzt ein einzelnes breites Fenster mit abgerundeter Laibung. Eine niedrige cremefarbene Brüstung fasst das Dach. Eine kleine Sitznische oder ein Oberlicht genügt als Dachdetail.

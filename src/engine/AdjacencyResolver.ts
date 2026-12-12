@@ -5,6 +5,7 @@ import { POOL_TILE, SLIDE_SIDES, resolveSlideRoutes, type SlideRoute } from './s
 import { resolveCoasterRoutes, type CoasterRoute } from './coasterNetwork';
 import { isRailCrossing, resolveRailRoutes, type RailRoute } from './railNetwork';
 import { resolveStationPaths, type StationLayout, type StationPaths } from './stationPaths';
+import { surrealMode } from './surrealFlag';
 import type { ShopVariant } from './shopVariants';
 import { ensembleWallColor, wallColors } from './builders/houseModuleBuilder';
 
@@ -258,6 +259,18 @@ export class AdjacencyResolver {
       ctx.stationHallDoors = this.stationPaths.hallDoors.get(index);
       ctx.stationHallLinks = this.stationPaths.hallLinks.get(index);
       ctx.stationHallVault = this.stationPaths.hallVaults.get(index);
+      // Extend the chosen vault through the platform to a second hall. Preserve
+      // any primary roof assigned by another station, and leave footpaths alone.
+      if (surrealMode() && ctx.stationHallLinks && b.level === 1 && ctx.stationHallVault === undefined) {
+        for (const [side, [dx, dz, flag]] of sides.entries()) {
+          if (!(ctx.stationHallLinks & flag)) continue;
+          const platform = this.stationPaths.stations.get(cellIndex(b.gridX + dx, b.gridZ + dz));
+          if (platform?.vaultSide === side) {
+            ctx.stationHallVault = side;
+            break;
+          }
+        }
+      }
       ctx.stationCounterSides = this.stationPaths.counterSides.get(index);
       if (type === 'park_bench' && isPathTile(b)) ctx.benchPathSides = 0;
       for (const [dx, dz, side] of sides) {

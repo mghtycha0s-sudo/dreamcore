@@ -5,7 +5,11 @@ import { TERRACE_STEP } from '../../state/worldState';
 import { createDeepWindow, createRibbedGlass } from '../shaders/architectureGlass';
 import { dreamFxUniforms, elsewhereMaterial, pastelMaterial, sharedLampMaterial, StaticGeometryBatcher } from './buildingBuilders';
 import { buildPenthouse } from './penthouseBuilder';
-import { STATION_EAVE, stationBrass, stationFrame, stationGable, stationGlazing, stationStone, stationVault } from './stationArchitecture';
+import { surrealMode } from '../surrealFlag';
+import {
+  STATION_EAVE, moonBrass, moonStone, stationBrass, stationCream, stationFrame, stationGable,
+  stationGlazing, stationRoofHeight, stationStone, stationVault
+} from './stationArchitecture';
 
 const SIDES = [
   { dx: 0, dz: -1, angle: Math.PI },
@@ -51,9 +55,10 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
   const batch = new StaticGeometryBatcher();
   const concourse = Boolean(ctx?.stationHallLinks && !ctx.upperSection);
   const vaultSide = concourse && level === 1 && !ctx?.coveredSection ? ctx?.stationHallVault : undefined;
-  const frame = concourse ? stationFrame() : pastelMaterial(0x365a56);
+  const moon = surrealMode() && vaultSide !== undefined;
+  const frame = moon ? moonStone() : concourse ? stationFrame() : pastelMaterial(0x365a56);
   const floorTile = concourse ? stationStone() : pastelMaterial(0xb9c9b9);
-  const accent = concourse ? stationBrass() : pastelMaterial(0xa87d4e);
+  const accent = moon ? moonBrass() : concourse ? stationBrass() : pastelMaterial(0xa87d4e);
   const plinth = concourse ? stationStone() : pastelMaterial(0xe8dbc4);
   const panes: THREE.BufferGeometry[] = [];
   const step = TERRACE_STEP;
@@ -79,7 +84,7 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
   const addGlazing = () => {
     if (!panes.length) return;
     glass ??= createRibbedGlass(dreamFxUniforms.uTime, dreamFxUniforms.uGlow);
-    const glazing = new THREE.Mesh(mergeGeometries(panes), concourse ? stationGlazing() : glass);
+    const glazing = new THREE.Mesh(mergeGeometries(panes), concourse ? stationGlazing(moon) : glass);
     glazing.name = 'glass-hall-glazing';
     glazing.userData.noAO = true;
     hall.add(glazing);
@@ -177,7 +182,7 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
   }
 
   const pendantY = concourse ? columnHeight - 0.09 : roofY - 0.14;
-  const cordTop = vaultSide !== undefined ? STATION_EAVE + 0.29 : roofY + (ctx?.coveredSection ? 0 : vault?.rise ?? 0);
+  const cordTop = vaultSide !== undefined ? stationRoofHeight(vaultSide, 0, 0) : roofY + (ctx?.coveredSection ? 0 : vault?.rise ?? 0);
   const cordBottom = pendantY + 0.012;
   box(accent, 0.010, cordTop - cordBottom, 0.010, 0, (cordTop + cordBottom) / 2, 0);
   batch.add(accent, new THREE.CylinderGeometry(0.031, 0.052, 0.027, 12), { pos: [0, pendantY, 0] });
@@ -221,14 +226,14 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
             glassAt(0.13, eave - 0.12, along, (eave + 0.065) / 2, EDGE);
           }
           const spring = street ? 0.29 : 0.33;
-          const rise = street && vaultSide !== undefined ? 0.135 : 0.095;
+          const rise = street && vaultSide !== undefined ? 0.135 : moon ? 0.19 : 0.095;
           const arch = Array.from({ length: 13 }, (_, i) => {
             const a = i * Math.PI / 12;
             const along = 0.326 * Math.cos(a);
             return new THREE.Vector3(dx * EDGE + dz * along, spring + rise * Math.sin(a), dz * EDGE + dx * along);
           });
-          rib(arch, frame, 0.021);
-          for (const along of [-0.326, 0.326]) place(frame, 0.036, spring, 0.048, along, spring / 2, EDGE);
+          rib(arch, frame, moon ? 0.032 : 0.021);
+          for (const along of [-0.326, 0.326]) place(frame, moon ? 0.064 : 0.036, spring, 0.048, along, spring / 2, EDGE);
           if (street) {
             const signY = vaultSide === undefined ? 0.452 : 0.484;
             place(frame, 0.40, 0.072, 0.033, 0, signY, EDGE + 0.011);
@@ -236,7 +241,8 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
             sign.position.set(dx * 0.511, signY, dz * 0.511);
             sign.rotation.y = angle;
             hall.add(sign);
-            const clockY = vaultSide !== undefined && vaultSide % 2 === side % 2 ? 0.702 : signY;
+            const gable = vaultSide !== undefined && vaultSide % 2 === side % 2;
+            const clockY = gable ? (moon ? 0.763 : 0.702) : signY;
             const clockAlong = clockY === signY ? 0.33 : 0;
             const clock = (radius: number, material: THREE.Material, out: number) => {
               const geometry = new THREE.CylinderGeometry(radius, radius, 0.018, 20).rotateX(Math.PI / 2);
@@ -244,10 +250,16 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
                 rot: [0, angle, 0] });
             };
             const clockDepth = clockAlong ? 0.512 : 0.517;
-            clock(0.062, accent, clockDepth);
-            clock(0.049, pastelMaterial(0xece1c9), clockDepth + 0.012);
-            place(frame, 0.008, 0.033, 0.005, clockAlong, clockY + 0.014, clockDepth + 0.023);
-            place(frame, 0.026, 0.008, 0.005, clockAlong + 0.01, clockY, clockDepth + 0.023);
+            const large = moon && clockAlong === 0;
+            clock(large ? 0.107 : 0.062, accent, clockDepth);
+            clock(large ? 0.089 : 0.049, moon ? stationCream() : pastelMaterial(0xece1c9), clockDepth + 0.012);
+            if (large) {
+              for (let k = 0; k < 12; k++) {
+                const a = k * Math.PI / 6;
+                const r = k % 3 === 0 ? 0.015 : 0.009;
+                place(accent, r, r, 0.006, 0.068 * Math.sin(a), clockY + 0.068 * Math.cos(a), clockDepth + 0.023);
+              }
+            }
             for (const along of [-0.37, 0.37]) place(sharedLampMaterial, 0.025, 0.053, 0.029, along, 0.295, 0.516);
           }
         } else {

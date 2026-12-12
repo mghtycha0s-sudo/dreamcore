@@ -4,7 +4,7 @@
 
 Für neue Gebäude gibt es einen eigenen [Leitfaden mit kopierbarem Auftrag und Codebeispiel](../Gebaeude-Leitfaden.md).
 
-Das [Gebäuderedesign](Gebaeude.md) ist für später vorgemerkt. Zuerst die Wohnmodule einzeln und in Gruppen prüfen. Es gibt noch keine Änderungen an den Modellen aus diesem Entwurf. Die Reihenfolge 4D → 5 → 6 bleibt bestehen.
+Der [Glasbahnhof](Gebaeude.md) wurde auf Wunsch vorgezogen und ist im Surreal-Test verfügbar. Die übrigen Gebäudeentwürfe sind für später vorgemerkt, beginnend mit den Wohnmodulen einzeln und in Gruppen. Die Reihenfolge 4D → 5 → 6 bleibt bestehen.
 
 ## Prompt zum Fortsetzen in einem neuen Chat oder Account
 
@@ -54,6 +54,7 @@ Der Prompt gibt genau einen Schritt frei. Die spätere Nutzeranweisung zur Pause
 | Bildwellen | Fertig zum Ausprobieren | Optionale langsame Bildbewegung, standardmäßig aus. Der Nebelschalter heißt jetzt „Bodennebel“. |
 | Traumdrift | Fertig | Der vorhandene Regler steuert auch die Stärke aktivierter Bildwellen. |
 | H7 | Fertig | Blickführung geprüft. [Vor H1](H1-vorher.jpg), [H7-Test](H7-gesamt.jpg) und [aktuelle Lichtwirkung ohne automatische Vegetation](H7-aus.jpg) bei gleicher Kamera. |
+| Glasbahnhof | Fertig | [Original](glasbahnhof-original.jpg), [Surreal-Test](glasbahnhof-surreal.jpg) und [Nacht](glasbahnhof-nacht.jpg). Alle Bahnhofsuhren ohne Zeiger. |
 | 4D | Als Nächstes | Filmisches Leuchten nach Abschnitt 12. Fenster und Laternen betonen, helle Dächer schützen. |
 | 5 | Offen | Grafikmenü zusammenführen, bequemer Vorher-Nachher-Vergleich, Qualitätsstufen und Gesamtleistung nach Abschnitten 13–14. „Alle neuen Effekte aus“ gegen Schritt 1 messen und verbleibende Kosten gemeinsamer Shader prüfen. |
 | 6 | Offen | Gemeinsame künstlerische Abstimmung, vollständige Tests und Abschlussbericht nach Abschnitten 16–17. FPS und Framezeiten mit ausgeschalteten Erweiterungen bei gleichen Einstellungen und Szenen wie in Schritt 1 vergleichen. Hardware angeben und nur auf demselben Gerät direkte Rückschlüsse für den alten Laptop ziehen. |
@@ -262,3 +263,10 @@ Frisches Testprofil, 1440 × 810, Zoom 1,06, feste Kamera und Shaderzeit, Traumd
 - Auf Wunsch wurden Ruhige Lichter und Lichtstrahlen einschließlich der Schalter, Vorgaben und Berechnungen entfernt. Die frei schwebenden Kugeln behalten wieder bei jedem Zoom ihre ursprüngliche Größe und Leuchtkraft. Die Portalöffnungen leuchten wieder mit voller Intensität. Die Projektion der Lichtstrahlen, ihre Stimmungswerte und ihr Shadercode entfallen. Traum-Bloom und Tagesglühen bleiben erhalten.
 - Die H7-Bilder dokumentieren den damaligen Test. Die heutige Lichtwirkung entspricht [Gold ohne beide Effekte](H7-aus.jpg) und [Nacht ohne beide Effekte](H7-nacht-aus.jpg).
 - TypeScript, Build, Syntaxprüfung des Referenzskripts und kurzer Chrome-Test erfolgreich. Vite weist weiterhin auf die Bundlegröße hin. Alte Werte für `quietLights` und `lightRays` werden ignoriert und beim nächsten Speichern der Grafikoptionen ausgelassen. Im Test mit beiden alten Werten auf „An“ fehlten die beiden Schalter wie vorgesehen. Bildwellen, Traumdrift, Terrassenwerkzeug, Rückgängig und Neuladen geprüft.
+
+## Glasbahnhof im Surreal-Test
+
+- Neue Variante unter **Darstellung → Gebäude-Redesign → Surreal-Test**. Einen Bahnhof mit einer eingeschossigen Glashalle auf gleicher Bodenhöhe direkt daneben kombinieren. Die schwebende Uhr lässt sich wie der bisherige Turm per Klick ein- und ausblenden. Bei der Uhr über dem Eingang und beim Originalturm wurden die Zeiger ebenfalls entfernt. Die Bahnsteiguhr war bereits zeigerlos.
+- In `stationArchitecture.ts` teilen sich Bahnhof und Glashalle das höhere Gewölbe und den Glas-Shader. Roségold nutzt den Materialschimmer. `railBuilders.ts` und `glassHallBuilder.ts` setzen die Variante zusammen. `AdjacencyResolver.ts` verlängert im Surreal-Test das Gewölbe zur zweiten gegenüberliegenden Halle. Hinweise in `SceneManager.ts` und `buildingRegistry.ts` angepasst. Keine Änderung an Strecken, Fahrplänen, Laufwegen oder Speicherdaten.
+- TypeScript, Build und kurzer Chrome-Test erfolgreich. Kontrolliert wurden eine Strecke mit zwei Halten, Umschalten zwischen beiden Designs bei unveränderten Gebäudedaten, Ein- und Ausblenden der Uhr und die Gewölberichtung für einen gedrehten Bahnhof mit zwei Hallen. [Original](glasbahnhof-original.jpg), [Surreal-Test](glasbahnhof-surreal.jpg) und [Nacht](glasbahnhof-nacht.jpg) bei gleicher Kamera im Testprofil, 960 × 680, für die Details auf Zoom 14 vergrößert. In diesen Ansichten jeweils 91 Draw-Calls, davon 22 für Spiegelungen. Vite meldet weiter die Bundlegröße. Keine Langzeitmessung.
+- Die beiden Veröffentlichungen wurden ausdrücklich angefordert. Für weitere Schritte wieder nach der Übergabe pausieren. Nächster regulärer Schritt bleibt 4D.

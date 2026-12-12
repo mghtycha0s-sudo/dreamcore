@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { withCloudShadow } from '../shaders/cloudShadow';
+import { withMaterialShimmer } from '../shaders/materialShimmer';
+import { surrealMode } from '../surrealFlag';
 import { getDreamTexture } from '../textures/pixelTextureFactory';
 import { dreamFxUniforms, pastelMaterial, sharedLampMaterial, type StaticGeometryBatcher } from './buildingBuilders';
 
@@ -14,6 +16,7 @@ import { dreamFxUniforms, pastelMaterial, sharedLampMaterial, type StaticGeometr
 export const STATION_EAVE = 0.59;
 export const STATION_HALF_WIDTH = 0.48;
 const CROWN = 0.29;
+const MOON_CROWN = 0.365;
 const SIDES = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -56,10 +59,22 @@ export const stationRose = () => lit(0xf1bdcd);
 export const stationLilac = () => lit(0xcfbcee);
 export const stationCream = () => lit(0xfaf0de);
 
-let glass: THREE.ShaderMaterial | undefined;
+let roseMetal: THREE.MeshStandardMaterial | undefined;
+export function moonBrass(): THREE.MeshStandardMaterial {
+  return roseMetal ??= withMaterialShimmer(withCloudShadow(new THREE.MeshStandardMaterial({
+    color: 0xe7a181, metalness: 0.26, roughness: 0.32
+  })), 'metal');
+}
+
+export const moonStone = () => pastelMaterial(0xffe6cf);
+
+const glazingByMode = new Map<boolean, THREE.ShaderMaterial>();
 /** Airy pastel veil by day (sky blue to rose); warm amber and rose from within at night. */
-export function stationGlazing(): THREE.ShaderMaterial {
-  return glass ??= new THREE.ShaderMaterial({
+export function stationGlazing(moon = surrealMode()): THREE.ShaderMaterial {
+  const cached = glazingByMode.get(moon);
+  if (cached) return cached;
+  const glass = new THREE.ShaderMaterial({
+    defines: moon ? { MOON_STATION: 1 } : {},
     uniforms: { uTime: dreamFxUniforms.uTime, uGlow: dreamFxUniforms.uGlow },
     transparent: true,
     depthWrite: false,
@@ -89,13 +104,29 @@ export function stationGlazing(): THREE.ShaderMaterial {
         vec3 dayTint = mix(vec3(0.82, 0.93, 0.95), vec3(0.97, 0.84, 0.93), sheen);
         vec3 nightTint = mix(vec3(1.0, 0.80, 0.56), vec3(1.0, 0.68, 0.66), sheen);
         float alpha = mix(0.10 + 0.26 * fres + 0.05 * sheen, 0.20 + 0.28 * fres + 0.08 * sheen, night);
+        #ifdef MOON_STATION
+          // Use the surface slope so the opal bands continue across both tiles and rotations.
+          float slope = abs(normalize(vNormal).y);
+          float band = smoothstep(0.92, 1.0, cos(slope * 30.0 + 1.2));
+          dayTint = mix(vec3(0.38, 0.78, 0.78), vec3(0.90, 0.75, 0.96), sheen);
+          nightTint = mix(vec3(0.42, 0.45, 0.84), vec3(1.0, 0.64, 0.54), sheen);
+          alpha = 0.24 + 0.26 * fres + 0.13 * slope + 0.14 * night;
+          dayTint += vec3(0.23) * band * slope;
+          nightTint += vec3(0.14) * band * slope;
+        #endif
         gl_FragColor = vec4(mix(dayTint, nightTint, night), alpha);
       }
     `
   });
+  glazingByMode.set(moon, glass);
+  return glass;
 }
 
 function profile(across: number): number {
+  if (surrealMode()) {
+    const t = across / STATION_HALF_WIDTH;
+    return MOON_CROWN * Math.sqrt(Math.max(0, 1 - t * t));
+  }
   return CROWN * Math.cos(across / STATION_HALF_WIDTH * Math.PI / 2);
 }
 
@@ -130,6 +161,26 @@ export function stationScallops(length: number, count: number, depth: number, th
     .translate(0, 0, -thick / 2));
 }
 
+/** Broad porcelain ribs, with a second rose-gold rim above the glass. The
+ * station owns the seam rib, the concourse supplies its own outer edge. */
+function addMoonVault(batch: StaticGeometryBatcher,
+  point: (across: number, along: number, lift?: number) => THREE.Vector3, ribs: number[]): void {
+  for (const along of ribs) {
+    const end = along !== 0;
+    const arc = Array.from({ length: 17 }, (_, i) => point(STATION_HALF_WIDTH * (i / 8 - 1), along));
+    tube(batch, moonStone(), arc, end ? 0.033 : 0.018, 24);
+    if (end) tube(batch, moonBrass(), arc.map(p => p.clone().addScaledVector(UP, 0.033)), 0.008, 24);
+  }
+  for (const side of [-1, 1]) {
+    const edge = side * STATION_HALF_WIDTH;
+    bar(batch, moonStone(), point(edge, -0.5), point(edge, 0.5), 0.038);
+    bar(batch, moonBrass(), point(edge, -0.5, 0.033), point(edge, 0.5, 0.033), 0.009);
+    // Paired fine rails leave the middle of the skylight transparent.
+    const rail = side * 0.24;
+    bar(batch, moonBrass(), point(rail, -0.5), point(rail, 0.5), 0.009);
+  }
+}
+
 /** Identical geometry at the seam for the concourse and the platform roof. */
 export function stationVault(batch: StaticGeometryBatcher, side: number, ribAt: number[]): THREE.PlaneGeometry {
   const axisX = side % 2 !== 0;
@@ -145,6 +196,10 @@ export function stationVault(batch: StaticGeometryBatcher, side: number, ribAt: 
   }
   roof.computeVertexNormals();
 
+  if (surrealMode()) {
+    addMoonVault(batch, point, ribAt);
+    return roof;
+  }
   const frame = stationFrame(), brass = stationBrass();
   for (const along of ribAt) {
     const centre = along === 0;
@@ -200,6 +255,18 @@ export function stationGable(): THREE.ShapeGeometry {
 export function addStationGableTrim(batch: StaticGeometryBatcher, dx: number, dz: number): void {
   const yaw = Math.atan2(dx, dz);
   const at = (x: number, y: number, offset = 0) => new THREE.Vector3(x, y, 0.5 + offset).applyAxisAngle(UP, yaw);
+  if (surrealMode()) {
+    // A rising sun in the blind end of the hall, opposite the entrance.
+    for (const r of [0.19, 0.25]) {
+      batch.add(moonBrass(), new THREE.TorusGeometry(r, 0.009, 6, 24, Math.PI), {
+        pos: at(0, STATION_EAVE, 0.008).toArray(), rot: [0, yaw, 0]
+      });
+    }
+    batch.add(sharedLampMaterial, new THREE.SphereGeometry(0.073, 16, 10), {
+      pos: at(0, STATION_EAVE + 0.09).toArray(), rot: [0, yaw, 0], scale: [1, 1, 0.36]
+    });
+    return;
+  }
   const brass = stationBrass(), frame = stationFrame(), rose = stationRose();
   const eye = STATION_EAVE + 0.15;
   const ring = (radius: number, tubeRadius: number, material: THREE.Material) =>
@@ -272,12 +339,61 @@ export function stationRoofHeight(side: number, x: number, z: number): number {
   return STATION_EAVE + profile(side % 2 !== 0 ? z : x);
 }
 
+/** Clear the train through the centre. The tall, flared piers stay in the four corners. */
+export function addMoonArcade(batch: StaticGeometryBatcher, halls: number): void {
+  const stone = moonStone(), brass = moonBrass();
+  for (const x of [-0.45, 0.45]) for (const z of [-0.45, 0.45]) {
+    batch.add(stone, new THREE.CylinderGeometry(0.034, 0.048, 0.50, 12), { pos: [x, 0.25, z] });
+    batch.add(stationRose(), new THREE.CylinderGeometry(0.051, 0.051, 0.09, 12), { pos: [x, 0.045, z] });
+    batch.add(brass, new THREE.CylinderGeometry(0.052, 0.052, 0.014, 12), { pos: [x, 0.095, z] });
+    batch.add(stone, new THREE.CylinderGeometry(0.064, 0.033, 0.13, 12), { pos: [x, 0.52, z] });
+  }
+  SIDES.forEach(([dx, dz], side) => {
+    if (halls & (1 << side)) return;
+    const arc = Array.from({ length: 17 }, (_, i) => {
+      const a = i * Math.PI / 16, s = 0.45 * Math.cos(a);
+      return new THREE.Vector3(dx * 0.45 + dz * s, 0.315 + 0.24 * Math.sin(a), dz * 0.45 + dx * s);
+    });
+    tube(batch, stone, arc, 0.028, 20);
+    tube(batch, brass, arc.map(p => p.clone().addScaledVector(UP, -0.028)), 0.007, 20);
+  });
+}
+
+/** A floating, double-sided clock. The hour beads are the only marks on the face. */
+export function addMoonClock(batch: StaticGeometryBatcher, side: number): void {
+  const ridge = STATION_EAVE + MOON_CROWN;
+  const yaw = side % 2 ? Math.PI / 2 : 0;
+  const y = ridge + 0.414;
+  const brass = moonBrass(), stone = moonStone();
+  for (const [radius, height, dy, mat] of [
+    [0.218, 0.075, 0, stone], [0.196, 0.018, 0.046, brass], [0.164, 0.022, 0.065, stationRose()]
+  ] as const) {
+    batch.add(mat, new THREE.CylinderGeometry(radius, radius, height, 32), { pos: [0, ridge + dy, 0] });
+  }
+  const dial = new THREE.CylinderGeometry(0.189, 0.189, 0.046, 40).rotateX(Math.PI / 2);
+  batch.add(stationCream(), dial, { pos: [0, y, 0], rot: [0, yaw, 0] });
+  for (const [radius, width, material] of [
+    [0.19, 0.026, brass], [0.215, 0.014, stone], [0.256, 0.007, brass]
+  ] as const) {
+    batch.add(material, new THREE.TorusGeometry(radius, width, 8, 48), { pos: [0, y, 0], rot: [0, yaw, 0] });
+  }
+  const marks = pastelMaterial(0x93576d);
+  for (let k = 0; k < 12; k++) {
+    const a = k * Math.PI / 6;
+    const p = new THREE.Vector3(0.137 * Math.sin(a), y + 0.137 * Math.cos(a), 0).applyAxisAngle(UP, yaw);
+    const r = k % 3 === 0 ? 0.018 : 0.011;
+    batch.add(marks, new THREE.CylinderGeometry(r, r, 0.052, 10).rotateX(Math.PI / 2), {
+      pos: p.toArray(), rot: [0, yaw, 0]
+    });
+  }
+  batch.add(sharedLampMaterial, new THREE.SphereGeometry(0.036, 16, 10), { pos: [0, y + 0.256, 0] });
+}
+
 /** A little tower on the ridge: clock on every side, glowing belfry and an onion dome. */
 export function addStationClockTower(batch: StaticGeometryBatcher): void {
   const ridge = STATION_EAVE + CROWN;
   const cream = stationCream(), brass = stationBrass(), rose = stationRose();
   const lilac = stationLilac(), mint = stationFrame();
-  const plum = pastelMaterial(0x7a6590);
   const dial = cream;
   const box = (mat: THREE.Material, w: number, h: number, d: number, y: number, x = 0, z = 0) =>
     batch.add(mat, new THREE.BoxGeometry(w, h, d), { pos: [x, ridge + y, z] });
@@ -323,12 +439,6 @@ export function addStationClockTower(batch: StaticGeometryBatcher): void {
       const a = k * Math.PI / 2;
       const p = new THREE.Vector3(Math.sin(a) * 0.062, Math.cos(a) * 0.062, 0.133).applyAxisAngle(UP, yaw);
       batch.add(rose, new THREE.SphereGeometry(0.0055, 6, 4), { pos: [p.x, dialY + p.y, p.z] });
-    }
-    // Both hands pivot at the dial centre, showing ten past ten.
-    for (const [angle, length] of [[Math.PI / 3, 0.041], [-Math.PI / 3, 0.061]]) {
-      const hand = new THREE.BoxGeometry(0.009, length, 0.004)
-        .translate(0, length / 2, 0).rotateZ(angle).rotateY(yaw);
-      batch.add(plum, hand, { pos: [dx * 0.1365, dialY, dz * 0.1365] });
     }
   }
 }

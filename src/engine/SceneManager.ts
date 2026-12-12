@@ -1105,7 +1105,7 @@ export class SceneManager {
       ? `${shopName || ensemble.label}${ensemble.size > 1 ? ` · ${ensemble.size} Module` : ''} · ${b.level}/${def.maxLevel} Geschosse`
       : def.maxLevel > 1 ? `${def.label} (Stufe ${b.level}/${def.maxLevel})` : def.label;
     const clickHint = context?.showStationClock !== undefined
-      ? `Klick: Uhrturm ${context.showStationClock ? 'ausblenden' : 'einblenden'} • `
+      ? `Klick: ${surrealMode() ? 'Schwebeuhr' : 'Uhrturm'} ${context.showStationClock ? 'ausblenden' : 'einblenden'} • `
       : def.stackable
       ? b.level < def.maxLevel ? 'Mit Bauwerkzeug klicken: Aufstocken • ' : ''
       : b.level < def.maxLevel ? 'Klick: Ausbauen • '

@@ -9,6 +9,7 @@ import { PASTEL, PAVING_HEIGHT, StaticGeometryBatcher, dreamFxUniforms, pastelMa
 import { addPaving } from './dreamPathBuilder';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
+  addMoonArcade, addMoonClock, moonStone,
   STATION_EAVE, addStationArcade, addStationClockTower, addStationColumn, addStationGableTrim, addStationLantern,
   stationBrass, stationCream, stationFrame, stationGable, stationGlazing, stationLilac, stationRose, stationRoofHeight,
   stationScallops, stationStone, stationVault
@@ -241,7 +242,8 @@ export function buildRailStation(seed: number, _level: number, ctx?: AdjacencyCo
   const size = (wAlong: number, h: number, dOut: number): [number, number, number] =>
     fx !== 0 ? [dOut, h, wAlong] : [wAlong, h, dOut];
   const platform = station?.halls ? stationStone() : pastelMaterial(0xf0dfd4);
-  const trim = station?.halls ? stationFrame() : pastelMaterial(0xc3b2e0);
+  const moon = surrealMode() && station?.vaultSide !== undefined;
+  const trim = moon ? moonStone() : station?.halls ? stationFrame() : pastelMaterial(0xc3b2e0);
   const raised = deckY > ELEVATED;
   const length = raised ? 0.68 : 1;
   const centre = raised ? -0.16 : 0;
@@ -272,12 +274,17 @@ export function buildRailStation(seed: number, _level: number, ctx?: AdjacencyCo
     canopy.name = 'Bahnhofshalle';
     canopy.userData.noAO = true;
     root.add(canopy);
-    if (ctx?.showStationClock) addStationClockTower(batch);
-    for (const x of [-0.45, 0.45]) for (const z of [-0.45, 0.45]) addStationColumn(batch, x, z);
-    addStationArcade(batch, station.halls);
+    if (moon) {
+      if (ctx?.showStationClock) addMoonClock(batch, vaultSide);
+      addMoonArcade(batch, station.halls);
+    } else {
+      if (ctx?.showStationClock) addStationClockTower(batch);
+      for (const x of [-0.45, 0.45]) for (const z of [-0.45, 0.45]) addStationColumn(batch, x, z);
+      addStationArcade(batch, station.halls);
+    }
     const axisX = vaultSide % 2 !== 0;
     for (const along of [-0.2, 0.2]) {
-      addStationLantern(batch, axisX ? along : 0, STATION_EAVE + 0.285, axisX ? 0 : along, deckY + 0.43);
+      addStationLantern(batch, axisX ? along : 0, stationRoofHeight(vaultSide, 0, 0) - 0.005, axisX ? 0 : along, deckY + 0.43);
     }
   } else {
     const canopyY = deckY + 0.43;
