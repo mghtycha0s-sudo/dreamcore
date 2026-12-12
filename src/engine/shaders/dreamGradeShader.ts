@@ -20,6 +20,7 @@ export interface DreamGradeUniforms {
   uRays: { value: number };
   uRayDir: { value: THREE.Vector2 };
   uRayColor: { value: THREE.Color };
+  uPrismLight: { value: number };
 }
 
 /**
@@ -43,12 +44,19 @@ const GRADE_FRAG = /* glsl */ `
   uniform float uRays;
   uniform vec2 uRayDir;
   uniform vec3 uRayColor;
+  uniform float uPrismLight;
   varying vec2 vUv;
 
   float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
   float noise1(float x) {
     float i = floor(x), f = fract(x);
     return mix(hash(vec2(i, 3.7)), hash(vec2(i + 1.0, 3.7)), f * f * (3.0 - 2.0 * f));
+  }
+
+  float paleHighlight(vec3 color) {
+    float brightest = max(max(color.r, color.g), color.b);
+    float darkest = min(min(color.r, color.g), color.b);
+    return smoothstep(0.31, 1.0, brightest) * smoothstep(0.40, 0.82, darkest / max(brightest, 0.001));
   }
 
   void main() {
@@ -94,6 +102,23 @@ const GRADE_FRAG = /* glsl */ `
       col += uRayColor * bands * fall * uRays * (0.4 + 0.6 * smoothstep(0.0, 0.8, lum));
     }
 
+    if (uPrismLight > 0.0) {
+      vec2 p = c * vec2(uAspect, 1.0);
+      float phase = p.x * 7.3 + p.y * 5.2 + sin(p.y * 7.0 - uTime * 0.14) * 1.3 + uTime * 0.17;
+      vec3 spectrum = 0.5 + 0.5 * cos(phase + vec3(0.0, 2.0944, 4.1888));
+      vec2 direction = vec2(cos(phase * 0.6), sin(phase * 0.6)) * uTexel * 3.2;
+      // Separate highlight channels on both sides of their source. White stays luminous at its centre.
+      vec3 bleed = vec3(
+        paleHighlight(texture2D(tDiffuse, vUv + direction).rgb),
+        paleHighlight(texture2D(tDiffuse, vUv + vec2(-direction.y, direction.x)).rgb),
+        paleHighlight(texture2D(tDiffuse, vUv - direction).rgb)
+      );
+      float highlight = paleHighlight(src.rgb);
+      vec3 fringe = max(bleed - highlight, 0.0);
+      col *= 1.0 + uPrismLight * (spectrum - 0.5) * (0.12 + 0.12 * highlight);
+      col += uPrismLight * (bleed * (0.012 + 0.052 * spectrum) + fringe * (0.085 + 0.085 * spectrum));
+    }
+
     col *= uTint;
 
     vec2 v = c * vec2(uAspect, 1.0);
@@ -119,7 +144,8 @@ export function createDreamGradePass(): { pass: ShaderPass; uniforms: DreamGrade
     uHighlightTint: { value: new THREE.Color(1.12, 0.96, 0.95) },
     uRays: { value: 0 },
     uRayDir: { value: new THREE.Vector2(0.7, -0.7) },
-    uRayColor: { value: new THREE.Color(1, 0.9, 0.8) }
+    uRayColor: { value: new THREE.Color(1, 0.9, 0.8) },
+    uPrismLight: { value: 0 }
   };
   const pass = new ShaderPass({
     uniforms,

@@ -4,11 +4,12 @@ import { TERRACE_STEP } from '../../state/worldState';
 import { createRng } from '../../utils/prng';
 import { DEFAULT_SHOP_VARIANT, type ShopVariant } from '../shopVariants';
 import { createRibbedGlass } from '../shaders/architectureGlass';
-import { ensembleWallColor } from './houseModuleBuilder';
+import { CALM_BANDS, ensembleWallColor } from './houseModuleBuilder';
+import { surrealMode } from '../surrealFlag';
 import { addSeat } from '../seats';
 import {
   PAVING_HEIGHT, StaticGeometryBatcher, dreamFxUniforms, orbMaterial, pastelMaterial, pavingMaterial, pick,
-  sharedLampMaterial, sharedWindowMaterial
+  sharedLampMaterial, sharedWindowMaterial, houseWallMaterial
 } from './buildingBuilders';
 
 const SIDES = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
@@ -20,7 +21,8 @@ const IVORY = 0xf5dfb9;
  * - Blumenladen: a glass front with mint glazing bars, planters, flower stands, greenhouse lantern
  * - Kiosk: a solid booth with a serving hatch, rolled shutter, magazine rack, glowing fridge, billboard
  */
-const THEMES: Record<ShopVariant, {
+/** Original look of the three shop types. */
+const ORIGINAL_THEMES: Record<ShopVariant, {
   wall: number; frame: number; awning: number; counter: number; sign: number; lamp: number;
   goods: readonly number[];
 }> = {
@@ -38,9 +40,47 @@ const THEMES: Record<ShopVariant, {
   }
 };
 
+/**
+ * Surreal-Test: the same shops from one warm pastel family. Café rose, florist
+ * a muted sage, kiosk apricot; no dark red, green, navy or teal bands.
+ */
+let calmThemesCache: typeof ORIGINAL_THEMES | undefined;
+/** Built on first use: CALM_BANDS comes from a module inside an import cycle. */
+function calmThemes(): typeof ORIGINAL_THEMES {
+  return calmThemesCache ??= {
+    cafe: { ...ORIGINAL_THEMES.cafe, frame: CALM_BANDS.dustyRose, awning: CALM_BANDS.blush },
+    florist: { ...ORIGINAL_THEMES.florist, wall: 0xf1efe3, frame: 0xa7b39b, awning: CALM_BANDS.sage },
+    kiosk: { ...ORIGINAL_THEMES.kiosk, wall: 0xf5e3d4, frame: CALM_BANDS.taupe, awning: CALM_BANDS.apricot, sign: 0xffd4b2, lamp: 0xffcfa6 }
+  };
+}
+const themesNow = () => (surrealMode() ? calmThemes() : ORIGINAL_THEMES);
+
+/** Kiosk rolled shutter: original blue-grey, Surreal-Test warm grey. */
+const ORIGINAL_SHUTTER = 0x9aa0b8, CALM_SHUTTER = 0xd2c0b5;
+/** Flower bunches around the florist's roof lantern. */
+const ORIGINAL_LANTERN_BUNCHES = 3, CALM_LANTERN_BUNCHES = 0;
+
+type RoofBox = (material: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number) => void;
+
+/** Original look: brick chimney with a dark cap, beside a low wall box. */
+function originalCafeChimney(box: RoofBox, wall: THREE.Material, roofY: number, cx: number, cz: number): void {
+  box(pastelMaterial(0xb8746a), 0.075, 0.17, 0.075, cx, roofY + 0.085, cz);
+  box(pastelMaterial(0x5b4a4e), 0.09, 0.02, 0.09, cx, roofY + 0.18, cz);
+  box(wall, 0.16, 0.05, 0.12, -cx * 0.6, roofY + 0.025, -cz * 0.6);
+}
+
+/** Surreal-Test: a slimmer chimney in a tone of the wall with a cream cap (no dark cap). */
+function calmCafeChimney(box: RoofBox, wall: THREE.Material, trim: THREE.Material, hostColor: number | undefined,
+  roofY: number, cx: number, cz: number): void {
+  const flue = hostColor !== undefined ? houseWallMaterial(hostColor, 0.2) : pastelMaterial(CALM_BANDS.peach);
+  box(flue, 0.07, 0.13, 0.07, cx, roofY + 0.065, cz);
+  box(trim, 0.085, 0.016, 0.085, cx, roofY + 0.138, cz);
+  box(wall, 0.16, 0.05, 0.12, -cx * 0.6, roofY + 0.025, -cz * 0.6);
+}
+
 type ShopContext = Partial<Pick<AdjacencyContext, 'rotation' | 'shopVariants' | 'joinedStoreys' |
   'retailPassages' | 'mixedStoreys' | 'upperSection' | 'coveredSection' | 'pavedNeighborMask' |
-  'fusedStoreys' | 'hostSeed' | 'hostSlot'>>;
+  'fusedStoreys' | 'hostSeed' | 'hostSlot' | 'hostTone' | 'stationCounterSides'>>;
 
 // Geschäftshaus: a shop fused with a house follows the house's facade line and bands.
 const HOUSE_EDGE = 0.43;   // house facades sit 0.07 inside the tile border
@@ -141,7 +181,7 @@ interface FrontKit {
   batch: StaticGeometryBatcher;
   rng: () => number;
   variant: ShopVariant;
-  theme: typeof THEMES[ShopVariant];
+  theme: typeof ORIGINAL_THEMES[ShopVariant];
   place: PlaceOnWall;
   put: PutOnWall;
   span: number;
@@ -272,7 +312,7 @@ function kioskFront(k: FrontKit): void {
   // Rolled-up shutter above the hatch and the counter board in front of it
   const shutter = new THREE.CylinderGeometry(0.02, 0.02, span * 0.46, 10);
   shutter.rotateZ(Math.PI / 2);
-  put(pastelMaterial(0x9aa0b8), shutter, 0, 0.375, 0.02);
+  put(pastelMaterial(surrealMode() ? CALM_SHUTTER : ORIGINAL_SHUTTER), shutter, 0, 0.375, 0.02);
   place(pastelMaterial(theme.counter), span * 0.5, 0.014, 0.075, 0, 0.198, 0.04);
   for (let i = -2; i <= 2; i++) {
     const [gx, gz] = k.at(i * 0.07, 0.045);
@@ -315,16 +355,17 @@ export function buildShopModule(seed: number, level = 1, ctx?: ShopContext): THR
   const light = new THREE.Vector3(0, 0.39, 0);
   let roofFront = titledFront;
   // Part of a Geschäftshaus: the house colour, cream bands and plinth, house facade line
-  const hostColor = ctx?.hostSeed !== undefined ? ensembleWallColor(ctx.hostSeed, ctx.hostSlot) : undefined;
+  const hostColor = ctx?.hostTone ?? (ctx?.hostSeed !== undefined ? ensembleWallColor(ctx.hostSeed, ctx.hostSlot) : undefined);
   const trim = pastelMaterial(0xf6ead6);
+  const calm = surrealMode();
 
   const box = (material: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number) => {
     batch.add(material, new THREE.BoxGeometry(w, h, d), { pos: [x, y, z] });
   };
   for (let floor = 0; floor < level; floor++) {
     const variant = ctx?.shopVariants?.[floor] ?? DEFAULT_SHOP_VARIANT;
-    const theme = THEMES[variant];
-    const wall = pastelMaterial(hostColor ?? theme.wall);
+    const theme = themesNow()[variant];
+    const wall = hostColor !== undefined ? houseWallMaterial(hostColor) : pastelMaterial(theme.wall);
     const frame = pastelMaterial(theme.frame);
     const awning = pastelMaterial(theme.awning);
     const counter = pastelMaterial(theme.counter);
@@ -386,10 +427,20 @@ export function buildShopModule(seed: number, level = 1, ctx?: ShopContext): THR
         // The house's cream storey band runs on across the shop
         place(trim, span, BAND_H, 0.036, 0, BAND_Y);
       } else {
-        place(frame, span, 0.066, 0.030, 0, 0.445);
+        // Surreal-Test: the fascia band in the pastel awning tone, not the dark frame
+        place(calm ? awning : frame, span, 0.066, 0.030, 0, 0.445);
       }
       if (floor === level - 1 && !ctx?.coveredSection) {
         place(wall, span, 0.041, 0.045, 0, 0.505 + (hostColor !== undefined ? 0.025 : 0));
+      }
+      if (ground && (ctx?.stationCounterSides ?? 0) & flag) {
+        place(wall, span, 0.17, 0.046, 0, 0.085);
+        for (const end of [-1, 1]) place(frame, 0.08, 0.24, 0.055, end * (span / 2 - 0.05), 0.29);
+        place(counter, span - 0.10, 0.03, 0.14, 0, 0.18, 0.025);
+        place(awning, span, 0.04, 0.16, 0, 0.39, 0.04);
+        place(sharedLampMaterial, span * 0.62, 0.012, 0.022, 0, 0.365, 0.09);
+        for (const [k, color] of theme.goods.entries()) place(pastelMaterial(color), 0.047, 0.052, 0.042, (k - 1.5) * 0.075, 0.221);
+        return;
       }
       if (passage & flag) {
         // The open bay lines up with the arch on the glass hall's side.
@@ -432,7 +483,7 @@ export function buildShopModule(seed: number, level = 1, ctx?: ShopContext): THR
       if (variant === 'cafe') cafeFront(kit);
       else if (variant === 'florist') floristFront(kit, glassAt);
       else kioskFront(kit);
-      if (hostColor !== undefined) place(frame, 0.34, 0.05, 0.016, 0, 0.445, 0.012);
+      if (hostColor !== undefined) place(calm ? awning : frame, 0.34, 0.05, 0.016, 0, 0.445, 0.012);
       if (ground) {
         place(flooring, 0.25, PAVING_HEIGHT, 0.075, 0, PAVING_HEIGHT / 2, hostColor !== undefined ? 0.066 : 0.031);
         drawSign(variant, place, street ? sign : wall);
@@ -462,11 +513,9 @@ export function buildShopModule(seed: number, level = 1, ctx?: ShopContext): THR
       const roofY = base + TERRACE_STEP;
       const [fdx, fdz] = SIDES[roofFront];
       if (variant === 'cafe') {
-        const brick = pastelMaterial(0xb8746a);
         const cx = -fdz * 0.26 - fdx * 0.22, cz = fdx * 0.26 - fdz * 0.22;
-        box(brick, 0.075, 0.17, 0.075, cx, roofY + 0.085, cz);
-        box(pastelMaterial(0x5b4a4e), 0.09, 0.02, 0.09, cx, roofY + 0.18, cz);
-        box(wall, 0.16, 0.05, 0.12, -cx * 0.6, roofY + 0.025, -cz * 0.6);
+        if (calm) calmCafeChimney(box, wall, trim, hostColor, roofY, cx, cz);
+        else originalCafeChimney(box, wall, roofY, cx, cz);
       } else if (variant === 'florist') {
         // Little greenhouse lantern on the roof
         const lantern = new THREE.BoxGeometry(0.42, 0.13, 0.42);
@@ -480,7 +529,8 @@ export function buildShopModule(seed: number, level = 1, ctx?: ShopContext): THR
           box(frame, 0.016, 0.14, 0.016, ex * 0.21, roofY + 0.07, ez * 0.21);
         }
         box(frame, 0.44, 0.014, 0.44, 0, roofY + 0.136, 0);
-        for (let i = 0; i < 3; i++) {
+        // Surreal-Test: the lantern alone, no flower bunches around it
+        for (let i = 0; i < (calm ? CALM_LANTERN_BUNCHES : ORIGINAL_LANTERN_BUNCHES); i++) {
           flowerBunch(batch, rng, theme.goods, (rng() - 0.5) * 0.25, roofY + 0.005, (rng() - 0.5) * 0.25, 0.035);
         }
       } else {
@@ -498,7 +548,7 @@ export function buildShopModule(seed: number, level = 1, ctx?: ShopContext): THR
     }
   }
   root.userData.nightLightOffset = light;
-  root.userData.nightLightColor = THEMES[ctx?.shopVariants?.[0] ?? DEFAULT_SHOP_VARIANT].lamp;
+  root.userData.nightLightColor = themesNow()[ctx?.shopVariants?.[0] ?? DEFAULT_SHOP_VARIANT].lamp;
   root.userData.nightLightPriority = 0.9;
   batch.flushInto(shop);
   if (glassPanels.length) {

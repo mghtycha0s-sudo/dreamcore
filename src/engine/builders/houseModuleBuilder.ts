@@ -10,8 +10,10 @@ import {
   pastelMaterial,
   pick,
   sharedLampMaterial,
-  sharedWindowMaterial
+  sharedWindowMaterial,
+  houseWallMaterial
 } from './buildingBuilders';
+import { surrealMode } from '../surrealFlag';
 
 // ---------------------------------------------------------------------------
 // Wohnmodul: stackable 1×1 house modules that fuse into one building
@@ -29,8 +31,33 @@ const PLINTH = 0.04;
 const ARCADE_DEPTH = 0.17; // how far an arcade's ground-floor wall steps back
 const FLOAT_LIFT = 0.2;    // gap under a floating top storey
 
-const WALL_COLORS = [PASTEL.mint, PASTEL.mustard, PASTEL.peach, PASTEL.pink, PASTEL.lilac, PASTEL.coral, PASTEL.salmon, PASTEL.rose];
-const ACCENTS = [PASTEL.cream, PASTEL.cream, PASTEL.coral, PASTEL.lilac, PASTEL.mustard, PASTEL.rose];
+const OLD_WALL_COLORS = [PASTEL.mint, PASTEL.mustard, PASTEL.peach, PASTEL.pink, PASTEL.lilac, PASTEL.coral, PASTEL.salmon, PASTEL.rose];
+/** Cool pastels beside the warm ones (formerly the "Neue Hausfarben" switch, now standard). */
+const SKY = 0x95c3ec, PERIWINKLE = 0xa3aef0, AQUA = 0x8fd6d0;
+/** Original look: the old eight tones plus the three cool ones. */
+const ORIGINAL_WALL_COLORS = [...OLD_WALL_COLORS, SKY, PERIWINKLE, AQUA];
+/** Surreal-Test: the old eight tones only (no sky blue, periwinkle, aqua). */
+const CALM_WALL_COLORS = OLD_WALL_COLORS;
+export const wallColors = () => (surrealMode() ? CALM_WALL_COLORS : ORIGINAL_WALL_COLORS);
+/** Original look: door, panel and parapet accents. */
+const ORIGINAL_ACCENTS = [PASTEL.cream, PASTEL.cream, PASTEL.coral, PASTEL.lilac, PASTEL.mustard, PASTEL.rose];
+
+/**
+ * Surreal-Test: one warm family for doors, panels and shop fronts, at pastel
+ * strength (rose, peach, cream, apricot and one muted sage). Replaces the
+ * yellow, green, teal, blue and red bands and strips.
+ */
+export const CALM_BANDS = {
+  cream: PASTEL.cream,
+  blush: 0xecbcc3,
+  peach: 0xf3c6ab,
+  apricot: 0xf2cb9f,
+  sage: 0xbfcab2,
+  /** A deeper dusty rose and a warm taupe for frames, so windows still read */
+  dustyRose: 0xcf9fa3,
+  taupe: 0xc2a491
+} as const;
+const CALM_ACCENTS = [CALM_BANDS.cream, CALM_BANDS.cream, CALM_BANDS.blush, CALM_BANDS.peach, CALM_BANDS.apricot];
 
 // Grid sides in resolver order: N, E, S, W
 const SIDES = [
@@ -43,26 +70,134 @@ const SIDES = [
 type Facade = 'ribbon' | 'pair' | 'slots' | 'porthole' | 'blind';
 const FACADES: Facade[] = ['ribbon', 'ribbon', 'pair', 'pair', 'slots', 'porthole', 'blind'];
 
-function tint(color: number, towardsCream: number): number {
-  const c = new THREE.Color(color).lerp(new THREE.Color(PASTEL.cream), towardsCream);
-  // Quantise so the pastel material cache stays small.
-  const q = (v: number) => Math.round(v * 24) / 24;
-  return new THREE.Color(q(c.r), q(c.g), q(c.b)).getHex();
-}
-
 // Pastel families for larger ensembles: each house takes its own tone, the
 // cream plinth, bands and roofs keep the row together.
-const WALL_FAMILIES = [
+const OLD_WALL_FAMILIES = [
   [PASTEL.peach, PASTEL.pink, PASTEL.mustard, PASTEL.coral],
   [PASTEL.salmon, PASTEL.lilac, PASTEL.rose, PASTEL.apricot],
   [PASTEL.mint, PASTEL.peach, PASTEL.lilac, PASTEL.mustard],
   [PASTEL.pink, PASTEL.mint, PASTEL.apricot, PASTEL.lilac]
 ];
 
+const NEW_WALL_FAMILIES = [
+  [SKY, PASTEL.peach, PASTEL.lilac, PASTEL.mustard],
+  [PERIWINKLE, PASTEL.mint, PASTEL.pink, PASTEL.apricot],
+  [AQUA, PASTEL.coral, PERIWINKLE, PASTEL.peach]
+];
+/** Original look: row families, old and cool ones. */
+const ORIGINAL_WALL_FAMILIES = [...OLD_WALL_FAMILIES, ...NEW_WALL_FAMILIES];
+
+/**
+ * Surreal-Test: rows of three or more houses colour each module from one warm
+ * family (rose, peach, salmon, apricot, a warm cream, at most one muted sage).
+ * In rows the slot colours read as bands along the ground floor; the old
+ * families put mint, mustard and lilac stripes there.
+ */
+// Peach, pink, salmon and apricot taken 25 % towards cream (pastel strength)
+const SOFT_PEACH = 0xf5bc98, SOFT_PINK = 0xf4b8c2, SOFT_SALMON = 0xf7c1ab, SOFT_APRICOT = 0xf7b683;
+const WARM_CREAM = 0xf4dcc6, MUTED_SAGE = 0xc3ceb4;
+const CALM_WALL_FAMILIES = [
+  [SOFT_PEACH, SOFT_PINK, SOFT_APRICOT, WARM_CREAM],
+  [SOFT_SALMON, SOFT_PINK, WARM_CREAM, SOFT_APRICOT],
+  [SOFT_PINK, SOFT_PEACH, MUTED_SAGE, SOFT_SALMON],
+  [SOFT_APRICOT, SOFT_SALMON, SOFT_PINK, WARM_CREAM]
+];
+
 /** Wall colour of one house module; shops fused to it adopt the same tone. */
 export function ensembleWallColor(ensembleSeed: number, slot?: number): number {
-  if (slot !== undefined) return WALL_FAMILIES[ensembleSeed % WALL_FAMILIES.length][slot & 3];
-  return tint(pick(createRng(ensembleSeed), WALL_COLORS), 0);
+  const families = surrealMode() ? CALM_WALL_FAMILIES : ORIGINAL_WALL_FAMILIES;
+  if (slot !== undefined) return families[ensembleSeed % families.length][slot & 3];
+  // The exact palette tone (no rounding)
+  return pick(createRng(ensembleSeed), wallColors());
+}
+
+type Batch = StaticGeometryBatcher;
+const ORIGINAL_RAIL_POSTS = [-0.42, -0.14, 0.14, 0.42];
+const CALM_RAIL_POSTS = [-0.42, 0.42];
+/** Original look: aqua pond of the roof garden. */
+const ORIGINAL_ROOF_POND = 0x8fd3e0;
+/** Surreal-Test: skylight pane and hatch lids a little darker than the cream roof, never near-black */
+export const CALM_HATCH = 0xd8c6b2;
+
+/** Coral parasol on a pole with a cream garden chair: the same in both looks. */
+function terraceParasol(b: Batch, trim: THREE.Material, roofY: number, px: number, pz: number): void {
+  b.addRepeated(trim, new THREE.CylinderGeometry(0.008, 0.008, 0.26, 6), { pos: [px, roofY + 0.13, pz] });
+  b.addRepeated(pastelMaterial(PASTEL.coral), new THREE.ConeGeometry(0.16, 0.06, 10), { pos: [px, roofY + 0.28, pz] });
+  b.addRepeated(pastelMaterial(PASTEL.cream), new THREE.BoxGeometry(0.07, 0.05, 0.07), { pos: [px + 0.1, roofY + 0.04, pz] });
+}
+
+/** Terracotta-peach planter box on a terrace or roof: the same in both looks. */
+function terracePlanter(b: Batch, roofY: number): void {
+  b.addRepeated(pastelMaterial(PASTEL.peach), new THREE.BoxGeometry(0.16, 0.08, 0.16), { pos: [0.12, roofY + 0.04, -0.12] });
+}
+
+/** Original look: roof garden with pond, pink and mint planter balls and a parasol. */
+function originalRoofGarden(b: Batch, trim: THREE.Material, roofY: number): void {
+  const gx = 0.5, gz = 0.5;
+  b.add(trim, new THREE.BoxGeometry(0.64, 0.07, 0.64), { pos: [gx, roofY + 0.035, gz] });
+  b.add(pastelMaterial(ORIGINAL_ROOF_POND), new THREE.BoxGeometry(0.54, 0.02, 0.54), { pos: [gx, roofY + 0.07, gz] });
+  for (const [px, pz, c] of [[-0.42, 0.42, PASTEL.pink], [0.42, -0.42, PASTEL.mint]] as const) {
+    b.addRepeated(pastelMaterial(PASTEL.peach), new THREE.BoxGeometry(0.16, 0.1, 0.16), { pos: [gx + px, roofY + 0.05, gz + pz] });
+    b.addRepeated(pastelMaterial(c), new THREE.SphereGeometry(0.11, 12, 10), { pos: [gx + px, roofY + 0.2, gz + pz] });
+  }
+  b.addRepeated(trim, new THREE.CylinderGeometry(0.008, 0.008, 0.3, 6), { pos: [gx + 0.42, roofY + 0.15, gz + 0.42] });
+  b.addRepeated(pastelMaterial(PASTEL.coral), new THREE.ConeGeometry(0.18, 0.06, 10), { pos: [gx + 0.42, roofY + 0.32, gz + 0.42] });
+}
+
+/** Surreal-Test: a sage lawn instead of the aqua pond, one pink-ball planter, the coral parasol; no mint ball. */
+function calmRoofGarden(b: Batch, trim: THREE.Material, roofY: number): void {
+  const gx = 0.5, gz = 0.5;
+  b.add(trim, new THREE.BoxGeometry(0.64, 0.07, 0.64), { pos: [gx, roofY + 0.035, gz] });
+  b.add(pastelMaterial(CALM_BANDS.sage), new THREE.BoxGeometry(0.54, 0.02, 0.54), { pos: [gx, roofY + 0.07, gz] });
+  b.addRepeated(pastelMaterial(PASTEL.peach), new THREE.BoxGeometry(0.16, 0.1, 0.16), { pos: [gx - 0.42, roofY + 0.05, gz + 0.42] });
+  b.addRepeated(pastelMaterial(PASTEL.pink), new THREE.SphereGeometry(0.11, 12, 10), { pos: [gx - 0.42, roofY + 0.2, gz + 0.42] });
+  b.addRepeated(trim, new THREE.CylinderGeometry(0.008, 0.008, 0.3, 6), { pos: [gx + 0.42, roofY + 0.15, gz + 0.42] });
+  b.addRepeated(pastelMaterial(PASTEL.coral), new THREE.ConeGeometry(0.18, 0.06, 10), { pos: [gx + 0.42, roofY + 0.32, gz + 0.42] });
+}
+
+/** Original look: parasol or planter on a terrace; water tank (accent colour) or dark skylight on a flat roof. */
+function originalRoofLife(b: Batch, rng: () => number, roofRoll: number, terrace: boolean,
+  trim: THREE.Material, accent: THREE.Material, roofY: number): void {
+  if (terrace) {
+    if (roofRoll > 0.45) {
+      // A lone garden chair under a parasol on an empty terrace
+      const px = (rng() - 0.5) * 0.3, pz = (rng() - 0.5) * 0.3;
+      terraceParasol(b, trim, roofY, px, pz);
+    } else {
+      terracePlanter(b, roofY);
+    }
+  } else if (roofRoll < 0.22) {
+    // Rounded rooftop water tank
+    b.add(accent, new THREE.CylinderGeometry(0.1, 0.1, 0.18, 14), { pos: [-0.12, roofY + 0.09, -0.1] });
+    b.add(trim, new THREE.CylinderGeometry(0.11, 0.11, 0.025, 14), { pos: [-0.12, roofY + 0.19, -0.1] });
+  } else if (roofRoll < 0.42) {
+    // Skylight box
+    b.add(trim, new THREE.BoxGeometry(0.22, 0.07, 0.16), { pos: [0.08, roofY + 0.035, 0.06] });
+    b.add(sharedWindowMaterial, new THREE.BoxGeometry(0.18, 0.012, 0.12), { pos: [0.08, roofY + 0.075, 0.06] });
+  }
+}
+
+/**
+ * Surreal-Test: a terrace keeps one parasol group or one planter, as in the
+ * original. A flat roof gets one item on about 30 % of modules: a low tank in
+ * the wall tone, a skylight with a light hatch instead of dark glass, or a
+ * parasol group or terracotta planter. Nothing dark, nothing cool.
+ */
+function calmRoofLife(b: Batch, rng: () => number, roofRoll: number, terrace: boolean,
+  trim: THREE.Material, roofTone: THREE.Material, roofY: number): void {
+  if (terrace) {
+    originalRoofLife(b, rng, roofRoll, true, trim, trim, roofY);
+  } else if (roofRoll < 0.1) {
+    b.add(roofTone, new THREE.CylinderGeometry(0.09, 0.09, 0.12, 14), { pos: [-0.12, roofY + 0.06, -0.1] });
+    b.add(trim, new THREE.CylinderGeometry(0.1, 0.1, 0.02, 14), { pos: [-0.12, roofY + 0.13, -0.1] });
+  } else if (roofRoll < 0.18) {
+    b.add(roofTone, new THREE.BoxGeometry(0.22, 0.06, 0.16), { pos: [0.08, roofY + 0.03, 0.06] });
+    b.add(pastelMaterial(CALM_HATCH), new THREE.BoxGeometry(0.18, 0.012, 0.12), { pos: [0.08, roofY + 0.065, 0.06] });
+  } else if (roofRoll < 0.25) {
+    terraceParasol(b, trim, roofY, 0.08, -0.06);
+  } else if (roofRoll < 0.3) {
+    terracePlanter(b, roofY);
+  }
 }
 
 function rotateMask(mask: number, rotation: number): number {
@@ -80,12 +215,17 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
   const pal = createRng(adjacency?.ensemble?.seed ?? seed);
   const ensembleSeed = adjacency?.ensemble?.seed ?? seed;
   const slot = adjacency?.colorSlot;
-  const ensembleWall = pick(pal, WALL_COLORS);
-  const baseWall = slot !== undefined ? ensembleWallColor(ensembleSeed, slot) : ensembleWall;
+  const ensembleWall = pick(pal, wallColors());
+  // A house clicked to another colour brings its own tone (worked out by the resolver)
+  const baseWall = adjacency?.wallTone ?? (slot !== undefined ? ensembleWallColor(ensembleSeed, slot) : ensembleWall);
   // One colour per house: an odd storey only in small ensembles, never in a coloured row
-  const altWall = slot !== undefined ? (pick(pal, WALL_COLORS), baseWall) : pick(pal, WALL_COLORS.filter(c => c !== baseWall));
-  const accent = pastelMaterial(pick(pal, ACCENTS));
+  // Surreal-Test: never an odd storey (it reads as a loud band)
+  const altWall = slot !== undefined || surrealMode() ? (pick(pal, wallColors()), baseWall) : pick(pal, wallColors().filter(c => c !== baseWall));
+  const calm = surrealMode();
+  const accent = pastelMaterial(pick(pal, calm ? CALM_ACCENTS : ORIGINAL_ACCENTS));
   const trim = pastelMaterial(PASTEL.cream);
+  // Surreal-Test: roof parts in a light tone of the house's own wall, never red
+  const roofTone = houseWallMaterial(baseWall, 0.45);
 
   const ms = adjacency?.moduleSides ?? [null, null, null, null];
   const mergedAt = (side: number, storey: number) => {
@@ -146,8 +286,7 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
     // On the ground floor an arcade side steps the wall back behind a row of columns.
     const e = full.map((v, i) => (k === 0 && arcadeAt(i) ? v - ARCADE_DEPTH : v));
     const colorHash = (seed * 31 + k * 7) % 9;
-    const wallColor = tint(colorHash === 0 ? altWall : baseWall, Math.min(0.3, k * 0.1));
-    const wall = pastelMaterial(wallColor);
+    const wall = houseWallMaterial(colorHash === 0 ? altWall : baseWall, Math.min(0.3, k * 0.1));
     const cx = (e[1] - e[3]) / 2, cz = (e[2] - e[0]) / 2;
     const sx = e[1] + e[3], sz = e[0] + e[2];
 
@@ -273,51 +412,25 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
       if (tallerNeighbour) {
         // Thin railing: top rail plus a few posts
         topBatch.add(trim, dx ? new THREE.BoxGeometry(0.02, 0.02, len) : new THREE.BoxGeometry(len, 0.02, 0.02), { pos: pos(roofY + 0.13) });
-        for (const t of [-0.42, -0.14, 0.14, 0.42]) {
+        // Surreal-Test: only the two end posts
+        for (const t of calm ? CALM_RAIL_POSTS : ORIGINAL_RAIL_POSTS) {
           const p = pos(roofY + 0.065);
           if (dx) p[2] += t * len; else p[0] += t * len;
           topBatch.addRepeated(trim, new THREE.BoxGeometry(0.018, 0.13, 0.018), { pos: p });
         }
       } else {
-        topBatch.add(accent, dx ? new THREE.BoxGeometry(0.03, 0.06, len) : new THREE.BoxGeometry(len, 0.06, 0.03), { pos: pos(roofY + 0.03) });
+        topBatch.add(calm ? roofTone : accent, dx ? new THREE.BoxGeometry(0.03, 0.06, len) : new THREE.BoxGeometry(len, 0.06, 0.03), { pos: pos(roofY + 0.03) });
       }
     }
 
     // Roof garden over a level 2×2 block, centred on the shared corner
-    if (adjacency?.roofGarden) {
-      const gx = 0.5, gz = 0.5;
-      topBatch.add(trim, new THREE.BoxGeometry(0.64, 0.07, 0.64), { pos: [gx, roofY + 0.035, gz] });
-      topBatch.add(pastelMaterial(0x8fd3e0), new THREE.BoxGeometry(0.54, 0.02, 0.54), { pos: [gx, roofY + 0.07, gz] });
-      for (const [px, pz, c] of [[-0.42, 0.42, PASTEL.pink], [0.42, -0.42, PASTEL.mint]] as const) {
-        topBatch.addRepeated(pastelMaterial(PASTEL.peach), new THREE.BoxGeometry(0.16, 0.1, 0.16), { pos: [gx + px, roofY + 0.05, gz + pz] });
-        topBatch.addRepeated(pastelMaterial(c), new THREE.SphereGeometry(0.11, 12, 10), { pos: [gx + px, roofY + 0.2, gz + pz] });
-      }
-      topBatch.addRepeated(trim, new THREE.CylinderGeometry(0.008, 0.008, 0.3, 6), { pos: [gx + 0.42, roofY + 0.15, gz + 0.42] });
-      topBatch.addRepeated(pastelMaterial(PASTEL.coral), new THREE.ConeGeometry(0.18, 0.06, 10), { pos: [gx + 0.42, roofY + 0.32, gz + 0.42] });
-    }
+    if (adjacency?.roofGarden) (calm ? calmRoofGarden : originalRoofGarden)(topBatch, trim, roofY);
 
-    // Rooftop life
+    // Rooftop life (the same rng calls in both looks, so the outside stairs stay put)
     const roofRoll = rng();
-    if (adjacency?.roofGarden) {
-      // The garden is the roof.
-    } else if (tallerNeighbour) {
-      if (roofRoll > 0.45) {
-        // A lone garden chair under a parasol on an empty terrace
-        const px = (rng() - 0.5) * 0.3, pz = (rng() - 0.5) * 0.3;
-        topBatch.addRepeated(trim, new THREE.CylinderGeometry(0.008, 0.008, 0.26, 6), { pos: [px, roofY + 0.13, pz] });
-        topBatch.addRepeated(pastelMaterial(PASTEL.coral), new THREE.ConeGeometry(0.16, 0.06, 10), { pos: [px, roofY + 0.28, pz] });
-        topBatch.addRepeated(pastelMaterial(PASTEL.cream), new THREE.BoxGeometry(0.07, 0.05, 0.07), { pos: [px + 0.1, roofY + 0.04, pz] });
-      } else {
-        topBatch.addRepeated(pastelMaterial(PASTEL.peach), new THREE.BoxGeometry(0.16, 0.08, 0.16), { pos: [0.12, roofY + 0.04, -0.12] });
-      }
-    } else if (roofRoll < 0.22) {
-      // Rounded rooftop water tank
-      topBatch.add(accent, new THREE.CylinderGeometry(0.1, 0.1, 0.18, 14), { pos: [-0.12, roofY + 0.09, -0.1] });
-      topBatch.add(trim, new THREE.CylinderGeometry(0.11, 0.11, 0.025, 14), { pos: [-0.12, roofY + 0.19, -0.1] });
-    } else if (roofRoll < 0.42) {
-      // Skylight box
-      topBatch.add(trim, new THREE.BoxGeometry(0.22, 0.07, 0.16), { pos: [0.08, roofY + 0.035, 0.06] });
-      topBatch.add(sharedWindowMaterial, new THREE.BoxGeometry(0.18, 0.012, 0.12), { pos: [0.08, roofY + 0.075, 0.06] });
+    if (!adjacency?.roofGarden) {
+      if (calm) calmRoofLife(topBatch, rng, roofRoll, tallerNeighbour, trim, roofTone, roofY);
+      else originalRoofLife(topBatch, rng, roofRoll, tallerNeighbour, trim, accent, roofY);
     }
   }
 

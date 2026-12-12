@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { surrealMode } from '../surrealFlag';
 import { addSeat } from '../seats';
 import { createRng } from '../../utils/prng';
 import {
@@ -10,7 +11,9 @@ type Point = [number, number, number];
 
 const CREAM = 0xffe6c6;
 const BRASS = 0xbd854d;
-const COLORS = [0x6daaa1, 0xab87b7, 0xd88787];
+const ORIGINAL_PAVILION_COLORS = [0x6daaa1, 0xab87b7, 0xd88787];
+// Surreal-Test: a light peach roof instead of the teal one
+const SURREAL_PAVILION_COLORS = [0xf7bba0, 0xab87b7, 0xd88787];
 const enamel = new Map<number, THREE.MeshPhysicalMaterial>();
 
 function glaze(color: number): THREE.MeshPhysicalMaterial {
@@ -43,7 +46,7 @@ export function buildLanternPavilion(seed: number): THREE.Group {
   const rng = createRng(seed);
   const group = new THREE.Group();
   const batch = new StaticGeometryBatcher();
-  const accent = pick(rng, COLORS);
+  const accent = pick(rng, surrealMode() ? SURREAL_PAVILION_COLORS : ORIGINAL_PAVILION_COLORS);
   const frame = pastelMaterial(0x465269);
   const cream = pastelMaterial(CREAM);
   const brass = glaze(BRASS);

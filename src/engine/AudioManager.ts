@@ -1,4 +1,5 @@
 export type ActionSound = 'build' | 'upgrade' | 'canal' | 'demolish' | 'rotate' | 'invalid';
+export type RailSound = 'brake' | 'departure';
 
 export interface ActionSoundDetails {
   buildingType?: string;
@@ -253,10 +254,26 @@ export class AudioManager {
     }
   }
 
+  public playRail(cue: RailSound, level: number, pan: number): void {
+    if (this.muted || this.ctx?.state !== 'running' || level < 0.02) return;
+    const now = this.ctx.currentTime;
+    if (cue === 'brake') {
+      this.grain(now, 1380, 340, 2.8, level * 0.13, 0.68, 0.27, pan);
+      this.tone(now + 0.04, { frequency: 236, endFrequency: 158, wave: 'triangle', level: level * 0.031,
+        duration: 0.56, attack: 0.09, pan, room: 0.35 });
+      this.grain(now + 0.53, 420, 190, 1.7, level * 0.09, 0.16, 0.22, pan);
+    } else {
+      this.tone(now, { frequency: hz(62), endFrequency: hz(62) * 0.99, wave: this.reed,
+        level: level * 0.095, duration: 0.39, attack: 0.065, pan, room: 0.48 });
+      this.grain(now + 0.18, 320, 570, 1.6, level * 0.085, 0.33, 0.18, pan);
+    }
+  }
+
   private placeBuilding(at: number, type: string | undefined, pitch: number, room: number): void {
     switch (type) {
       case 'dream_pool':
       case 'water_column':
+      case 'mirror_lighthouse':
       case 'park_spiral_slide':
       case 'park_wave_slides':
         this.tone(at, { frequency: 1460 * pitch, level: 0.13, duration: 0.13, room });
@@ -357,7 +374,7 @@ export class AudioManager {
     oscillator.stop(end);
   }
 
-  private grain(at: number, from: number, to: number, q: number, level: number, duration: number, room: number): void {
+  private grain(at: number, from: number, to: number, q: number, level: number, duration: number, room: number, pan = 0): void {
     const ctx = this.ctx!;
     const source = ctx.createBufferSource();
     source.buffer = this.noise;
@@ -368,7 +385,7 @@ export class AudioManager {
     filter.frequency.exponentialRampToValueAtTime(to, at + duration);
     const envelope = this.envelope(at, 0.009, duration, level);
     source.connect(filter).connect(envelope);
-    source.onended = this.connect(envelope, 0, room);
+    source.onended = this.connect(envelope, pan, room);
     source.start(at, Math.random() * 0.55, duration);
   }
 

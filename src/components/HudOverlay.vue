@@ -60,6 +60,7 @@ const emit = defineEmits<{
   (e: 'undo'): void;
   (e: 'redo'): void;
   (e: 'reset'): void;
+  (e: 'open-worlds'): void;
   (e: 'screenshot'): void;
   (e: 'toggle-mute'): void;
   (e: 'update-time', val: number): void;
@@ -67,7 +68,7 @@ const emit = defineEmits<{
   (e: 'update-grid-mode', mode: GridMode): void;
   (e: 'update-bloom', val: boolean): void;
   (e: 'update-graphics', option: GraphicsOption, enabled: boolean): void;
-  (e: 'update-mist', val: boolean): void;
+  (e: 'update-mist', enabled: boolean): void;
   (e: 'update-mood-cycle', val: boolean): void;
   (e: 'dreamer-follow', on: boolean): void;
   (e: 'dreamer-close'): void;
@@ -80,7 +81,9 @@ const graphicsControls: { id: GraphicsOption; label: string; hint: string }[] = 
   { id: 'contactShadows', label: 'Kontaktschatten', hint: 'Weiche Schatten an Gebäudefüßen und in Ecken' },
   { id: 'vignette', label: 'Vignette', hint: 'Dunkelt die Bildränder sanft ab' },
   { id: 'dreamGrade', label: 'Traumfarben', hint: 'Schatten leicht violett, Lichter leicht rosé' },
-  { id: 'lightRays', label: 'Lichtstrahlen', hint: 'Weiche Lichtbahnen aus Richtung der Stimmungs-Sonne' }
+  { id: 'lightRays', label: 'Lichtstrahlen', hint: 'Weiche Lichtbahnen aus Richtung der Stimmungs-Sonne' },
+  { id: 'colorDrift', label: 'Farbdrift', hint: 'Fassaden, Pflaster und Schatten wechseln sanft ihren Farbton' },
+  { id: 'prismLight', label: 'Prismenlicht', hint: 'Helle Flächen schimmern dezent in mehreren Farben' },
 ];
 
 const ruleLabels: Record<PlacementRule, string> = {
@@ -112,7 +115,8 @@ const CATEGORY_TABS: { id: BuildingCategory; label: string }[] = [
   { id: 'decor', label: 'Dekorationen' },
   { id: 'nature', label: 'Natur' },
   { id: 'water', label: 'Wasser' },
-  { id: 'park', label: 'Vergnügungspark' }
+  { id: 'park', label: 'Vergnügungspark' },
+  { id: 'pool', label: 'Schwimmbad' }
 ];
 const activeCategory = ref<BuildingCategory>('city');
 // On narrow screens the tab row scrolls: keep the chosen tab in view
@@ -197,8 +201,11 @@ function selectOrToggle(id: ToolId) {
     <!-- Top Left Brand & Action Bar -->
     <div class="hud-top-left">
       <div class="brand-card">
-        <h1>DREAMCORE HAVEN</h1>
-        <p>Schwebendes Traum-Diorama</p>
+        <div>
+          <h1>DREAMCORE HAVEN</h1>
+          <p>Schwebendes Traum-Diorama</p>
+        </div>
+        <button type="button" class="world-menu-btn" aria-haspopup="dialog" @click="emit('open-worlds')">Karten</button>
       </div>
 
       <div class="utility-bar">
@@ -413,13 +420,8 @@ function selectOrToggle(id: ToolId) {
 
       <div class="toggle-row">
         <span>Bodennebel</span>
-        <button
-          type="button"
-          class="pill-toggle"
-          :class="{ on: mistEnabled }"
-          :aria-pressed="mistEnabled"
-          @click="emit('update-mist', !mistEnabled)"
-        >
+        <button type="button" class="pill-toggle" :class="{ on: mistEnabled }"
+          aria-label="Bodennebel" :aria-pressed="mistEnabled" @click="emit('update-mist', !mistEnabled)">
           {{ mistEnabled ? 'An' : 'Aus' }}
         </button>
       </div>
@@ -433,6 +435,19 @@ function selectOrToggle(id: ToolId) {
           @click="emit('update-bloom', !bloomEnabled)"
         >
           {{ bloomEnabled ? 'An' : 'Aus' }}
+        </button>
+      </div>
+
+      <div class="toggle-row" title="Vorschau: neue Fahrgeschäfte im surrealen Stil und eine ruhigere, harmonischere Stadt (Hausfarben, Dächer, Farben und Lichter). Nur die Darstellung wechselt, dein Spielstand bleibt gleich.">
+        <span>Gebäude-Redesign</span>
+        <button
+          type="button"
+          class="pill-toggle"
+          :class="{ on: graphicsOptions.surrealRedesign }"
+          :aria-pressed="graphicsOptions.surrealRedesign"
+          @click="emit('update-graphics', 'surrealRedesign', !graphicsOptions.surrealRedesign)"
+        >
+          {{ graphicsOptions.surrealRedesign ? 'Surreal-Test' : 'Original' }}
         </button>
       </div>
 

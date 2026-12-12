@@ -15,8 +15,9 @@ import { PAVING_HEIGHT } from './builders/buildingBuilders';
 import { createRng } from '../utils/prng';
 import type { RailLine, SeatAnchor } from './seats';
 import { isCoasterTrack } from './coasterNetwork';
-import { RAIL_STATION, RAIL_TRACK } from './railNetwork';
-import { isSlideTrack } from './slideNetwork';
+import { RAIL_STATION, RAIL_TRACK, isRailCrossing } from './railNetwork';
+import { POOL_TILE, isSlideTrack } from './slideNetwork';
+import type { StationPaths } from './stationPaths';
 
 // ---------------------------------------------------------------------------
 // Träumer: faceless pastel figures who live in some of the houses and now and
@@ -31,6 +32,8 @@ import { isSlideTrack } from './slideNetwork';
 const MAX_FIGURES = 120;
 const WALK_SPEED = 0.42;      // world units per second
 const FIGURE_SCALE = 1;
+/** Size of figures sitting in a ride seat (coaster car, horse, gondola seat, swing, cup). */
+const RIDER_SCALE = 1.45;
 const SIDES = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
 
 // Soft, slightly unusual names: no one in Haven quite remembers where they came from.
@@ -199,6 +202,8 @@ export class DreamerSystem {
   private slideAhead = new THREE.Vector3();
   private seatDir = new THREE.Vector3();
   private destinations: Destination[] = [];
+  /** Destinations with a ride seat: coaster, carousel, wheel, flat rides. */
+  private rideCount = 0;
   private dreamers: Dreamer[] = [];
 
   private activity = 1;
@@ -262,8 +267,12 @@ export class DreamerSystem {
   // World → walkable graph, homes and destinations
   // -------------------------------------------------------------------------
 
-  rebuild(data: Readonly<WorldData>, labelOf: BuildingLabeler = b => ({ place: b.type, home: b.type })): void {
+  private stationPaths!: StationPaths;
+
+  rebuild(data: Readonly<WorldData>, stationPaths: StationPaths, labelOf: BuildingLabeler = b => ({ place: b.type, home: b.type })): void {
     const N = GRID_SIZE * GRID_SIZE;
+    this.stationPaths = stationPaths;
+    this.stationSpots.clear();
     this.walkable.fill(0);
     this.bridges.clear();
     this.stairs.clear();
@@ -278,7 +287,7 @@ export class DreamerSystem {
         if (!isInsideGrid(x, z)) continue;
         const i = cellIndex(x, z);
         owner.set(i, b);
-        if (isWalkableTile(def, b.rotation, dx, dz) || isPathTile(b)) {
+        if (isWalkableTile(def, b.rotation, dx, dz) || isPathTile(b) || stationPaths.hallDoors.has(i) || stationPaths.stations.has(i)) {
           this.walkable[i] = 1;
           if (b.type === 'dream_bridge') {
             this.bridges.set(i, { axis: b.rotation % 2 ? 'x' : 'z', base: (data.levelMask[i] ?? 0) * TERRACE_STEP });
@@ -289,7 +298,8 @@ export class DreamerSystem {
     const level = (i: number) => data.levelMask[i] ?? 0;
     for (let i = 0; i < N; i++) {
       if (!this.walkable[i]) continue;
-      this.nodeHeight[i] = this.bridges.has(i) ? this.bridges.get(i)!.base + 0.32 : terraceTopY(level(i)) + PAVING_HEIGHT;
+      this.nodeHeight[i] = this.bridges.has(i) ? this.bridges.get(i)!.base + 0.32 :
+        terraceTopY(level(i)) + (stationPaths.stations.get(i)?.deckHeight ?? PAVING_HEIGHT);
       const gx = i % GRID_SIZE, gz = Math.floor(i / GRID_SIZE);
       let mask = 0;
       SIDES.forEach(([dx, dz], side) => {
@@ -297,7 +307,8 @@ export class DreamerSystem {
         if (!isInsideGrid(x, z)) return;
         const j = cellIndex(x, z);
         if (this.walkable[j] && level(j) - level(i) === 1 &&
-          isPathTile(owner.get(i)) && isPathTile(owner.get(j))) mask |= 1 << side;
+          isPathTile(owner.get(i)) && isPathTile(owner.get(j)) &&
+          !isRailCrossing(owner.get(i)) && !isRailCrossing(owner.get(j))) mask |= 1 << side;
       });
       if (mask) this.stairs.set(i, mask);
     }
@@ -307,6 +318,14 @@ export class DreamerSystem {
       const def = getBuildingDefinition(b.type)!;
       const fp = getEffectiveFootprint(def, b.rotation);
       const own = level(cellIndex(b.gridX, b.gridZ));
+      const node = cellIndex(b.gridX, b.gridZ);
+      const station = stationPaths.stations.get(node);
+      if (station) {
+        if (!stationPaths.edges[node]) return null;
+        const c = gridToWorldCenter(b.gridX, b.gridZ);
+        const [dx, dz] = SIDES[station.platformSide];
+        return { node, x: c.x + dx * 0.30, z: c.z + dz * 0.30, faceX: c.x, faceZ: c.z };
+      }
       // A bench on a path is reached from its own tile
       if (b.type === 'park_bench' && isPathTile(b)) {
         const c = gridToWorldCenter(b.gridX, b.gridZ);
@@ -325,6 +344,10 @@ export class DreamerSystem {
           if (!isInsideGrid(x, z)) continue;
           const j = cellIndex(x, z);
           if (!this.walkable[j] || owner.get(j) === b || (!this.bridges.has(j) && level(j) !== own)) continue;
+          if (stationPaths.stations.has(j) || stationPaths.hallDoors.has(j)) continue;
+          const gate = owner.get(j);
+          if ((gate?.type === 'park_gate' || gate?.type === 'park_entrance') &&
+            (sx !== 0) !== Boolean(gate.rotation % 2)) continue;
           const c = gridToWorldCenter(x, z);
           // Right up to the counter of a stand
           const reach = stand ? 0.46 : 0.34;
@@ -350,10 +373,24 @@ export class DreamerSystem {
       // Track pieces are part of a ride; its station or tower is where one goes
       if (isCoasterTrack(b.type) || isSlideTrack(b.type) || b.type === RAIL_TRACK) continue;
       const ground = storeyType(b, 0);
+      const counters = stationPaths.counterSides.get(cellIndex(b.gridX, b.gridZ)) ?? 0;
+      SIDES.forEach(([dx, dz], side) => {
+        if (!(counters & (1 << side))) return;
+        const x = b.gridX + dx, z = b.gridZ + dz, node = cellIndex(x, z);
+        if (!stationPaths.edges[node]) return;
+        const layout = stationPaths.stations.get(node)!;
+        const c = gridToWorldCenter(x, z);
+        const [fx, fz] = SIDES[layout.platformSide];
+        const lateral = dx * fx + dz * fz === 0;
+        this.destinations.push({ node, x: c.x - dx * 0.39 + (lateral ? fx * 0.21 : 0),
+          z: c.z - dz * 0.39 + (lateral ? fz * 0.21 : 0), faceX: c.x - dx, faceZ: c.z - dz,
+          id: b.id, label: 'Bahnsteigschalter', kind: 'stand' });
+      });
       const kind: DestKind | null = ground === 'market_shop' ? 'shop'
         : STANDS.has(b.type) ? 'stand'
         : b.type === 'park_bench' ? 'sight'
-        : def.category === 'park' ? 'park'
+        : b.type === POOL_TILE ? null
+        : def.category === 'park' || def.category === 'pool' ? 'park'
         : def.category === 'water' ? 'water'
         : b.type === 'pastel_house' || b.type === 'glass_hall' || def.category === 'nature' && b.type !== 'blossom_tree' ? null
         : 'sight';
@@ -410,7 +447,7 @@ export class DreamerSystem {
             if (!isInsideGrid(x, z)) continue;
             const j = cellIndex(x, z);
             if (prev.has(j) || level(j) !== own || data.waterMask[j]) continue;
-            if (this.walkable[j] && !this.bridges.has(j)) { prev.set(j, i); goal = j; break; }
+            if (this.walkable[j] && !this.bridges.has(j) && !stationPaths.stations.has(j) && !stationPaths.hallDoors.has(j)) { prev.set(j, i); goal = j; break; }
             if (owner.has(j)) continue;
             prev.set(j, i);
             next.push(j);
@@ -442,6 +479,7 @@ export class DreamerSystem {
       }
     }
 
+    this.rideCount = this.destinations.filter(t => this.seatsById.get(t.id)?.some(s => s.pose !== 'sit')).length;
     this.syncResidents();
   }
 
@@ -523,6 +561,11 @@ export class DreamerSystem {
     this.headMaterial.emissiveIntensity = night * 0.9;
   }
 
+  /** True while at least one figure is drawn this frame (and so casts a moving shadow). */
+  hasVisibleFigures(): boolean {
+    return this.bodies.count > 0;
+  }
+
   getStats(): DreamerStats {
     return { residents: this.dreamers.length, outside: this.dreamers.filter(d => d.state !== 'home').length };
   }
@@ -565,7 +608,9 @@ export class DreamerSystem {
 
   /** Only some are out at once: about one in four residents, between three and sixteen. */
   private maxOutside(): number {
-    const day = Math.max(3, Math.min(16, Math.round(this.dreamers.length / 4)));
+    // Fairground rides pull a few extra people out of their houses
+    const rides = Math.min(6, this.rideCount * 1.5);
+    const day = Math.max(3, Math.min(16, Math.round(this.dreamers.length / 4))) + Math.round(rides);
     return this.activity > 0.2 ? Math.round(day * (0.4 + 0.6 * this.activity)) : 1;
   }
 
@@ -614,7 +659,8 @@ export class DreamerSystem {
           if (d.fade <= 0) {
             d.fade = 0;
             d.state = 'seated';
-            d.timer = d.seat?.pose === 'pod' ? 22 + this.rng() * 12 : 14 + this.rng() * 8;
+            // Long enough that the next visitors arrive while someone is still aboard
+            d.timer = d.seat?.pose === 'pod' ? 28 + this.rng() * 14 : 22 + this.rng() * 12;
           }
           break;
         case 'seated':
@@ -653,7 +699,7 @@ export class DreamerSystem {
             this.taken.set(seat, d);
             d.seat = seat;
             const p = this.seatWorld(seat);
-            d.route = [{ x: p.x, z: p.z }];
+            d.route = [...this.platformStep(trip.board, p.x, p.z), { x: p.x, z: p.z }];
             d.routeIndex = 0;
             d.afterWalk = 'board';
             d.state = 'walking';
@@ -758,13 +804,23 @@ export class DreamerSystem {
       : { shop: 4, stand: 3, park: 3, sight: 1.5, water: 1 };
     let total = 0;
     const options = this.destinations.filter(t => t !== d.target && weights[t.kind] > 0);
-    for (const t of options) total += weights[t.kind];
+    const weight = (t: Destination) => weights[t.kind] * (d.sleepwalker ? 1 : this.rideAppeal(t));
+    for (const t of options) total += weight(t);
     let roll = this.rng() * total;
     for (const t of options) {
-      roll -= weights[t.kind];
+      roll -= weight(t);
       if (roll <= 0) return t;
     }
     return options[0] ?? null;
+  }
+
+  /** Rides draw a crowd: popular once someone is aboard or waiting, so a running ride is rarely empty. */
+  private rideAppeal(t: Destination): number {
+    const seats = this.seatsById.get(t.id);
+    if (!seats?.some(s => s.pose !== 'sit')) return 1;
+    let aboard = this.queues.get(t.id)?.length ?? 0;
+    for (const s of seats) if (this.taken.has(s)) aboard++;
+    return 4 + Math.min(aboard, 5);
   }
 
   private headTo(d: Dreamer, target: Destination | Home | null): boolean {
@@ -788,7 +844,7 @@ export class DreamerSystem {
         const x = gx + dx, z = gz + dz;
         if (!isInsideGrid(x, z)) continue;
         const j = cellIndex(x, z);
-        if (!this.walkable[j] || dist[j] >= 0 || !this.connected(i, j, side)) continue;
+        if (!this.walkable[j] || dist[j] >= 0 || !(this.stationPaths.edges[i] & (1 << side))) continue;
         dist[j] = dist[i] + 1;
         queue.push(j);
       }
@@ -827,6 +883,14 @@ export class DreamerSystem {
     return direct < 0 || bestCost < direct || (whim && bestCost < direct * 1.5 + 4) ? best : null;
   }
 
+  private platformStep(spot: Spot, seatX: number, seatZ: number): { x: number; z: number }[] {
+    const station = this.stationPaths.stations.get(spot.node);
+    if (!station) return [];
+    const [dx, dz] = SIDES[station.platformSide];
+    const along = THREE.MathUtils.clamp((seatX - spot.x) * dz + (seatZ - spot.z) * dx, -0.44, 0.44);
+    return [{ x: spot.x + dz * along, z: spot.z + dx * along }];
+  }
+
   /** Off the train, then on foot from the station to where the trip was going. */
   private alightTrain(d: Dreamer): void {
     const trip = d.trip!;
@@ -841,20 +905,36 @@ export class DreamerSystem {
     d.trip = undefined;
     d.fade = 1;
     d.afterWalk = 'arrive';
-    if (!spot || !this.routeTo(d, spot.node, trip.final)) {
+    // Prefer the concourse when its exit actually leads on to the destination.
+    let viaHall: number[] | undefined;
+    const halls = spot && this.stationPaths.stations.get(spot.node)?.halls;
+    if (spot && halls && spot.node !== trip.final.node) {
+      SIDES.forEach(([dx, dz], side) => {
+        if (!(halls & (1 << side))) return;
+        const path = this.findPath(spot.node + dz * GRID_SIZE + dx, trip.final.node, spot.node);
+        if (path && (!viaHall || path.length + 1 < viaHall.length)) viaHall = [spot.node, ...path];
+      });
+    }
+    if (!spot || !this.routeTo(d, spot.node, trip.final, viaHall)) {
       this.sendHome(d, true);
       return;
     }
-    d.route.unshift({ x: spot.x, z: spot.z });
+    d.route.unshift(...this.platformStep(spot, d.x, d.z), { x: spot.x, z: spot.z });
     d.state = 'walking';
   }
 
-  private routeTo(d: Dreamer, from: number, target: Destination | Home): boolean {
-    const nodes = this.findPath(from, target.node);
+  private routeTo(d: Dreamer, from: number, target: Destination | Home, nodes = this.findPath(from, target.node)): boolean {
     if (!nodes) return false;
     d.route = nodes.map(i => {
       const c = gridToWorldCenter(i % GRID_SIZE, Math.floor(i / GRID_SIZE));
-      return { x: c.x + d.laneX, z: c.z + d.laneZ };
+      const station = this.stationPaths.stations.get(i);
+      if (station) {
+        const [dx, dz] = SIDES[station.platformSide];
+        c.x += dx * 0.30;
+        c.z += dz * 0.30;
+      }
+      const lane = station || this.stationPaths.hallDoors.has(i) ? 0.3 : 1;
+      return { x: c.x + d.laneX * lane, z: c.z + d.laneZ * lane };
     });
     d.route.push({ x: target.x, z: target.z });
     // Home across the meadow: back along the trampled way to the door
@@ -963,6 +1043,11 @@ export class DreamerSystem {
     if (d.trip && t === d.trip.board) {
       d.state = 'platform';
       d.timer = 150;
+      return;
+    }
+    if (t.kind === 'stand' && this.stationPaths.stations.has(t.node)) {
+      d.state = 'visiting';
+      d.timer = 4 + this.rng() * 6;
       return;
     }
     const seats = this.seatsById.get(t.id) ?? [];
@@ -1093,10 +1178,11 @@ export class DreamerSystem {
   }
 
   /** Breadth-first search over path tiles; terraces only meet at stairs. */
-  private findPath(from: number, to: number): number[] | null {
+  private findPath(from: number, to: number, avoid = -1): number[] | null {
     if (from < 0 || !this.walkable[from] || !this.walkable[to]) return null;
     if (from === to) return [from];
     const prev = new Int32Array(GRID_SIZE * GRID_SIZE).fill(-1);
+    if (avoid >= 0) prev[avoid] = avoid;
     prev[from] = from;
     const queue = [from];
     for (let q = 0; q < queue.length; q++) {
@@ -1107,7 +1193,7 @@ export class DreamerSystem {
         const x = gx + dx, z = gz + dz;
         if (!isInsideGrid(x, z)) continue;
         const j = cellIndex(x, z);
-        if (!this.walkable[j] || prev[j] >= 0 || !this.connected(i, j, side)) continue;
+        if (!this.walkable[j] || prev[j] >= 0 || !(this.stationPaths.edges[i] & (1 << side))) continue;
         prev[j] = i;
         if (j === to) {
           const path = [j];
@@ -1119,21 +1205,6 @@ export class DreamerSystem {
       }
     }
     return null;
-  }
-
-  private connected(i: number, j: number, side: number): boolean {
-    const li = this.levels[i] ?? 0, lj = this.levels[j] ?? 0;
-    if (this.bridges.has(i) || this.bridges.has(j)) {
-      // Bridges cross along their span and land on banks of the water level
-      const bridge = this.bridges.get(i) ?? this.bridges.get(j)!;
-      const alongX = side % 2 === 1;
-      if ((bridge.axis === 'x') !== alongX) return false;
-      return this.bridges.has(i) && this.bridges.has(j) ? true : (this.bridges.has(i) ? lj : li) === 0;
-    }
-    if (li === lj) return true;
-    if (lj - li === 1) return ((this.stairs.get(i) ?? 0) & (1 << side)) !== 0;
-    if (li - lj === 1) return ((this.stairs.get(j) ?? 0) & (1 << ((side + 2) % 4))) !== 0;
-    return false;
   }
 
   /** Height of the walking surface: paving, stair flights and bridge arches. */
@@ -1202,6 +1273,10 @@ export class DreamerSystem {
 
   hasSelection(): boolean {
     return this.selected !== null;
+  }
+
+  hasHover(): boolean {
+    return this.hovered !== null;
   }
 
   setFollow(on: boolean): void {
@@ -1294,9 +1369,12 @@ export class DreamerSystem {
         this.dummy.scale.set(s, s * 0.7, s);
       } else if (seated && d.seat) {
         // On a chair, bench or moving ride seat: follow it, a little lower and shorter
+        // Ride animations move the seat just before this: bring its matrix up to date first
+        d.seat.object.updateWorldMatrix(true, false);
         const p = this.seatWorld(d.seat);
         const dir = this.seatDir.copy(d.seat.face).transformDirection(d.seat.object.matrixWorld);
         const pod = d.seat.pose === 'pod';
+        const ride = d.seat.pose === 'ride';
         if (d.seat.gate) {
           // Coaster car: lean, climb and turn over with it
           this.dummy.position.copy(p);
@@ -1305,7 +1383,9 @@ export class DreamerSystem {
           this.dummy.position.set(p.x, p.y - (pod ? 0 : 0.03), p.z);
           this.dummy.rotation.set(0, Math.atan2(dir.x, dir.z), 0);
         }
-        this.dummy.scale.set(s * (pod ? 0.8 : 1), s * (pod ? 0.8 : 0.8), s * (pod ? 0.8 : 1));
+        // Riders are drawn larger than walkers so they read from the usual camera distance
+        if (ride) this.dummy.scale.set(s * RIDER_SCALE, s * RIDER_SCALE * 0.88, s * RIDER_SCALE);
+        else this.dummy.scale.set(s * (pod ? 0.8 : 1), s * 0.8, s * (pod ? 0.8 : 1));
       } else {
         this.dummy.position.set(d.x, this.heightAt(d.x, d.z) + bob + lift, d.z);
         this.dummy.rotation.set(0, d.heading, sway);

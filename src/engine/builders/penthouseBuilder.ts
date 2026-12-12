@@ -9,9 +9,11 @@ import {
   orbMaterial,
   pastelMaterial,
   sharedLampMaterial,
-  sharedWindowMaterial
+  sharedWindowMaterial,
+  houseWallMaterial
 } from './buildingBuilders';
-import { ensembleWallColor } from './houseModuleBuilder';
+import { CALM_BANDS, CALM_HATCH, ensembleWallColor } from './houseModuleBuilder';
+import { surrealMode } from '../surrealFlag';
 
 // ---------------------------------------------------------------------------
 // Penthouse: a glass storey set on a Wohnmodul becomes a set-back glass pavilion
@@ -30,6 +32,51 @@ const SIDES = [
 const DECK_EDGE = 0.448; // matches the house's storey band overhang
 const DECK_TOP = 0.03;
 
+/** Mullions, posts and the flue: original near-black, Surreal-Test warm taupe. */
+const ORIGINAL_FRAME = 0x3d3a4f, CALM_FRAME = 0x9a8682;
+/** Sofa, lounger pads and bistro stools, picked by seed % 3. */
+const ORIGINAL_SOFA_COLORS = [PASTEL.rose, PASTEL.mint, PASTEL.lilac];
+const CALM_SOFA_COLORS = [CALM_BANDS.blush, CALM_BANDS.peach, CALM_BANDS.cream];
+/** Bistro parasols over a shop, picked by seed % 3 (Surreal-Test: no mint). */
+const ORIGINAL_BISTRO_SHADES = [PASTEL.coral, PASTEL.mint, PASTEL.rose];
+const CALM_BISTRO_SHADES = [PASTEL.coral, PASTEL.peach, PASTEL.rose];
+
+type Batch = StaticGeometryBatcher;
+type At = (along: number, out: number) => [number, number];
+
+/** Original look: a dark round skylight on every unit and, on the lead flat, a dark flue. */
+function originalPavilionRoof(b: Batch, trim: THREE.Material, frame: THREE.Material, xz: At,
+  aMid: number, oMid: number, oMin: number, roofY: number, flue: boolean): void {
+  const [sx, sz] = xz(aMid - 0.1, oMid);
+  b.add(trim, new THREE.CylinderGeometry(0.09, 0.09, 0.03, 18), { pos: [sx, roofY + 0.015, sz] });
+  b.add(sharedWindowMaterial, new THREE.CylinderGeometry(0.07, 0.07, 0.012, 18), { pos: [sx, roofY + 0.032, sz] });
+  if (flue) {
+    const [cx, cz] = xz(aMid + 0.2, oMin + 0.08);
+    b.add(frame, new THREE.CylinderGeometry(0.022, 0.022, 0.16, 10), { pos: [cx, roofY + 0.08, cz] });
+    b.add(frame, new THREE.CylinderGeometry(0.034, 0.034, 0.015, 10), { pos: [cx, roofY + 0.165, cz] });
+  }
+}
+
+/** Surreal-Test: one round hatch per joined row (lead unit only) with a light lid, no flue. */
+function calmPavilionRoof(b: Batch, trim: THREE.Material, xz: At, aMid: number, oMid: number, roofY: number, lead: boolean): void {
+  if (!lead) return;
+  const [sx, sz] = xz(aMid - 0.1, oMid);
+  b.add(trim, new THREE.CylinderGeometry(0.09, 0.09, 0.03, 18), { pos: [sx, roofY + 0.015, sz] });
+  b.add(pastelMaterial(CALM_HATCH), new THREE.CylinderGeometry(0.07, 0.07, 0.012, 18), { pos: [sx, roofY + 0.032, sz] });
+}
+
+/** Original look: terracotta planters on the two front deck corners. */
+function originalDeckPlanters(b: Batch, soil: THREE.Material, leaf: THREE.Material, xz: At,
+  frontEdge: number, poolA: number, joinedMinus: boolean, joinedPlus: boolean): void {
+  for (const s of [-1, 1]) {
+    const a = s * (DECK_EDGE - 0.07);
+    if (Math.abs(a - poolA) < 0.2 || (s < 0 ? joinedMinus : joinedPlus)) continue;
+    const [x, z] = xz(a, frontEdge - 0.07);
+    b.add(soil, new THREE.CylinderGeometry(0.05, 0.04, 0.07, 10), { pos: [x, DECK_TOP + 0.035, z] });
+    b.add(leaf, new THREE.SphereGeometry(0.06, 10, 8), { pos: [x, DECK_TOP + 0.11, z], scale: [1, 1.3, 1] });
+  }
+}
+
 export function buildPenthouse(
   host: THREE.Group,
   seed: number,
@@ -40,13 +87,16 @@ export function buildPenthouse(
   const step = TERRACE_STEP;
   const batch = new StaticGeometryBatcher();
   const rng = createRng(seed * 5 + 11);
-  const frame = pastelMaterial(0x3d3a4f);
+  // Surreal-Test: fewer roof items, no dark flue or dark skylights, no mint
+  const calm = surrealMode();
+  const frame = pastelMaterial(calm ? CALM_FRAME : ORIGINAL_FRAME);
   const trim = pastelMaterial(PASTEL.cream);
   const onShop = Boolean(ctx.penthouseOnShop);
   const deck = pastelMaterial(onShop ? 0xd9c8b4 : 0xc9a183);
-  const wallTone = ctx.hostSeed !== undefined ? ensembleWallColor(ctx.hostSeed, ctx.hostSlot) : onShop ? 0xf2dcc8 : PASTEL.lilac;
-  const wall = pastelMaterial(new THREE.Color(wallTone).lerp(new THREE.Color(PASTEL.cream), 0.35).getHex());
-  const sofa = pastelMaterial([PASTEL.rose, PASTEL.mint, PASTEL.lilac][seed % 3]);
+  const wallTone = ctx.hostTone ?? (ctx.hostSeed !== undefined ? ensembleWallColor(ctx.hostSeed, ctx.hostSlot) : onShop ? 0xf2dcc8 : PASTEL.lilac);
+  const wall = ctx.hostSeed !== undefined ? houseWallMaterial(wallTone, 0.35)
+    : pastelMaterial(new THREE.Color(wallTone).lerp(new THREE.Color(PASTEL.cream), 0.35).getHex());
+  const sofa = pastelMaterial((calm ? CALM_SOFA_COLORS : ORIGINAL_SOFA_COLORS)[seed % 3]);
   const leaf = pastelMaterial(0x659675);
   const soil = pastelMaterial(0xa16a52);
 
@@ -154,16 +204,8 @@ export function buildPenthouse(
 
   // Roof of the pavilion: round skylight and a slim fireplace flue
   const roofY = level * step;
-  {
-    const [sx, sz] = xz(aMid - 0.1, oMid);
-    batch.add(trim, new THREE.CylinderGeometry(0.09, 0.09, 0.03, 18), { pos: [sx, roofY + 0.015, sz] });
-    batch.add(sharedWindowMaterial, new THREE.CylinderGeometry(0.07, 0.07, 0.012, 18), { pos: [sx, roofY + 0.032, sz] });
-    if (lead && !onShop) {
-      const [cx, cz] = xz(aMid + 0.2, oMin + 0.08);
-      batch.add(frame, new THREE.CylinderGeometry(0.022, 0.022, 0.16, 10), { pos: [cx, roofY + 0.08, cz] });
-      batch.add(frame, new THREE.CylinderGeometry(0.034, 0.034, 0.015, 10), { pos: [cx, roofY + 0.165, cz] });
-    }
-  }
+  if (calm) calmPavilionRoof(batch, trim, xz, aMid, oMid, roofY, lead);
+  else originalPavilionRoof(batch, trim, frame, xz, aMid, oMid, oMin, roofY, lead && !onShop);
 
   // Terrace: the first unit gets plunge pool, hovering orb, lounger and parasol;
   // the rest of a joined row stays calm with a pair of loungers or a planter trough.
@@ -183,7 +225,7 @@ export function buildPenthouse(
       }
       if ((i + seed) % 2 === 0) {
         batch.add(frame, new THREE.CylinderGeometry(0.005, 0.005, 0.26, 6), { pos: [x, DECK_TOP + 0.2, z] });
-        batch.add(pastelMaterial([PASTEL.coral, PASTEL.mint, PASTEL.rose][seed % 3]), new THREE.ConeGeometry(0.11, 0.045, 12), {
+        batch.add(pastelMaterial((calm ? CALM_BISTRO_SHADES : ORIGINAL_BISTRO_SHADES)[seed % 3]), new THREE.ConeGeometry(0.11, 0.045, 12), {
           pos: [x, DECK_TOP + 0.33, z]
         });
       }
@@ -208,7 +250,7 @@ export function buildPenthouse(
     box(trim, 0.09, 0.03, 0.18, loungeA, DECK_TOP + 0.04, terraceOut);
     box(sofa, 0.08, 0.012, 0.17, loungeA, DECK_TOP + 0.061, terraceOut);
     box(trim, 0.09, 0.06, 0.03, loungeA, DECK_TOP + 0.08, terraceOut - 0.08);
-    // Parasol
+    // Coral parasol (also in Surreal-Test: the one parasol of this terrace)
     {
       const [x, z] = xz(-poolSide * 0.33, terraceOut + 0.08);
       batch.add(frame, new THREE.CylinderGeometry(0.006, 0.006, 0.3, 6), { pos: [x, DECK_TOP + 0.15, z] });
@@ -242,13 +284,8 @@ export function buildPenthouse(
       batch.add(frame, new THREE.BoxGeometry(0.014, 0.11, 0.014), { pos: at(t * (len - 0.02), DECK_TOP + 0.055) });
     }
   }
-  for (const s of [-1, 1]) {
-    const a = s * (DECK_EDGE - 0.07);
-    if (Math.abs(a - poolA) < 0.2 || (s < 0 ? joinedMinus : joinedPlus)) continue;
-    const [x, z] = xz(a, e[front] - 0.07);
-    batch.add(soil, new THREE.CylinderGeometry(0.05, 0.04, 0.07, 10), { pos: [x, DECK_TOP + 0.035, z] });
-    batch.add(leaf, new THREE.SphereGeometry(0.06, 10, 8), { pos: [x, DECK_TOP + 0.11, z], scale: [1, 1.3, 1] });
-  }
+  // Surreal-Test: no corner planters, the parasol is enough
+  if (!calm) originalDeckPlanters(batch, soil, leaf, xz, e[front], poolA, joinedMinus, joinedPlus);
 
   batch.flushInto(host);
 }

@@ -5,6 +5,7 @@ import { TERRACE_STEP } from '../../state/worldState';
 import { createDeepWindow, createRibbedGlass } from '../shaders/architectureGlass';
 import { dreamFxUniforms, elsewhereMaterial, pastelMaterial, sharedLampMaterial, StaticGeometryBatcher } from './buildingBuilders';
 import { buildPenthouse } from './penthouseBuilder';
+import { STATION_EAVE, stationBrass, stationFrame, stationGable, stationGlazing, stationStone, stationVault } from './stationArchitecture';
 
 const SIDES = [
   { dx: 0, dz: -1, angle: Math.PI },
@@ -18,6 +19,28 @@ const WALKWAY = 0.38;
 
 let glass: THREE.ShaderMaterial | undefined;
 let deepWindow: THREE.ShaderMaterial | undefined;
+let stationSign: THREE.MeshBasicMaterial | undefined;
+
+function stationSignMaterial(): THREE.MeshBasicMaterial {
+  if (stationSign) return stationSign;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 48;
+  const ink = canvas.getContext('2d')!;
+  ink.fillStyle = '#304440';
+  ink.fillRect(0, 0, canvas.width, canvas.height);
+  ink.strokeStyle = '#bdab83';
+  ink.lineWidth = 2;
+  ink.strokeRect(4, 4, 248, 40);
+  ink.font = 'bold 26px Georgia, serif';
+  ink.textAlign = 'center';
+  ink.textBaseline = 'middle';
+  ink.fillStyle = '#eee1c6';
+  ink.fillText('B A H N H O F', 128, 25);
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  return stationSign = new THREE.MeshBasicMaterial({ map });
+}
 
 export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyContext): THREE.Group {
   const root = new THREE.Group();
@@ -26,10 +49,12 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
   root.add(hall);
 
   const batch = new StaticGeometryBatcher();
-  const frame = pastelMaterial(0x365a56);
-  const floorTile = pastelMaterial(0xb9c9b9);
-  const accent = pastelMaterial(0xa87d4e);
-  const plinth = pastelMaterial(0xe8dbc4);
+  const concourse = Boolean(ctx?.stationHallLinks && !ctx.upperSection);
+  const vaultSide = concourse && level === 1 && !ctx?.coveredSection ? ctx?.stationHallVault : undefined;
+  const frame = concourse ? stationFrame() : pastelMaterial(0x365a56);
+  const floorTile = concourse ? stationStone() : pastelMaterial(0xb9c9b9);
+  const accent = concourse ? stationBrass() : pastelMaterial(0xa87d4e);
+  const plinth = concourse ? stationStone() : pastelMaterial(0xe8dbc4);
   const panes: THREE.BufferGeometry[] = [];
   const step = TERRACE_STEP;
   const roofY = level * step;
@@ -54,7 +79,7 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
   const addGlazing = () => {
     if (!panes.length) return;
     glass ??= createRibbedGlass(dreamFxUniforms.uTime, dreamFxUniforms.uGlow);
-    const glazing = new THREE.Mesh(mergeGeometries(panes), glass);
+    const glazing = new THREE.Mesh(mergeGeometries(panes), concourse ? stationGlazing() : glass);
     glazing.name = 'glass-hall-glazing';
     glazing.userData.noAO = true;
     hall.add(glazing);
@@ -69,9 +94,10 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
   }
 
   box(floorTile, 1, 0.046, 1, 0, 0.012, 0);
+  const columnHeight = vaultSide === undefined ? roofY : STATION_EAVE;
   for (const x of [-0.454, 0.454]) {
     for (const z of [-0.454, 0.454]) {
-      box(frame, 0.033, roofY, 0.033, x, roofY / 2, z);
+      box(frame, 0.033, columnHeight, 0.033, x, columnHeight / 2, z);
       box(plinth, 0.066, 0.05, 0.066, x, 0.045, z);
       box(accent, 0.049, 0.027, 0.049, x, roofY - 0.031, z);
     }
@@ -92,7 +118,14 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
   const top = level - 1;
   const openTop = SIDES.every((_, side) => !merged(side, top));
   const vault = ctx?.glassRoof ?? (openTop ? { axis: front % 2 ? 'x' : 'z', rise: 0.21 } as const : undefined);
-  if (ctx?.coveredSection) {
+  if (vaultSide !== undefined) {
+    const otherEnd = (vaultSide + 2) % 4;
+    const { dx, dz, angle } = SIDES[otherEnd];
+    panes.push(stationVault(batch, vaultSide, [0, dx + dz > 0 ? 0.5 : -0.5]));
+    if (!((ctx?.stationHallLinks ?? 0) & (1 << otherEnd))) {
+      panes.push(stationGable().rotateY(angle).translate(dx * 0.5, STATION_EAVE, dz * 0.5));
+    }
+  } else if (ctx?.coveredSection) {
     box(plinth, WIDTH, 0.043, WIDTH, 0, roofY - 0.017, 0);
   } else if (vault) {
     const { axis, rise } = vault;
@@ -143,13 +176,13 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
     box(frame, 0.021, 0.020, WIDTH, 0, roofY, 0);
   }
 
-  const pendantY = roofY - 0.14;
-  const cordTop = roofY + (ctx?.coveredSection ? 0 : vault?.rise ?? 0);
+  const pendantY = concourse ? columnHeight - 0.09 : roofY - 0.14;
+  const cordTop = vaultSide !== undefined ? STATION_EAVE + 0.29 : roofY + (ctx?.coveredSection ? 0 : vault?.rise ?? 0);
   const cordBottom = pendantY + 0.012;
   box(accent, 0.010, cordTop - cordBottom, 0.010, 0, (cordTop + cordBottom) / 2, 0);
   batch.add(accent, new THREE.CylinderGeometry(0.031, 0.052, 0.027, 12), { pos: [0, pendantY, 0] });
   batch.add(sharedLampMaterial, new THREE.SphereGeometry(0.035, 10, 8), { pos: [0, pendantY - 0.03, 0] });
-  if (seed % 3 !== 0 || !ctx?.upperSection) {
+  if (!concourse && (seed % 3 !== 0 || !ctx?.upperSection)) {
     const soil = pastelMaterial(0xa16a52);
     const leaf = pastelMaterial(0x659675);
     const side = seed % 2 === 0 ? -1 : 1;
@@ -177,12 +210,61 @@ export function buildGlassHallMesh(seed: number, level: number, ctx?: AdjacencyC
 
     for (let k = 0; k < level; k++) {
       if (merged(side, k)) continue;
+      if (concourse && k === 0) {
+        const stationSide = Boolean((ctx!.stationHallLinks ?? 0) & flag);
+        const street = !stationSide && Boolean((ctx!.stationHallDoors ?? 0) & flag);
+        const eave = vaultSide === undefined ? step : STATION_EAVE;
+        if (stationSide || street) {
+          // Keep the entire passage width clear from the street to the platform.
+          for (const along of [-0.395, 0.395]) {
+            place(plinth, 0.142, 0.075, 0.052, along, 0.057, EDGE);
+            glassAt(0.13, eave - 0.12, along, (eave + 0.065) / 2, EDGE);
+          }
+          const spring = street ? 0.29 : 0.33;
+          const rise = street && vaultSide !== undefined ? 0.135 : 0.095;
+          const arch = Array.from({ length: 13 }, (_, i) => {
+            const a = i * Math.PI / 12;
+            const along = 0.326 * Math.cos(a);
+            return new THREE.Vector3(dx * EDGE + dz * along, spring + rise * Math.sin(a), dz * EDGE + dx * along);
+          });
+          rib(arch, frame, 0.021);
+          for (const along of [-0.326, 0.326]) place(frame, 0.036, spring, 0.048, along, spring / 2, EDGE);
+          if (street) {
+            const signY = vaultSide === undefined ? 0.452 : 0.484;
+            place(frame, 0.40, 0.072, 0.033, 0, signY, EDGE + 0.011);
+            const sign = new THREE.Mesh(new THREE.PlaneGeometry(0.377, 0.064), stationSignMaterial());
+            sign.position.set(dx * 0.511, signY, dz * 0.511);
+            sign.rotation.y = angle;
+            hall.add(sign);
+            const clockY = vaultSide !== undefined && vaultSide % 2 === side % 2 ? 0.702 : signY;
+            const clockAlong = clockY === signY ? 0.33 : 0;
+            const clock = (radius: number, material: THREE.Material, out: number) => {
+              const geometry = new THREE.CylinderGeometry(radius, radius, 0.018, 20).rotateX(Math.PI / 2);
+              batch.add(material, geometry, { pos: [dx * out + dz * clockAlong, clockY, dz * out + dx * clockAlong],
+                rot: [0, angle, 0] });
+            };
+            const clockDepth = clockAlong ? 0.512 : 0.517;
+            clock(0.062, accent, clockDepth);
+            clock(0.049, pastelMaterial(0xece1c9), clockDepth + 0.012);
+            place(frame, 0.008, 0.033, 0.005, clockAlong, clockY + 0.014, clockDepth + 0.023);
+            place(frame, 0.026, 0.008, 0.005, clockAlong + 0.01, clockY, clockDepth + 0.023);
+            for (const along of [-0.37, 0.37]) place(sharedLampMaterial, 0.025, 0.053, 0.029, along, 0.295, 0.516);
+          }
+        } else {
+          place(plinth, WIDTH, 0.086, 0.04, 0, 0.056, EDGE);
+          for (const along of [-0.32, 0, 0.32]) glassAt(0.30, eave - 0.14, along, (eave + 0.085) / 2, EDGE);
+          for (const along of [-0.16, 0.16]) place(frame, 0.018, eave - 0.075, 0.023, along, (eave + 0.075) / 2, EDGE);
+          place(accent, WIDTH, 0.011, 0.025, 0, 0.224, EDGE);
+        }
+        place(frame, WIDTH, 0.025, 0.024, 0, eave - 0.018, EDGE);
+        continue;
+      }
       const y = k * step;
       const balcony = Boolean((ctx?.glassBalconies?.[k] ?? 0) & flag);
       const mixed = Boolean((ctx?.mixedStoreys?.[k] ?? 0) & flag);
       const retail = Boolean((ctx?.retailPassages?.[k] ?? 0) & flag);
       const open = bridge?.floor === k || balcony || mixed || (k === 0 && !ctx?.upperSection &&
-        (side === front || Boolean((ctx?.arcadeMask ?? 0) & flag)));
+        (side === front || Boolean(((ctx?.arcadeMask ?? 0) | (ctx?.stationHallDoors ?? 0)) & flag)));
 
       // Light stone band at every floor and under the roof, so storeys read as storeys
       if (k < level - 1) place(plinth, WIDTH + 0.08, 0.05, 0.05, 0, y + step - 0.005, EDGE + 0.012);

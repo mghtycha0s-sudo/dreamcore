@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { DreamBloomPass } from './shaders/dreamBloomPass';
+import { POOL_WATER_Y } from './builders/poolBuilders';
+import { meshBuilder, setSurrealRedesign, surrealMode } from './redesigns';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
@@ -27,6 +29,7 @@ import {
   TERRACE_STEP,
   terraceTopY
 } from '../state/worldState';
+import { isNaturalWaterAt, type WorldPresetId } from '../state/worldPresets';
 import type { BuildingDefinition } from './buildingRegistry';
 import {
   DRY_LAND_HEIGHT,
@@ -45,6 +48,7 @@ import {
   createTerraceFallMaterials,
   fallFxUniforms,
   groundHeightAt,
+  waterSurfaceY,
   createMoistureDataTexture,
   updateTerrainAndMoisture
 } from './builders/terrainBuilder';
@@ -61,12 +65,15 @@ import {
   allOrbMaterials,
   dreamFxUniforms,
   sharedLampMaterial,
-  sharedWindowMaterial
+  sharedWindowMaterial,
+  ORIGINAL_LAMP_GLOW,
+  ORIGINAL_ORB_EMISSIVE_INTENSITY,
+  ORIGINAL_ORB_GLOW
 } from './builders/buildingBuilders';
 import { crossedTiles, type BrushPoint } from './gridBrush';
 import { isSlideModule, isSlideTrack, slideInlet } from './slideNetwork';
 import { COASTER_LOOP, COASTER_TRACK } from './coasterNetwork';
-import { RAIL_TRACK } from './railNetwork';
+import { RAIL_TRACK, isRailCrossing } from './railNetwork';
 import { BuildingBatches } from './BuildingBatches';
 import { InstancedPropManager } from './InstancedPropManager';
 import { AtmosphereParticles } from './AtmosphereParticles';
@@ -75,14 +82,16 @@ import { DreamerSystem, type DreamerInfo, type DreamerStats } from './Dreamers';
 import type { RailLine, SeatAnchor } from './seats';
 import { moodLook } from './dreamMoods';
 import { cloudFx } from './shaders/cloudShadow';
-import type { ActionSound, ActionSoundDetails } from './AudioManager';
+import type { ActionSound, ActionSoundDetails, RailSound } from './AudioManager';
 
 /** Ambient occlusion that skips sprites, water and the void backdrop, at half resolution. */
 class DreamGTAOPass extends GTAOPass {
   overrideVisibility(): void {
     super.overrideVisibility();
     this.scene.traverse(obj => {
-      if (obj.userData.noAO) obj.visible = false;
+      // aoProxied: a building mesh the occlusion proxy of BuildingBatches draws instead
+      if (obj.userData.noAO || obj.userData.aoProxied) obj.visible = false;
+      else if (obj.userData.aoOnly) obj.visible = true;
     });
   }
 
@@ -147,7 +156,11 @@ export const DEFAULT_GRAPHICS_OPTIONS = {
   contactShadows: true,
   vignette: true,
   dreamGrade: true,
-  lightRays: true
+  lightRays: true,
+  colorDrift: false,
+  prismLight: false,
+  /** Building redesign A/B preview: true = "Surreal-Test", false = "Original". */
+  surrealRedesign: true
 };
 export type GraphicsOption = keyof typeof DEFAULT_GRAPHICS_OPTIONS;
 
@@ -175,6 +188,7 @@ export interface SceneCallbacks {
   onPerfStats?: (stats: RenderStats) => void;
   onActionSound?: (kind: ActionSound, details?: ActionSoundDetails) => void;
   onVendingProximity?: (level: number, pan: number) => void;
+  onRailSound?: (cue: RailSound, level: number, pan: number) => void;
   /** The selected Träumer's info card (null when nobody is selected). */
   onDreamerInfo?: (info: DreamerInfo | null) => void;
 }
@@ -189,6 +203,16 @@ const KEYBOARD_PAN_SPEED = 12;
 const KEYBOARD_PAN_KEYS = new Set(['w', 'a', 's', 'd']);
 const SHADOW_FRUSTUM_HALF = 33.0;
 const SHADOW_MAP_RES = 2048;
+/**
+ * The sun shadow map is not redrawn every frame. Changes to the static scene, the light
+ * or the shadow window redraw it at once; movers only refresh it every second frame
+ * (but not more often than every 30 ms, and at the latest after 80 ms). One shadow texel
+ * is 0.032 units; Träumer walk 0.4 and trains 0.9 units/s, so the shadow trails by about
+ * a texel. Swaying crowns and hovering rocks move far slower and refresh every 120 ms.
+ */
+const SHADOW_MOVER_MIN_INTERVAL = 0.03;
+const SHADOW_MOVER_MAX_INTERVAL = 0.08;
+const SHADOW_SWAY_INTERVAL = 0.12;
 
 export class SceneManager {
   private nextVendingCheck = 0;
@@ -203,8 +227,9 @@ export class SceneManager {
 
   private composer: EffectComposer;
   private renderPass: RenderPass;
-  private bloomPass: UnrealBloomPass;
+  private bloomPass: DreamBloomPass;
   private mistPass: GroundMistPass;
+  private mistSurfaceDirty = true;
   private gtaoPass: DreamGTAOPass;
   private gradePass: ShaderPass;
   private readonly fxaaPass = new ShaderPass(FXAAShader);
@@ -251,6 +276,7 @@ export class SceneManager {
   private skyUniforms: DreamSkyUniforms;
   private skyMesh: THREE.Mesh;
   private islandSkirt: THREE.Mesh | null = null;
+  private terrainPreset?: WorldPresetId;
   private waterfalls: THREE.Mesh[] = [];
   private frameTime = { value: 0 };
   private cloudClock = 0;
@@ -272,8 +298,30 @@ export class SceneManager {
   private windCrowns: THREE.Object3D[] = [];
   private floatingOrbs: THREE.Object3D[] = [];
   private hoverers: THREE.Object3D[] = [];
-  private rideAnimations: ((elapsed: number) => void)[] = [];
+  private rideAnimations: ((elapsed: number, sound: (cue: RailSound, source: THREE.Object3D) => void) => void)[] = [];
+  private railSoundPosition = new THREE.Vector3();
+  private playRailSound = (cue: RailSound, source: THREE.Object3D): void => {
+    source.getWorldPosition(this.railSoundPosition);
+    const dx = this.railSoundPosition.x - this.logicalTarget.x;
+    const dz = this.railSoundPosition.z - this.logicalTarget.z;
+    const distance = Math.hypot(dx, dz) * 1.65 / this.camera.zoom;
+    const range = 6;
+    if (distance >= range) return;
+    const right = this.camera.matrixWorld.elements;
+    const pan = THREE.MathUtils.clamp((dx * right[0] + dz * right[2]) / range, -0.8, 0.8);
+    this.callbacks.onRailSound?.(cue, (1 - distance / range) ** 2, pan);
+  };
   private springAnims: SpringAnim[] = [];
+
+  // Sun shadow map reuse (see updateSunShadowMap)
+  private shadowStale = true;
+  private lastShadowUpdate = -Infinity;
+  private shadowWindowX = NaN;
+  private shadowWindowY = NaN;
+  private shadowLightDir = new THREE.Vector3(NaN, NaN, NaN);
+  private shadowMoversWere = false;
+  private shadowAnimatedWas = false;
+  private shadowFramesSince = 0;
 
   // Tool, Selection, Drag-to-Move & Dashed 3D Bounding Box
   private gridMode: GridMode = 'auto';
@@ -329,6 +377,8 @@ export class SceneManager {
     slideOffset?: { x: number; z: number };
     pointerId: number; tool: BrushTool; recorded: boolean; visited: Set<number>;
     last: BrushPoint | null;
+    /** Shift held at the start: demolishing a level crossing removes the path, not the rail. */
+    pathOnly?: boolean;
   } | null = null;
 
   private burstParticles: BurstParticle[] = [];
@@ -363,6 +413,20 @@ export class SceneManager {
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false; // redrawn on demand, see updateSunShadowMap
+    // The shadow map draws merged proxies of the building batches. The main pass list is
+    // built before this runs, so swapping visibility here leaves the picture untouched.
+    const shadowMap = this.renderer.shadowMap;
+    const renderShadowMap = shadowMap.render.bind(shadowMap);
+    shadowMap.render = (lights, scene, camera) => {
+      if (!shadowMap.autoUpdate && !shadowMap.needsUpdate) return;
+      this.buildingBatches.setShadowPass(true);
+      try {
+        renderShadowMap(lights, scene, camera);
+      } finally {
+        this.buildingBatches.setShadowPass(false);
+      }
+    };
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.info.autoReset = false;
@@ -608,7 +672,7 @@ export class SceneManager {
     this.gtaoPass.blendIntensity = 0.85;
 
     // High threshold: only orbs, portals, lamps and lit windows halate.
-    this.bloomPass = new UnrealBloomPass(
+    this.bloomPass = new DreamBloomPass(
       new THREE.Vector2(Math.max(1, width >> 1), Math.max(1, height >> 1)),
       0.5,
       0.65,
@@ -627,15 +691,21 @@ export class SceneManager {
     this.composer.addPass(new OutputPass());
     this.composer.addPass(this.fxaaPass);
 
-    // 14. Initial world sync, then the diorama frame (its rim never changes)
+    // 14. Initial world sync
     this.rebuildTerrain();
-    this.islandSkirt = buildIslandSkirt(this.terrainMesh.geometry, this.frameTime);
-    this.waterfalls = buildWaterfallSheets(this.frameTime);
-    this.scene.add(this.islandSkirt, ...this.waterfalls);
     this.syncObjects({});
     this.applyAtmosphere();
 
     this.unsubscribeWorld = this.world.subscribe((ev) => {
+      if (ev.worldChanged) {
+        this.finishStroke();
+        this.cancelHoldGrab();
+        this.hasPointer = false;
+        this.selectedBuildingId = this.pendingSelectId = this.hoveredBuildingId = null;
+        this.cancelBuildingDrag();
+        this.clearDreamerSelection();
+        this.setActiveTool(null);
+      }
       if (ev.terrainChanged) {
         this.rebuildTerrain();
       } else if (ev.buildingsChanged) {
@@ -654,6 +724,7 @@ export class SceneManager {
       () => this.getRenderStats();
     // Debug handle for inspecting the Träumer simulation from the console
     (window as unknown as { __dreamers?: DreamerSystem }).__dreamers = this.dreamers;
+    if ((import.meta as unknown as { env: { DEV: boolean } }).env.DEV) (window as unknown as { __dreamScene?: SceneManager }).__dreamScene = this; // TEMP perf probe
 
     const dom = this.renderer.domElement;
     dom.addEventListener('pointermove', this.onPointerMove);
@@ -674,7 +745,8 @@ export class SceneManager {
   }
 
   public setMistEnabled(enabled: boolean): void {
-    this.mistPass.enabled = enabled;
+    this.mistPass.setMode(enabled ? 'banks' : 'off');
+    this.updateMistSurface();
   }
 
   public isBloomEnabled(): boolean {
@@ -729,8 +801,20 @@ export class SceneManager {
       case 'dreamGrade':
         this.gradeUniforms.uSplitTone.value = enabled ? 1 : 0;
         break;
+      case 'colorDrift':
+        cloudFx.uColorDrift.value = enabled;
+        break;
+      case 'prismLight':
+        this.gradeUniforms.uPrismLight.value = Number(enabled);
+        break;
       case 'lightRays':
         this.applyAtmosphere();
+        break;
+      case 'surrealRedesign':
+        // Only the 3D look is rebuilt; the world state stays untouched
+        setSurrealRedesign(enabled);
+        this.cachedGhostKey = '';
+        this.syncObjects({});
         break;
     }
   }
@@ -784,7 +868,7 @@ export class SceneManager {
   private buildToolPreview(def: BuildingDefinition, seed: number, level: number, upperSection = false): THREE.Group {
     return def.id === SHOP_TYPE
       ? buildShopModule(seed, level, { shopVariants: [this.shopVariant], upperSection })
-      : def.buildMesh(seed, level);
+      : meshBuilder(def)(seed, level);
   }
 
   public getActiveTool(): ToolId | null {
@@ -822,6 +906,7 @@ export class SceneManager {
     if (this.gridMode === 'auto') this.terrainUniforms.uGridOpacity.value = 0;
     try {
       this.updateBuildingDrawMatrices();
+      this.renderer.shadowMap.needsUpdate = true; // exact shadows for the picture
       this.composer.render();
       return this.renderer.domElement.toDataURL('image/png');
     } finally {
@@ -925,11 +1010,15 @@ export class SceneManager {
       : ensemble
       ? `${shopName || ensemble.label}${ensemble.size > 1 ? ` · ${ensemble.size} Module` : ''} · ${b.level}/${def.maxLevel} Geschosse`
       : def.maxLevel > 1 ? `${def.label} (Stufe ${b.level}/${def.maxLevel})` : def.label;
-    const clickHint = def.stackable
+    const clickHint = context?.showStationClock !== undefined
+      ? `Klick: Uhrturm ${context.showStationClock ? 'ausblenden' : 'einblenden'} • `
+      : def.stackable
       ? b.level < def.maxLevel ? 'Mit Bauwerkzeug klicken: Aufstocken • ' : ''
       : b.level < def.maxLevel ? 'Klick: Ausbauen • '
       : shopFloor < 0 && def.supportsVariantCycle ? 'Klick: Variante • ' : '';
-    const status = context?.slideRoute
+    const station = context?.station;
+    const features = [station?.halls && 'Glasbahnhof', station?.counters && 'Bahnsteigschalter', station?.park && 'Parkvorplatz'].filter(Boolean);
+    const status = features.length ? features.join(' · ') + ' · ' : context?.slideRoute
       ? context.slideRoute.flowing ? 'Wasser läuft · ' : 'Turm und Becken verbinden · '
       : context?.coasterRoute
       ? context.coasterRoute.closed ? 'Rundkurs geschlossen · ' : 'Schienen als Rundkurs zur Station zurückführen · '
@@ -937,27 +1026,22 @@ export class SceneManager {
       ? context.railRoute.height > 0.16 ? 'Auf dem Viadukt · ' : ''
       : context?.retailPassages?.some(Boolean) ? 'Offene Ladenpassage · '
       : b.type === SHOP_TYPE && context?.pavedNeighborMask ? 'Eingang am Traumpfad · ' : '';
-    const variantHint = shopFloor >= 0 ? 'Umschalt+Klick: Ladenart • ' : '';
     const selected = b.id === this.selectedBuildingId;
+    const variantHint = selected && def.stackable
+      ? shopFloor >= 0 ? 'Klick: Ladenart • ' : def.supportsVariantCycle ? 'Klick: Variante • ' : ''
+      : shopFloor >= 0 ? 'Umschalt+Klick: Ladenart • ' : '';
     const stackHint = def.stackable ? clickHint : '';
     const subtitle = subtitleOverride ?? (selected
       ? `${status}${clickHint}${variantHint}Ziehen: Verschieben`
       : `${status}${stackHint}${variantHint}Klick: Auswählen • Kurz halten und ziehen: Verschieben`);
 
-    const anchor = new THREE.Vector3(
-      worldX + fpW * 0.25,
-      baseY,
-      worldZ + fpD * 0.45
-    );
-    const screen = this.projectWorldToScreen(anchor);
+    // Above the roof, so the building itself stays free to click
+    const top = this.buildingHeights.get(b.id) ?? 0.9;
+    const screen = this.projectWorldToScreen(new THREE.Vector3(worldX, baseY + top, worldZ));
     this.callbacks.onFloatingTooltip?.({
       visible: true,
       x: THREE.MathUtils.clamp(screen.x, 110, Math.max(120, this.container.clientWidth - 110)),
-      y: THREE.MathUtils.clamp(
-        screen.y + 34,
-        50,
-        Math.max(60, this.container.clientHeight - 105)
-      ),
+      y: THREE.MathUtils.clamp(screen.y - 12, 110, Math.max(120, this.container.clientHeight - 20)),
       title,
       subtitle,
       // Not while dragging: the override then talks about the drop spot
@@ -1367,7 +1451,7 @@ export class SceneManager {
     });
     stroke.last = end;
     if (!cells.length) return;
-    const painted = this.world.paintTiles(stroke.tool, cells, this.previewRotation, !stroke.recorded);
+    const painted = this.world.paintTiles(stroke.tool, cells, this.previewRotation, !stroke.recorded, stroke.pathOnly);
     if (!painted.length) return;
     const continued = stroke.recorded;
     stroke.recorded = true;
@@ -1446,7 +1530,7 @@ export class SceneManager {
     if (this.stroke) return;
     if (e.button === 0 && isBrushTool(this.activeTool)) {
       this.controls.enabled = false;
-      this.stroke = { pointerId: e.pointerId, tool: this.activeTool, recorded: false, visited: new Set(), last: null };
+      this.stroke = { pointerId: e.pointerId, tool: this.activeTool, recorded: false, visited: new Set(), last: null, pathOnly: e.shiftKey };
       this.renderer.domElement.setPointerCapture(e.pointerId);
       this.updateHoverAndPreview();
       this.paintToPointer();
@@ -1593,10 +1677,16 @@ export class SceneManager {
         }
       } else {
         const b = this.world.getData().buildings.find(item => item.id === drag.id);
-        if (b && e.shiftKey && topShopFloor(b) >= 0) {
+        if (b && this.lastResolver?.contexts.get(b.id)?.showStationClock !== undefined) {
+          this.world.toggleStationClock(drag.id);
+          this.callbacks.onActionSound?.('rotate');
+        } else if (b && e.shiftKey && (topShopFloor(b) >= 0 || def?.supportsVariantCycle)) {
+          // Shops change their kind, houses their facade
           if (this.world.cycleVariant(drag.id)) this.callbacks.onActionSound?.('rotate');
         } else if (b && def && def.stackable) {
-          // Modules only grow with a building tool: a plain click leaves them as they are.
+          // Modules only grow with a building tool; a click on a selected one changes its
+          // variant like on other buildings (facade for houses, kind for shops)
+          if (this.world.cycleVariant(drag.id)) this.callbacks.onActionSound?.('rotate');
         } else if (b && def && b.level < def.maxLevel) {
           const type = storeyType(b, b.level - 1);
           const variant = type === SHOP_TYPE ? shopVariantAt(b, b.level - 1) : undefined;
@@ -1707,11 +1797,11 @@ export class SceneManager {
         this.hoveredBuildingId = null;
         this.selectionBoxGroup.visible = false;
         this.renderer.domElement.style.cursor = 'pointer';
-        const screen = this.projectWorldToScreen(dreamer.position);
+        const screen = this.projectWorldToScreen(dreamer.position.clone().setY(dreamer.position.y + 0.28));
         this.callbacks.onFloatingTooltip?.({
           visible: true,
           x: THREE.MathUtils.clamp(screen.x, 110, Math.max(120, this.container.clientWidth - 110)),
-          y: THREE.MathUtils.clamp(screen.y + 30, 50, Math.max(60, this.container.clientHeight - 105)),
+          y: THREE.MathUtils.clamp(screen.y - 8, 110, Math.max(120, this.container.clientHeight - 20)),
           title: dreamer.name,
           subtitle: `${dreamer.activity} • Klick: ansehen`
         });
@@ -1960,6 +2050,8 @@ export class SceneManager {
         hint: targetBld
           ? (getBuildingDefinition(targetBld.type)?.stackable && targetBld.level > 1
             ? `Oberstes Geschoss abtragen (${targetBld.level} → ${targetBld.level - 1})`
+            : isRailCrossing(targetBld)
+            ? 'Bahnübergang: Klick nimmt das Gleis weg, Umschalt + Klick den Weg'
             : 'Klicken oder ziehen, um Bauwerke abzutragen')
           : canDemo
           ? 'Klicken, um den Wasserlauf wieder mit Wiese zu füllen'
@@ -2012,7 +2104,7 @@ export class SceneManager {
       const target = this.world.getBuildingAt(gx, gz)!;
       const ctx = this.lastResolver?.contexts.get(target.id);
       const center = gridToWorldCenter(gx, gz);
-      this.ensureGhostModel(`${def.id}_replace_${target.id}_${JSON.stringify(ctx)}`, () => def.buildMesh(target.seed, 1, ctx));
+      this.ensureGhostModel(`${def.id}_replace_${target.id}_${JSON.stringify(ctx)}`, () => meshBuilder(def)(target.seed, 1, ctx));
       this.setGhostColors(true, true);
       this.ghostPadMesh.scale.set(0.98, 1, 0.98);
       this.ghostRoot.position.set(center.x, planeY, center.z);
@@ -2142,14 +2234,26 @@ export class SceneManager {
   }
 
   private rebuildTerrain(): void {
+    this.shadowStale = true;
     const data = this.world.getData();
+    const preset = this.world.getPreset();
     updateTerrainAndMoisture(
       this.terrainMesh.geometry,
       this.moistureTexture,
       this.moistureBuffer,
       baseWaterMask(data.levelMask, data.waterMask),
-      data.buildings
+      data.buildings,
+      preset
     );
+    if (this.terrainPreset !== preset) {
+      this.terrainPreset = preset;
+      this.mistPass.setLandscape(preset);
+      this.disposeIslandRim();
+      this.terrainUniforms.uVolcano.value.set(preset === 'lakes' || preset === 'custom' ? 1000 : VOLCANO.x, VOLCANO.z, VOLCANO.radius);
+      this.islandSkirt = buildIslandSkirt(this.terrainMesh.geometry, this.frameTime, preset);
+      this.waterfalls = buildWaterfallSheets(this.frameTime, preset);
+      this.scene.add(this.islandSkirt, ...this.waterfalls);
+    }
     this.terraceMesh.geometry.dispose();
     this.terraceMesh.geometry = buildTerraceGeometry(data.levelMask, data.waterMask);
     this.raisedWaterMesh.geometry.dispose();
@@ -2160,6 +2264,36 @@ export class SceneManager {
       obj.geometry = geo;
     }
     this.ambient.rebuildSpecks(data.waterMask, (x, z) => this.groundAt(x, z));
+    this.mistSurfaceDirty = true;
+    this.updateMistSurface();
+  }
+
+  private updateMistSurface(): void {
+    if (!this.mistSurfaceDirty || this.mistPass.mode !== 'banks') return;
+    const data = this.world.getData();
+    const preset = this.world.getPreset();
+    this.mistPass.updateSurface((x, z) => {
+      const gx = Math.floor(x + HALF_GRID), gz = Math.floor(z + HALF_GRID);
+      if (isInsideGrid(gx, gz)) {
+        const index = cellIndex(gx, gz);
+        if (data.waterMask[index]) return [waterSurfaceY(data.levelMask[index]), true];
+      } else if (isNaturalWaterAt(x, z, preset)) {
+        return [0, true];
+      }
+      return [this.groundAt(x, z), false];
+    });
+    this.mistSurfaceDirty = false;
+  }
+
+  private disposeIslandRim(): void {
+    const meshes = this.islandSkirt ? [this.islandSkirt, ...this.waterfalls] : this.waterfalls;
+    const materials = new Set<THREE.Material>();
+    for (const mesh of meshes) {
+      mesh.removeFromParent();
+      mesh.geometry.dispose();
+      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) materials.add(material);
+    }
+    for (const material of materials) material.dispose();
   }
 
   /** Height of whatever the ground is at (x, z): meadow, stream bed or terrace top. */
@@ -2224,9 +2358,18 @@ export class SceneManager {
     };
     const rides = new Map<string, THREE.Vector3[]>();
     for (const b of buildings) {
-      const order = resolver.contexts.get(b.id)?.slideRoute?.order;
+      const route = resolver.contexts.get(b.id)?.slideRoute;
+      const order = route?.order;
       if (order) {
         const points = order.flatMap((id, i) => pathOf(id, 8).slice(i ? 1 : 0));
+        // Into a swimming pool: on over the edge and down onto the water
+        const pool = route?.sink ? this.buildingMeshes.get(route.sink) : undefined;
+        const end = points.at(-1);
+        if (pool && end) {
+          const into = new THREE.Vector3(pool.position.x - end.x, 0, pool.position.z - end.z).multiplyScalar(0.6);
+          points.push(end.clone().addScaledVector(into, 0.5).setY(pool.position.y + POOL_WATER_Y + 0.05),
+            end.clone().add(into).setY(pool.position.y + POOL_WATER_Y));
+        }
         if (points.length > 4) rides.set(b.id, points);
       } else if (b.type === 'park_spiral_slide' || b.type === 'park_wave_slides') {
         const points = pathOf(b.id, 40);
@@ -2241,6 +2384,7 @@ export class SceneManager {
     upgradedBuildingIds?: string[];
     cycledBuildingId?: string;
   }): void {
+    this.shadowStale = true; // build, demolish, undo, upgrade, move: anything that changes a caster
     const data = this.world.getData();
     const addedBldSet = new Set(opts.addedBuildingIds ?? []);
     const upgradedBldSet = new Set(opts.upgradedBuildingIds ?? []);
@@ -2253,7 +2397,8 @@ export class SceneManager {
     const bbox = new THREE.Box3();
     for (const b of data.buildings) {
       const ctx = resolver.contexts.get(b.id)!;
-      const key = JSON.stringify([b.type, b.gridX, b.gridZ, b.level, b.storeys, b.shopVariants, b.seed, ctx]);
+      const key = JSON.stringify([b.type, b.gridX, b.gridZ, this.world.getLevelAt(b.gridX, b.gridZ),
+        b.level, b.storeys, b.shopVariants, b.seed, ctx, surrealMode()]);
       if (key === this.renderKeys.get(b.id)) continue;
       const old = this.buildingMeshes.get(b.id);
       if (old) this.removeBuildingMesh(b.id, old);
@@ -2269,7 +2414,7 @@ export class SceneManager {
     }
 
     updateContactShade(this.moistureTexture, this.moistureBuffer, data.buildings);
-    this.propManager.rebuild(data, resolver.occupancy, (x, z) => this.groundAt(x, z));
+    this.propManager.rebuild(data, resolver.occupancy, (x, z) => this.groundAt(x, z), this.world.getPreset());
     this.buildingBatches.sync(this.buildingsGroup);
     this.collectAnimatedSceneNodes();
     this.rebuildNightLightAnchors();
@@ -2291,7 +2436,7 @@ export class SceneManager {
     }
     this.dreamers.setRails(railLines);
     this.dreamers.setSlides(this.collectSlideRides(data.buildings, resolver));
-    this.dreamers.rebuild(data, b => {
+    this.dreamers.rebuild(data, resolver.stationPaths, b => {
       const def = getBuildingDefinition(b.type);
       const shopFloor = topShopFloor(b);
       const shop = shopFloor >= 0 ? shopVariantLabel(shopVariantAt(b, 0)) : '';
@@ -2335,7 +2480,7 @@ export class SceneManager {
 
     const fp = getEffectiveFootprint(def, b.rotation);
     const center = gridToWorldCenter(b.gridX, b.gridZ, fp.w, fp.d);
-    const group = adjacency.sections ? new THREE.Group() : def.buildMesh(b.seed, b.level, adjacency);
+    const group = adjacency.sections ? new THREE.Group() : meshBuilder(def)(b.seed, b.level, adjacency);
     for (const section of adjacency.sections ?? []) {
       const sectionDef = getBuildingDefinition(section.type)!;
       const mesh = sectionDef.buildMesh(b.seed, section.level, section.context);
@@ -2386,9 +2531,10 @@ export class SceneManager {
 
     sharedWindowMaterial.emissiveIntensity = look.glow * 2.6;
     sharedWindowMaterial.color.copy(look.windowColor);
-    sharedLampMaterial.emissiveIntensity = 0.6 + look.glow * 2.8;
+    sharedLampMaterial.emissiveIntensity = ORIGINAL_LAMP_GLOW.base + look.glow * ORIGINAL_LAMP_GLOW.perGlow;
     for (const mat of allOrbMaterials()) {
-      mat.emissiveIntensity = (mat.userData.baseEmissive as number ?? 3.2) * (0.55 + look.glow * 0.6);
+      mat.emissiveIntensity = (mat.userData.baseEmissive as number ?? ORIGINAL_ORB_EMISSIVE_INTENSITY)
+        * (ORIGINAL_ORB_GLOW.base + look.glow * ORIGINAL_ORB_GLOW.perGlow);
     }
     dreamFxUniforms.uGlow.value = look.glow;
     dreamFxUniforms.uMood.value = timeOfDay;
@@ -2444,6 +2590,14 @@ export class SceneManager {
     const ly = Math.round(targetCenter.dot(lightOrthoUp) / shadowTexel) * shadowTexel;
     const lz = targetCenter.dot(lightForward);
 
+    // Sliding along the light axis changes nothing in the map; a new texel step or light direction does.
+    if (lx !== this.shadowWindowX || ly !== this.shadowWindowY || !this.shadowLightDir.equals(this.activeLightDir)) {
+      this.shadowWindowX = lx;
+      this.shadowWindowY = ly;
+      this.shadowLightDir.copy(this.activeLightDir);
+      this.shadowStale = true;
+    }
+
     const snappedShadowTarget = new THREE.Vector3()
       .addScaledVector(lightRight, lx)
       .addScaledVector(lightOrthoUp, ly)
@@ -2454,6 +2608,37 @@ export class SceneManager {
       .copy(snappedShadowTarget)
       .addScaledVector(this.activeLightDir, 56);
     this.sunLight.target.updateMatrixWorld();
+  }
+
+  /**
+   * Decides whether the 2048 sun shadow map is drawn again this frame. It is when the
+   * scene, the light or the shadow window changed (shadowStale), while a building is
+   * being dragged or springing in, and, at a capped rate, while movers cast into it:
+   * Träumer, trains and rides every second frame, swaying crowns and hovering rocks at 8 Hz.
+   * The frame after the last mover stops draws once more so no old shadow stays behind.
+   */
+  private updateSunShadowMap(elapsed: number): void {
+    const map = this.renderer.shadowMap;
+
+    const animated = this.springAnims.length > 0 || this.draggingBuilding !== null;
+    const movers = this.dreamers.hasVisibleFigures() || this.rideAnimations.length > 0;
+    const swayers = this.windCrowns.length > 0 || this.hoverers.length > 0;
+    const age = elapsed - this.lastShadowUpdate;
+    this.shadowFramesSince++;
+
+    const due = this.shadowStale
+      || animated || this.shadowAnimatedWas
+      || (!movers && this.shadowMoversWere)
+      || (movers && ((this.shadowFramesSince >= 2 && age >= SHADOW_MOVER_MIN_INTERVAL) || age >= SHADOW_MOVER_MAX_INTERVAL))
+      || (swayers && age >= SHADOW_SWAY_INTERVAL);
+    this.shadowAnimatedWas = animated;
+    this.shadowMoversWere = movers;
+    if (!due) return;
+
+    map.needsUpdate = true;
+    this.shadowStale = false;
+    this.lastShadowUpdate = elapsed;
+    this.shadowFramesSince = 0;
   }
 
   private updateSpringAnimations(dt: number): void {
@@ -2544,8 +2729,8 @@ export class SceneManager {
       }
     }
 
-    // Keep floating tooltip anchored smoothly if camera pans/zooms while a building is selected/hovered
-    if (this.activeTool === null && !this.draggingBuilding) {
+    // Keep the building tooltip anchored without replacing a Träumer's hover tooltip.
+    if (this.activeTool === null && !this.draggingBuilding && !this.dreamers.hasHover()) {
       const activeId = this.hoveredBuildingId ?? this.selectedBuildingId;
       if (activeId) {
         const b = this.world.getData().buildings.find((item) => item.id === activeId);
@@ -2567,6 +2752,7 @@ export class SceneManager {
     dreamFxUniforms.uTime.value = elapsed;
     this.cloudClock += dt * (0.6 + this.world.getData().atmosphere.windStrength);
     cloudFx.uCloudTime.value = this.cloudClock;
+    cloudFx.uColorDriftTime.value = elapsed;
     this.gradeUniforms.uTime.value = elapsed;
     // Light shafts travel the way the mood light falls, as seen from the current camera angle
     this.rayDir3.copy(this.activeLightDir).negate().transformDirection(this.camera.matrixWorldInverse);
@@ -2606,7 +2792,7 @@ export class SceneManager {
       rock.rotation.z = Math.sin(elapsed * 0.3 + phase) * 0.03;
     }
 
-    for (const animateRide of this.rideAnimations) animateRide(elapsed);
+    for (const animateRide of this.rideAnimations) animateRide(elapsed, this.playRailSound);
     this.atmosphere.update(elapsed, wind);
     this.ambient.update(elapsed);
     this.dreamers.update(dt, elapsed);
@@ -2623,6 +2809,7 @@ export class SceneManager {
     this.updateBurstParticles(dt);
 
     this.updateBuildingDrawMatrices();
+    this.updateSunShadowMap(elapsed);
     this.renderer.info.reset();
     this.composer.render();
     this.lastRenderStats.calls = this.renderer.info.render.calls;
@@ -2697,6 +2884,7 @@ export class SceneManager {
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     window.removeEventListener('resize', this.handleResize);
     this.unsubscribeWorld();
+    this.disposeIslandRim();
     this.buildingBatches.dispose();
     this.propManager.dispose();
     this.atmosphere.dispose();

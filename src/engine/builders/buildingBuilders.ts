@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { surrealMode } from '../surrealFlag';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { N, E, S, W, type AdjacencyContext } from '../AdjacencyResolver';
 import { createRng } from '../../utils/prng';
@@ -18,8 +19,32 @@ export const LAND_TO_WATER = -0.22;
 export const dreamFxUniforms = {
   uTime: { value: 0 },
   uGlow: { value: 0.8 }, // 0 = pale morning, 1 = deep night
-  uMood: { value: 0.5 }
+  uMood: { value: 0.5 },
+  // 1 = Surreal-Test; read at every upload, so the HUD toggle switches live
+  uSurreal: { get value(): number { return Number(surrealMode()); } }
 };
+
+/**
+ * Surreal-Test only: small lights glimmer by day and glow calmly at night, the
+ * Portalbahn's curve (mysticKit's calmGlow), just under the night bloom
+ * threshold. The pale glass is tinted towards its light colour so it does not
+ * read white in the sun. "Original" keeps the material as it is.
+ */
+function calmInSurreal(material: THREE.MeshStandardMaterial): void {
+  material.onBeforeCompile = shader => {
+    shader.uniforms.uGlow = dreamFxUniforms.uGlow;
+    shader.uniforms.uSurreal = dreamFxUniforms.uSurreal;
+    shader.uniforms.uLampColor = { value: material.emissive };
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uGlow;\nuniform float uSurreal;\nuniform vec3 uLampColor;')
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        if (uSurreal > 0.5) {
+          totalEmissiveRadiance = uLampColor * (0.2 + smoothstep(0.12, 0.6, uGlow) * 0.72) * 0.92;
+          diffuseColor.rgb *= mix(vec3(1.0), uLampColor, 0.5) * 0.75;
+        }`);
+  };
+  material.customProgramCacheKey = () => 'dreamcore-calm-lamps-v1';
+}
 
 export const PASTEL = {
   mint: 0xa9dcc0,
@@ -47,6 +72,25 @@ export function pastelMaterial(color: number): THREE.MeshStandardMaterial {
       metalness: 0.0
     }));
     pastelCache.set(color, mat);
+  }
+  return mat;
+}
+
+const houseWallCache = new Map<string, THREE.MeshStandardMaterial>();
+
+/** Wall plaster of a house (or a shop fused to one), `toCream` paler for upper storeys. */
+export function houseWallMaterial(base: number, toCream = 0): THREE.MeshStandardMaterial {
+  const t = Math.round(toCream * 20) / 20;
+  const key = `${base}:${t}`;
+  let mat = houseWallCache.get(key);
+  if (!mat) {
+    mat = withCloudShadow(new THREE.MeshStandardMaterial({
+      map: getDreamTexture('pastelStucco'),
+      color: new THREE.Color(base).lerp(new THREE.Color(PASTEL.cream), t),
+      roughness: 0.86,
+      metalness: 0.0
+    }));
+    houseWallCache.set(key, mat);
   }
   return mat;
 }
@@ -99,13 +143,28 @@ vWinId = uv;`);
 };
 sharedWindowMaterial.customProgramCacheKey = () => 'dreamcore-living-windows-v1';
 
+/*
+ * The "Original" look of the small lights. Surreal-Test overrides it in the
+ * shader (calmInSurreal); keep these when the A/B toggle is retired.
+ */
+export const ORIGINAL_LAMP_COLOR = 0xfff1e0;
+export const ORIGINAL_LAMP_EMISSIVE = 0xffc08a;
+export const ORIGINAL_LAMP_EMISSIVE_INTENSITY = 2.0; // until the first mood update
+/** Emissive intensity over the day: base + uGlow * perGlow. */
+export const ORIGINAL_LAMP_GLOW = { base: 0.6, perGlow: 2.8 };
+export const ORIGINAL_ORB_COLOR = 0xffffff;
+export const ORIGINAL_ORB_EMISSIVE_INTENSITY = 3.2;
+/** Factor on the orb intensity over the day: base + uGlow * perGlow. */
+export const ORIGINAL_ORB_GLOW = { base: 0.55, perGlow: 0.6 };
+
 /** Small lantern heads, bollards and lamp posts. */
 export const sharedLampMaterial = new THREE.MeshStandardMaterial({
-  color: 0xfff1e0,
-  emissive: 0xffc08a,
-  emissiveIntensity: 2.0,
+  color: ORIGINAL_LAMP_COLOR,
+  emissive: ORIGINAL_LAMP_EMISSIVE,
+  emissiveIntensity: ORIGINAL_LAMP_EMISSIVE_INTENSITY,
   roughness: 0.4
 });
+calmInSurreal(sharedLampMaterial);
 
 let mossRockMat: THREE.MeshStandardMaterial | undefined;
 export function mossRockMaterial(): THREE.MeshStandardMaterial {
@@ -130,12 +189,13 @@ export function orbMaterial(color: number): THREE.MeshStandardMaterial {
   let mat = orbMats.get(color);
   if (!mat) {
     mat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      color: ORIGINAL_ORB_COLOR,
       emissive: color,
-      emissiveIntensity: 3.2,
+      emissiveIntensity: ORIGINAL_ORB_EMISSIVE_INTENSITY,
       roughness: 0.25
     });
-    mat.userData.baseEmissive = 3.2;
+    mat.userData.baseEmissive = ORIGINAL_ORB_EMISSIVE_INTENSITY;
+    calmInSurreal(mat);
     orbMats.set(color, mat);
   }
   return mat;
@@ -530,14 +590,16 @@ export function buildPinkSpireMesh(seed: number, level = 1, adjacency?: Adjacenc
 // 3. Monolith-Bogen
 // ---------------------------------------------------------------------------
 
-const ARCH_COLORS = [PASTEL.pink, PASTEL.coral, PASTEL.rose, PASTEL.salmon];
+const ORIGINAL_ARCH_COLORS = [PASTEL.pink, PASTEL.coral, PASTEL.rose, PASTEL.salmon];
+// Surreal-Test: softer rose and peach, same pick order as above
+const SURREAL_ARCH_COLORS = [0xf3b4c2, 0xf6bfa9, 0xeeaaba, 0xf8c9b5];
 
 /** Oversized, softly rounded pink arch filled with warm orange light (2×1). */
 export function buildMonolithArchMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
   const rng = createRng(seed);
   const group = new THREE.Group();
   const batch = new StaticGeometryBatcher();
-  const mat = pastelMaterial(pick(rng, ARCH_COLORS));
+  const mat = pastelMaterial(pick(rng, surrealMode() ? SURREAL_ARCH_COLORS : ORIGINAL_ARCH_COLORS));
   const trim = pastelMaterial(PASTEL.cream);
 
   const outer = 0.92, inner = 0.48, spring = 1.15 + rng() * 0.2, depth = 0.5;

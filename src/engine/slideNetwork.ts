@@ -5,6 +5,9 @@ export const SLIDE_CHANNEL = 'park_slide_channel';
 export const SLIDE_TUBE = 'park_slide_tube';
 export const SLIDE_POOL = 'park_slide_pool';
 export const SLIDE_LARGE_POOL = 'park_slide_large_pool';
+/** Swimming pool tile, drawn like paths; neighbouring tiles form one basin. Slides can end in it. */
+export const POOL_TILE = 'pool_basin';
+export const DIVING_TOWER = 'pool_diving_tower';
 
 export const SLIDE_SIDES = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
 export interface SlidePort { side: number; height: number; grade: number }
@@ -16,6 +19,10 @@ export interface SlideRoute {
   seed: number;
   /** Tower of a working slide: building ids from the tower down to the pool. */
   order?: string[];
+  /** Tower of a working slide that ends in a swimming pool: that pool tile's id. */
+  sink?: string;
+  /** Last piece of a slide that pours into a swimming pool tile on grid side `side`. */
+  outlet?: { poolId: string; side: number };
 }
 interface SlideGrid {
   cellIndex: (x: number, z: number) => number;
@@ -110,6 +117,8 @@ export function resolveSlideRoutes(
       return next && acceptsSide(slideInlet(next), (side + 2) % 4) ? [next] : [];
     });
   };
+  const pools = new Map(world.buildings.filter(b => b.type === POOL_TILE).map(b => [cellIndex(b.gridX, b.gridZ), b]));
+  const levelAt = (b: PlacedBuilding) => world.levelMask?.[cellIndex(b.gridX, b.gridZ)] ?? 0;
   const seen = new Set<string>();
   for (const tile of tiles) {
     if (seen.has(tile.id)) continue;
@@ -135,20 +144,36 @@ export function resolveSlideRoutes(
       previous = b;
       b = next;
     }
-    const last = order.at(-1)!;
-    const flowing = first.type === SLIDE_TOWER && isSlidePool(last.type) && order.length === component.length;
-    const bases = order.map(b => terraceTopY(world.levelMask?.[cellIndex(b.gridX, b.gridZ)] ?? 0));
-    const drop = Math.min(0.13, 1.35 / Math.max(1, order.length - 1));
-    const heights = new Array<number>(order.length);
-    heights[order.length - 1] = bases.at(-1)! + (isSlidePool(last.type) ? 0.145 : 0.27);
-    for (let i = order.length - 2; i >= 0; i--) {
+    let last = order.at(-1)!;
+    // A slide that runs out next to a swimming pool pours into it: straight on if it can
+    let outlet: { pool: PlacedBuilding; side: number } | undefined;
+    if (first.type === SLIDE_TOWER && order.length === component.length && !isSlidePool(last.type)) {
+      const before = order.at(-2);
+      const back = before ? SLIDE_SIDES.findIndex(([dx, dz]) => last.gridX + dx === before.gridX && last.gridZ + dz === before.gridZ) : -1;
+      const tries = back >= 0 ? [(back + 2) % 4, (back + 1) % 4, (back + 3) % 4] : [0, 1, 2, 3];
+      for (const side of tries) {
+        const [dx, dz] = SLIDE_SIDES[side];
+        const x = last.gridX + dx, z = last.gridZ + dz;
+        const pool = isInsideGrid(x, z) ? pools.get(cellIndex(x, z)) : undefined;
+        if (pool && levelAt(pool) <= levelAt(last)) { outlet = { pool, side }; break; }
+      }
+    }
+    const chain = outlet ? [...order, outlet.pool] : order;
+    last = chain.at(-1)!;
+    const flowing = first.type === SLIDE_TOWER && (isSlidePool(last.type) || Boolean(outlet)) && order.length === component.length;
+    const bases = chain.map(b => terraceTopY(world.levelMask?.[cellIndex(b.gridX, b.gridZ)] ?? 0));
+    const drop = Math.min(0.13, 1.35 / Math.max(1, chain.length - 1));
+    const heights = new Array<number>(chain.length);
+    // Into a (sunk) pool tile the chute ends just above its coping
+    heights[chain.length - 1] = bases.at(-1)! + (isSlidePool(last.type) ? 0.145 : outlet ? 0.16 : 0.27);
+    for (let i = chain.length - 2; i >= 0; i--) {
       heights[i] = Math.max(bases[i] + 0.22, heights[i + 1] + drop);
     }
     if (first.type === SLIDE_TOWER) {
       const extra = Math.max(0, bases[0] + 1.52 - heights[0]);
-      heights.forEach((y, i) => { heights[i] = y + extra * (1 - i / Math.max(1, order.length - 1)); });
+      heights.forEach((y, i) => { heights[i] = y + extra * (1 - i / Math.max(1, chain.length - 1)); });
     }
-    const borderHeights = order.slice(1).map((_, i) =>
+    const borderHeights = chain.slice(1).map((_, i) =>
       Math.max((heights[i] + heights[i + 1]) / 2, bases[i] + 0.09, bases[i + 1] + 0.09)
     );
     order.forEach((b, i) => {
@@ -160,10 +185,13 @@ export function resolveSlideRoutes(
         const grade = Math.max(0, Math.min(1.05, 2 * (heights[border] - height), 2 * (height - heights[border + 1])));
         return { side, height: height - bases[i], grade };
       };
+      const end = i === order.length - 1 && outlet ? outlet : undefined;
       result.set(b.id, {
         height: heights[i] - bases[i], seed: first.seed, flowing,
-        entry: port(order[i - 1], i - 1), exit: port(order[i + 1], i),
-        ...(i === 0 && flowing ? { order: order.map(t => t.id) } : {})
+        entry: port(chain[i - 1], i - 1), exit: port(chain[i + 1], i),
+        ...(i === 0 && flowing ? { order: order.map(t => t.id) } : {}),
+        ...(i === 0 && flowing && outlet ? { sink: outlet!.pool.id } : {}),
+        ...(end ? { outlet: { poolId: end.pool.id, side: end.side } } : {})
       });
     });
   }

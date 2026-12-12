@@ -6,11 +6,11 @@ import {
   WorldData,
   cellIndex,
   gridToWorldCenter,
-  isInsideGrid,
-  isNaturalWaterAt
+  isInsideGrid
 } from '../state/worldState';
+import { DEFAULT_WORLD_PRESET, isNaturalWaterAt, type WorldPresetId } from '../state/worldPresets';
 import { getBuildingDefinition, getEffectiveFootprint } from './buildingRegistry';
-import { buildCypressGeometry, buildPineGeometry } from './builders/natureBuilder';
+import { LIGHT_CONIFERS, buildCypressGeometry, buildPineGeometry } from './builders/natureBuilder';
 import { DRY_LAND_HEIGHT, ISLAND_HALF } from './builders/terrainBuilder';
 import { getDreamTexture } from './textures/pixelTextureFactory';
 import { createRng, hashCoords } from '../utils/prng';
@@ -145,10 +145,13 @@ export class InstancedPropManager {
   constructor() {
     const treeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.92, flatShading: true });
     this.injectGentleInstancedWind(treeMat, 0.02, 0.5);
+    // Instance colours are multiplied by the material colour (linear space): lighter conifers
+    if (LIGHT_CONIFERS) treeMat.color.setRGB(3, 2.3, 2.8);
     const grassMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, side: THREE.DoubleSide, flatShading: true });
     this.injectGentleInstancedWind(grassMat, 0.04, 0.05);
     const rockMat = new THREE.MeshStandardMaterial({
-      map: getDreamTexture('mossRock'), color: 0x7d7a8a, roughness: 0.96, flatShading: true
+      map: getDreamTexture('mossRock'), color: 0xc4aab8, // light rosy-lilac stone (was 0x7d7a8a)
+      roughness: 0.96, flatShading: true
     });
     const shrubMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true });
 
@@ -161,6 +164,7 @@ export class InstancedPropManager {
     this.root.add(this.crags, this.rocks, this.shrubs, this.pines, this.cypresses, this.grass);
   }
 
+  /** Test look "Helle Zypressen": lifts the dark conifer greens towards a light blue-green. */
   private makeInstanced(geo: THREE.BufferGeometry, mat: THREE.Material, capacity: number): THREE.InstancedMesh {
     const im = new THREE.InstancedMesh(geo, mat, capacity);
     im.count = 0;
@@ -206,7 +210,8 @@ export class InstancedPropManager {
   public rebuild(
     world: WorldData,
     occupancyMap: Map<number, unknown>,
-    ground: (x: number, z: number) => number = () => DRY_LAND_HEIGHT
+    ground: (x: number, z: number) => number = () => DRY_LAND_HEIGHT,
+    preset: WorldPresetId = DEFAULT_WORLD_PRESET
   ): void {
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
@@ -235,7 +240,7 @@ export class InstancedPropManager {
       const x = (rng() - 0.5) * (ISLAND_HALF * 2 - 0.8);
       const z = (rng() - 0.5) * (ISLAND_HALF * 2 - 0.8);
       const edge = Math.max(Math.abs(x), Math.abs(z));
-      if (edge < HALF_GRID + 0.6 || isNaturalWaterAt(x, z)) continue;
+      if (edge < HALF_GRID + 0.6 || isNaturalWaterAt(x, z, preset)) continue;
       const h = ground(x, z);
       const slope = Math.abs(ground(x + 0.4, z) - h) + Math.abs(ground(x, z + 0.4) - h);
       const id = 'rim_' + i;

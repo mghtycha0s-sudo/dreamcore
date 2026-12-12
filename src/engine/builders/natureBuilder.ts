@@ -6,10 +6,19 @@ import { withCloudShadow } from '../shaders/cloudShadow';
 
 let materials: { foliage: THREE.MeshStandardMaterial[]; trunk: THREE.MeshStandardMaterial } | undefined;
 
+const GROVE_GREENS = [0x234f39, 0x1b4231, 0x2e5c3e, 0x31503a];
+/** Lighter, bluer greens for the look "Helle Zypressen". */
+const GROVE_LIGHT = [0x467b65, 0x3b6d5b, 0x51866b, 0x537b65];
+/**
+ * Cypresses and pines: dark (false) or light blue-green (true). One switch for
+ * the whole game, also used by InstancedPropManager; see docs/optik-aenderungen.md 6b.
+ */
+export const LIGHT_CONIFERS = false;
+
 /** Dark, faceted conifer greens – the strongest contrast to the pastel city. */
 export function groveMaterials() {
   return materials ??= {
-    foliage: [0x234f39, 0x1b4231, 0x2e5c3e, 0x31503a].map(color => withCloudShadow(new THREE.MeshStandardMaterial({
+    foliage: (LIGHT_CONIFERS ? GROVE_LIGHT : GROVE_GREENS).map(color => withCloudShadow(new THREE.MeshStandardMaterial({
       color, roughness: 0.92, flatShading: true
     }))),
     trunk: withCloudShadow(new THREE.MeshStandardMaterial({ color: 0x4b3b38, roughness: 0.95, flatShading: true }))

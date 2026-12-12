@@ -1,3 +1,4 @@
+import { Curve, Vector3 } from 'three';
 import type { PlacedBuilding, WorldSnapshot } from '../state/worldState';
 import { COASTER_SIDES, type CoasterPort, type CoasterSegment } from './coasterNetwork';
 
@@ -24,8 +25,10 @@ const DIP_SPAN = 3;
 export interface RailRoute {
   /** Railhead above the tile's base at its centre. */
   height: number;
-  entry?: CoasterPort;
-  exit?: CoasterPort;
+  entry: CoasterPort;
+  exit: CoasterPort;
+  openEntry: boolean;
+  openExit: boolean;
   seed: number;
   /** The line's first station carries the train: every tile, relative to it. */
   train?: { closed: boolean; segments: CoasterSegment[]; stops: number[]; stations: (string | null)[] };
@@ -36,15 +39,55 @@ interface RailGrid {
   isInsideGrid: (x: number, z: number) => boolean;
 }
 
-type RailTile = Pick<PlacedBuilding, 'type' | 'gridX' | 'gridZ' | 'rotation'>;
+type RailTile = Pick<PlacedBuilding, 'type' | 'gridX' | 'gridZ' | 'rotation'> & Partial<Pick<PlacedBuilding, 'coveredPaths'>>;
 
 export function isRailModule(type: string | null | undefined): boolean {
   return type === RAIL_TRACK || type === RAIL_STATION;
 }
 
+/** A rail tile laid over a footpath: a level crossing (Bahnübergang). The path is kept in `coveredPaths`. */
+export function isRailCrossing(b: { type: string; coveredPaths?: readonly unknown[] } | undefined): boolean {
+  return b?.type === RAIL_TRACK && Boolean(b.coveredPaths?.length);
+}
+
+/** Grid sides (N=1, E=2, S=4, W=8) on which a crossing's footpath continues: across the rails. */
+export function crossingPathSides(route: Pick<RailRoute, 'entry' | 'exit'> | undefined): number {
+  const along = (1 << (route?.entry.side ?? 3)) | (1 << (route?.exit.side ?? 1));
+  return 15 & ~along;
+}
+
+/** Tiles a walker can step onto: paths, queue rails, benches on paths and crossings. */
+function isPathLike(b: RailTile | undefined): boolean {
+  if (!b) return false;
+  // 'park_queue' is PARK_QUEUE of the building registry, which imports this module
+  return b.type === 'dream_path' || b.type === 'park_queue' ||
+    ((b.type === 'park_bench' || b.type === RAIL_TRACK) && Boolean(b.coveredPaths?.length));
+}
+
 /** A station lies across the line; its platform faces the front. */
 export function railStationSides(rotation: number): [number, number] {
   return [(3 + rotation) % 4, (1 + rotation) % 4];
+}
+
+/** Match tangents and curvature at tile boundaries, including reverse curves. */
+export class RailCurve extends Curve<Vector3> {
+  constructor(private entry: CoasterPort, private exit: CoasterPort, private offset = new Vector3()) {
+    super();
+  }
+
+  getPoint(t: number, target = new Vector3()): Vector3 {
+    const [ix, iz] = COASTER_SIDES[this.entry.side];
+    const [ox, oz] = COASTER_SIDES[this.exit.side];
+    const s = 1 - t;
+    const blend = t ** 3 * (10 + t * (-15 + 6 * t));
+    const incoming = s ** 3 * t * (1 + 3 * t);
+    const outgoing = -(t ** 3 * s * (1 + 3 * s));
+    const a = (1 - blend) * 0.5 - incoming;
+    const b = blend * 0.5 + outgoing;
+    return target.set(ix * a + ox * b,
+      this.entry.height * (1 - blend) + this.exit.height * blend + this.entry.slope * incoming + this.exit.slope * outgoing,
+      iz * a + oz * b).add(this.offset);
+  }
 }
 
 function accepts(tile: RailTile, side: number): boolean {
@@ -55,21 +98,51 @@ function linked(a: RailTile, side: number, b: RailTile | undefined): boolean {
   return Boolean(b && isRailModule(b.type) && accepts(a, side) && accepts(b, (side + 2) % 4));
 }
 
+const CROSSING_CURVE = 'Bahnübergang nur auf geradem Gleis – in Kurven kann kein Weg unter den Schienen liegen';
+const CROSSING_ANGLE = 'Weg und Gleis müssen sich im rechten Winkel kreuzen – ein Gleis kann nicht längs auf einem Weg liegen';
+
+/** A rail on a path must run straight, and the path may only continue across it. */
+function crossingProblem(tile: RailTile, at: (x: number, z: number) => RailTile | undefined): string | undefined {
+  if (!isRailCrossing(tile)) return undefined;
+  const open: number[] = [];
+  COASTER_SIDES.forEach(([dx, dz], side) => {
+    if (linked(tile, side, at(tile.gridX + dx, tile.gridZ + dz))) open.push(side);
+  });
+  if (open.length === 2 && (open[0] + 2) % 4 !== open[1]) return CROSSING_CURVE;
+  // A lone tile has no direction yet: it follows the path once the line continues
+  if (!open.length) return undefined;
+  for (const side of [open[0], (open[0] + 2) % 4]) {
+    const [dx, dz] = COASTER_SIDES[side];
+    if (isPathLike(at(tile.gridX + dx, tile.gridZ + dz))) return CROSSING_ANGLE;
+  }
+  return undefined;
+}
+
 export function railPlacementProblem(
   type: string, gx: number, gz: number, rotation: number, occupancy: ReadonlyMap<number, PlacedBuilding>,
   { cellIndex, isInsideGrid }: RailGrid
 ): string | undefined {
-  if (!isRailModule(type)) return undefined;
-  const placed: RailTile = { type, gridX: gx, gridZ: gz, rotation };
+  // Paths matter too: one laid over a rail, or beside a crossing, changes what that crossing is
+  if (!isRailModule(type) && type !== 'dream_path') return undefined;
   const start = cellIndex(gx, gz);
+  const existing = occupancy.get(start);
+  let placed: RailTile = { type, gridX: gx, gridZ: gz, rotation };
+  if (type === RAIL_TRACK && existing?.type === 'dream_path') placed = { ...placed, coveredPaths: [existing] };
+  // A path over a plain rail makes it a crossing; the stand-in only has to look covered
+  if (type === 'dream_path' && existing?.type === RAIL_TRACK) {
+    placed = { ...existing, coveredPaths: [{ ...existing, type: 'dream_path' }] };
+  }
   const at = (x: number, z: number) => {
     if (!isInsideGrid(x, z)) return undefined;
     const index = cellIndex(x, z);
     return index === start ? placed : occupancy.get(index);
   };
-  // Only this tile and its neighbours can gain a third branch
+  // Only this tile and its neighbours can gain a third branch or a bad crossing
   for (const tile of [placed, ...COASTER_SIDES.map(([dx, dz]) => at(gx + dx, gz + dz))]) {
-    if (!tile || !isRailModule(tile.type)) continue;
+    if (!tile) continue;
+    const crossing = crossingProblem(tile, at);
+    if (crossing) return crossing;
+    if (!isRailModule(tile.type)) continue;
     let degree = 0;
     COASTER_SIDES.forEach(([dx, dz], side) => {
       if (linked(tile, side, at(tile.gridX + dx, tile.gridZ + dz))) degree++;
@@ -91,6 +164,13 @@ export function resolveRailRoutes(
     const x = b.gridX + dx, z = b.gridZ + dz;
     const next = isInsideGrid(x, z) ? byCell.get(cellIndex(x, z)) : undefined;
     return next && linked(b, side, next) ? [next] : [];
+  });
+  const anyAt = new Map(world.buildings.map(b => [cellIndex(b.gridX, b.gridZ), b]));
+  // A lone crossing runs at right angles to the path it lies on
+  const alongPath = (b: PlacedBuilding, sides: readonly number[]) => sides.some(side => {
+    const [dx, dz] = COASTER_SIDES[side];
+    const x = b.gridX + dx, z = b.gridZ + dz;
+    return isInsideGrid(x, z) && isPathLike(anyAt.get(cellIndex(x, z)));
   });
   const base = (b: PlacedBuilding) => terraceTopY(world.levelMask?.[cellIndex(b.gridX, b.gridZ)] ?? 0);
   const sideTo = (a: PlacedBuilding, b: PlacedBuilding) =>
@@ -165,7 +245,8 @@ export function resolveRailRoutes(
       let entry = port(prev, i > 0 ? i - 1 : n - 1);
       let exit = port(next, i);
       // Buffer stops: the line runs straight on to the tile edge
-      const straight = b.type === RAIL_STATION ? railStationSides(b.rotation) : [3, 1];
+      const straight = b.type === RAIL_STATION ? railStationSides(b.rotation)
+        : isRailCrossing(b) && alongPath(b, [1, 3]) && !alongPath(b, [0, 2]) ? [0, 2] : [3, 1];
       if (!entry && !exit) {
         entry = { side: straight[0], height: heights[i] - bases[i], slope: 0 };
         exit = { side: straight[1], height: heights[i] - bases[i], slope: 0 };
@@ -185,8 +266,10 @@ export function resolveRailRoutes(
       const ownerIndex = owner ? order.indexOf(owner) : -1;
       result.set(b.id, {
         height: heights[i] - bases[i],
-        entry: ports[i].real.entry ? ports[i].entry : undefined,
-        exit: ports[i].real.exit ? ports[i].exit : undefined,
+        entry: ports[i].entry,
+        exit: ports[i].exit,
+        openEntry: !ports[i].real.entry,
+        openExit: !ports[i].real.exit,
         seed: (owner ?? first).seed,
         ...(b === owner && n > 1 ? {
           train: {

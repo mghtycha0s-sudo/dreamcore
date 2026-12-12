@@ -7,14 +7,18 @@ import {
   isPathTile
 } from '../engine/buildingRegistry';
 import { hashCoords } from '../utils/prng';
-import { SLIDE_CHANNEL, SLIDE_TUBE, isSlideTrack, slidePlacementProblem } from '../engine/slideNetwork';
+import { POOL_TILE, SLIDE_CHANNEL, SLIDE_TUBE, isSlideTrack, slidePlacementProblem } from '../engine/slideNetwork';
 import { COASTER_LOOP, COASTER_TRACK, coasterPlacementProblem, isCoasterTrack } from '../engine/coasterNetwork';
-import { RAIL_TRACK, railPlacementProblem } from '../engine/railNetwork';
+import { RAIL_STATION, RAIL_TRACK, isRailCrossing, railPlacementProblem } from '../engine/railNetwork';
 import { DEFAULT_SHOP_VARIANT, SHOP_TYPE, isShopVariant, nextShopVariant, type ShopVariant } from '../engine/shopVariants';
+import { DEFAULT_WORLD_PRESET, generateWorldMasks, isNaturalWaterAt, isUneditedLegacyPreset, isWorldPresetId,
+  normalizeGeneratorSettings, presetTerraceAt, type WorldGeneratorSettings, type WorldPresetId } from './worldPresets';
 
 export const GRID_SIZE = 40;
 export const HALF_GRID = GRID_SIZE / 2; // 20 -> playable world spans [-20, +20]
 export const STORAGE_KEY = 'dreamcore_haven_state_v1';
+const ACTIVE_PRESET_KEY = 'dreamcore_active_preset_v1';
+const storageKey = (preset: WorldPresetId) => preset === DEFAULT_WORLD_PRESET ? STORAGE_KEY : `${STORAGE_KEY}_${preset}`;
 
 /** Buildable terraces: every level lifts a tile by TERRACE_STEP world units. */
 export const TERRACE_STEP = 0.5;
@@ -27,7 +31,7 @@ export function terraceTopY(level: number): number {
 export type WaterCellType = 0 | 1 | 2; // 0 = dry, 1 = natural dream stream/basin, 2 = dug channel
 export type ToolId = 'dig_canal' | 'demolish' | string;
 
-export const BRUSH_TOOLS = ['dream_path', SLIDE_CHANNEL, SLIDE_TUBE, COASTER_TRACK, COASTER_LOOP, RAIL_TRACK, 'dig_canal', 'dream_grove', 'park_fence', 'park_queue', 'demolish', 'raise_terrace', 'lower_terrace'] as const;
+export const BRUSH_TOOLS = ['dream_path', POOL_TILE, SLIDE_CHANNEL, SLIDE_TUBE, COASTER_TRACK, COASTER_LOOP, RAIL_TRACK, 'dig_canal', 'dream_grove', 'park_fence', 'park_queue', 'demolish', 'raise_terrace', 'lower_terrace'] as const;
 export type BrushTool = typeof BRUSH_TOOLS[number];
 export function isBrushTool(tool: ToolId | null): tool is BrushTool {
   return BRUSH_TOOLS.some(id => id === tool);
@@ -47,6 +51,9 @@ export interface PlacedBuilding {
   shopVariants?: readonly (ShopVariant | null)[];
   /** Path tiles hidden under a park entrance until the gate is moved or removed. */
   coveredPaths?: readonly PlacedBuilding[];
+  /** Times a house module's variant was changed: turns the colour of its whole ensemble on. */
+  colorShift?: number;
+  clockTowerHidden?: boolean;
 }
 
 /** Entrances that may stand on paths and keep them until moved or removed. */
@@ -54,9 +61,9 @@ export function isParkGateType(type: string): boolean {
   return type === 'park_gate' || type === 'park_entrance';
 }
 
-/** Gates, queue rails and benches: they keep the paths underneath in `coveredPaths`. */
+/** Gates, queue rails, benches and rails (level crossings): they keep the paths underneath in `coveredPaths`. */
 function coversPaths(type: string): boolean {
-  return isParkGateType(type) || type === PARK_QUEUE || type === 'park_bench';
+  return isParkGateType(type) || type === PARK_QUEUE || type === 'park_bench' || type === RAIL_TRACK;
 }
 
 export function storeyType(building: PlacedBuilding, floor: number): string {
@@ -100,6 +107,7 @@ export interface WorldSnapshot {
 
 export interface WorldData extends WorldSnapshot {
   atmosphere: AtmosphereState;
+  generator?: WorldGeneratorSettings;
 }
 
 export interface PlacementCheckResult {
@@ -108,27 +116,6 @@ export interface PlacementCheckResult {
   upgradeBuildingId?: string;
   replaceBuildingId?: string;
   suggestedRotation?: number;
-}
-
-// Calm, deep dream stream winding from the volcano ridge to the front cliff.
-export function getRiverCenterWorldX(worldZ: number): number {
-  return 1.5 + 4.6 * Math.sin(worldZ * 0.12 + 0.2) + 1.3 * Math.sin(worldZ * 0.29 - 0.4);
-}
-
-export function getRiverHalfWidth(worldZ: number): number {
-  return 1.35 + 0.3 * Math.sin(worldZ * 0.21 + 1.0);
-}
-
-// Still reflecting basin in the front-left valley, fed by a short side channel.
-const BASIN = { x: -10.5, z: 10.0, rx: 5.6, rz: 4.3 };
-
-export function isNaturalWaterAt(worldX: number, worldZ: number): boolean {
-  if (Math.abs(worldX - getRiverCenterWorldX(worldZ)) <= getRiverHalfWidth(worldZ)) return true;
-  const bx = (worldX - BASIN.x) / BASIN.rx, bz = (worldZ - BASIN.z) / BASIN.rz;
-  const wobble = 0.08 * Math.sin(Math.atan2(bz, bx) * 3 + 0.7);
-  if (bx * bx + bz * bz <= 1 + wobble) return true;
-  const channelZ = 12.6 + 0.7 * Math.sin(worldX * 0.45);
-  return worldX > -6 && worldX < getRiverCenterWorldX(worldZ) && Math.abs(worldZ - channelZ) <= 0.62;
 }
 
 export function gridToWorldCenter(
@@ -159,6 +146,7 @@ export function cellIndex(gridX: number, gridZ: number): number {
 }
 
 type WorldChangeListener = (event: {
+  worldChanged?: boolean;
   terrainChanged: boolean;
   buildingsChanged: boolean;
   atmosphereChanged: boolean;
@@ -170,13 +158,75 @@ type WorldChangeListener = (event: {
 
 export class WorldStateManager {
   private state: WorldData;
+  private presetId: WorldPresetId = DEFAULT_WORLD_PRESET;
+  private worlds = new Map<WorldPresetId, WorldData>();
   private undoStack: string[] = [];
   private redoStack: string[] = [];
   private listeners = new Set<WorldChangeListener>();
   private maxHistory = 40;
 
   constructor() {
+    try {
+      const preset = localStorage.getItem(ACTIVE_PRESET_KEY);
+      if (isWorldPresetId(preset)) this.presetId = preset;
+    } catch { /* use the default preset */ }
     this.state = this.createInitialWorld();
+  }
+
+  public getPreset(): WorldPresetId {
+    return this.presetId;
+  }
+
+  public hasWorld(preset: WorldPresetId): boolean {
+    return this.worlds.has(preset) || this.loadFromStorage(preset) !== null;
+  }
+
+  public switchPreset(preset: WorldPresetId): void {
+    if (preset === this.presetId) return;
+    const world = this.worlds.get(preset) ?? this.loadFromStorage(preset) ?? this.createPresetWorld(preset);
+    this.openWorld(preset, world);
+  }
+
+  public createGeneratedWorld(settings: WorldGeneratorSettings): void {
+    this.openWorld('custom', this.createEmptyWorld('custom', settings));
+  }
+
+  public exportWorld(): string {
+    return JSON.stringify({ version: 1, presetId: this.presetId, world: this.state });
+  }
+
+  public readImport(text: string): { preset: WorldPresetId; world: WorldData } | null {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed?.version !== undefined) {
+        if (parsed.version !== 1 || !isWorldPresetId(parsed.presetId)) return null;
+        const world = this.parseWorld(parsed.world);
+        return world ? { preset: parsed.presetId, world } : null;
+      }
+      const world = this.parseWorld(parsed);
+      return world ? { preset: DEFAULT_WORLD_PRESET, world } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  public importWorld(preset: WorldPresetId, world: WorldData): void {
+    this.openWorld(preset, world);
+  }
+
+  private openWorld(preset: WorldPresetId, world: WorldData): void {
+    this.saveToStorage();
+    this.worlds.set(this.presetId, this.state);
+    this.presetId = preset;
+    this.state = world;
+    this.worlds.set(preset, world);
+    this.undoStack = [];
+    this.redoStack = [];
+    this.saveToStorage();
+    try {
+      localStorage.setItem(ACTIVE_PRESET_KEY, preset);
+    } catch { /* the selected world stays available for this session */ }
+    this.emit({ terrainChanged: true, buildingsChanged: true, atmosphereChanged: true, worldChanged: true });
   }
 
   public getData(): Readonly<WorldData> {
@@ -202,22 +252,30 @@ export class WorldStateManager {
     }
   }
 
-  private createNaturalWaterMask(): WaterCellType[] {
+  private createNaturalWaterMask(preset: WorldPresetId): WaterCellType[] {
     const mask = new Array<WaterCellType>(GRID_SIZE * GRID_SIZE).fill(0);
     for (let gz = 0; gz < GRID_SIZE; gz++) {
       for (let gx = 0; gx < GRID_SIZE; gx++) {
         const { x, z } = gridToWorldCenter(gx, gz, 1, 1);
-        if (isNaturalWaterAt(x, z)) mask[cellIndex(gx, gz)] = 1;
+        if (isNaturalWaterAt(x, z, preset)) mask[cellIndex(gx, gz)] = 1;
       }
     }
     return mask;
   }
 
-  public createEmptyWorld(): WorldData {
-    const waterMask = this.createNaturalWaterMask();
+  public createEmptyWorld(preset: WorldPresetId = DEFAULT_WORLD_PRESET, settings?: WorldGeneratorSettings): WorldData {
+    const generator = preset === 'custom' ? normalizeGeneratorSettings(settings) : undefined;
+    const makePresetMasks = () => {
+      const waterMask = this.createNaturalWaterMask(preset);
+      const levelMask = waterMask.map((wet, i) => {
+        const { x, z } = gridToWorldCenter(i % GRID_SIZE, Math.floor(i / GRID_SIZE));
+        return wet ? 0 : presetTerraceAt(x, z, preset);
+      });
+      return { waterMask, levelMask };
+    };
     const world: WorldData = {
-      waterMask,
-      levelMask: new Array(GRID_SIZE * GRID_SIZE).fill(0),
+      ...(generator ? generateWorldMasks(generator, GRID_SIZE) : makePresetMasks()),
+      generator,
       buildings: [],
       autoFlora: [],
       atmosphere: {
@@ -235,7 +293,11 @@ export class WorldStateManager {
     if (loaded) {
       return loaded;
     }
-    return this.createStarterDiorama();
+    return this.createPresetWorld(this.presetId);
+  }
+
+  private createPresetWorld(preset: WorldPresetId): WorldData {
+    return preset === DEFAULT_WORLD_PRESET ? this.createStarterDiorama() : this.createEmptyWorld(preset, this.state?.generator);
   }
 
   public createStarterDiorama(): WorldData {
@@ -483,7 +545,7 @@ export class WorldStateManager {
   public resetToStarter(): void {
     this.pushHistory();
     const currentAtmo = { ...this.state.atmosphere };
-    const fresh = this.createStarterDiorama();
+    const fresh = this.createPresetWorld(this.presetId);
     this.state.waterMask = fresh.waterMask;
     this.state.levelMask = fresh.levelMask;
     this.state.buildings = fresh.buildings;
@@ -563,6 +625,15 @@ export class WorldStateManager {
     );
   }
 
+  public toggleStationClock(id: string): void {
+    const b = this.state.buildings.find(item => item.id === id && item.type === RAIL_STATION);
+    if (!b) return;
+    this.pushHistory();
+    b.clockTowerHidden = !b.clockTowerHidden;
+    this.saveToStorage();
+    this.emit({ terrainChanged: false, buildingsChanged: true, atmosphereChanged: false, cycledBuildingId: id });
+  }
+
   public cycleVariant(id: string): boolean {
     const b = this.state.buildings.find(item => item.id === id);
     if (!b) return false;
@@ -574,6 +645,8 @@ export class WorldStateManager {
         ? nextShopVariant(shopVariantAt(b, floor)) : b.shopVariants?.[floor] ?? null);
     } else {
       b.seed += 1;
+      // A house's colour belongs to its whole ensemble: turn that on as well
+      if (getBuildingDefinition(b.type)?.stackable) b.colorShift = (b.colorShift ?? 0) + 1;
     }
     this.saveToStorage();
     this.emit({ terrainChanged: false, buildingsChanged: true, atmosphereChanged: false, cycledBuildingId: id });
@@ -685,7 +758,15 @@ export class WorldStateManager {
           return { valid: false, reason: 'Außerhalb des Baurasters' };
         }
         const existing = occ.get(cellIndex(tx, tz));
-        if (existing && !(coversPaths(type) && existing.type === 'dream_path')) {
+        // A path over a plain rail makes a level crossing, as a rail over a path does
+        const crossing = type === 'dream_path' && existing?.type === RAIL_TRACK && !existing.coveredPaths?.length;
+        if (existing && !crossing && !(coversPaths(type) && existing.type === 'dream_path')) {
+          if (type === RAIL_STATION && existing.type === 'dream_path') {
+            return { valid: false, reason: 'Bahnhöfe stehen nicht auf Wegen – nur Gleise können einen Weg als Bahnübergang kreuzen' };
+          }
+          if (type === 'dream_path' && existing.type === RAIL_STATION) {
+            return { valid: false, reason: 'Im Bahnhof liegt kein Weg – nur Gleise können einen Weg als Bahnübergang kreuzen' };
+          }
           return { valid: false, reason: 'Bereits bebaut' };
         }
         if (type === PARK_QUEUE && !existing) {
@@ -851,8 +932,9 @@ export class WorldStateManager {
   // Multiple crossed tiles in one pointer sample share flora, storage and scene updates.
   private pendingPaint: { terrain: boolean; added: string[] } | null = null;
 
+  /** `pathOnly`: demolishing a level crossing takes away the path and leaves the rail (otherwise the rail goes first). */
   public paintTiles(tool: BrushTool, cells: { gx: number; gz: number }[], rotation: number,
-    recordHistory: boolean): { gx: number; gz: number }[] {
+    recordHistory: boolean, pathOnly = false): { gx: number; gz: number }[] {
     const painted: typeof cells = [];
     const changes = { terrain: false, added: [] as string[] };
     this.pendingPaint = changes;
@@ -861,7 +943,7 @@ export class WorldStateManager {
         const { gx, gz } = cell;
         const record = recordHistory && painted.length === 0;
         const result = tool === 'dig_canal' ? this.digCanal(gx, gz, record)
-          : tool === 'demolish' ? this.demolishAt(gx, gz, record)
+          : tool === 'demolish' ? this.demolishAt(gx, gz, record, pathOnly)
           : tool === 'raise_terrace' ? this.shapeTerrace(gx, gz, 1, record)
           : tool === 'lower_terrace' ? this.shapeTerrace(gx, gz, -1, record)
           : this.placeOrUpgradeBuilding(tool, gx, gz, rotation, record);
@@ -896,12 +978,17 @@ export class WorldStateManager {
     return true;
   }
 
-  public demolishAt(gridX: number, gridZ: number, recordHistory = true): 'building' | 'canal' | false {
+  public demolishAt(gridX: number, gridZ: number, recordHistory = true, pathOnly = false): 'building' | 'canal' | false {
     if (!isInsideGrid(gridX, gridZ)) return false;
     const existing = this.getBuildingAt(gridX, gridZ);
     if (existing) {
       if (recordHistory) this.pushHistory();
       const stored = this.state.buildings.find(b => b.id === existing.id);
+      if (pathOnly && stored && isRailCrossing(stored)) {
+        stored.coveredPaths = undefined;
+        this.finishTileEdit(false);
+        return 'building';
+      }
       if (stored && stored.level > 1 && getBuildingDefinition(stored.type)?.stackable) {
         // Stacked modules lose their top storey first.
         stored.level -= 1;
@@ -1008,6 +1095,14 @@ export class WorldStateManager {
       shopVariants: type === SHOP_TYPE ? [variant ?? DEFAULT_SHOP_VARIANT] : undefined
     };
 
+    // A path drawn over a rail goes under it: the rail turns into a level crossing
+    const rail = type === 'dream_path'
+      ? this.state.buildings.find(b => b.type === RAIL_TRACK && b.gridX === gridX && b.gridZ === gridZ) : undefined;
+    if (rail) {
+      rail.coveredPaths = [newBuilding];
+      this.finishTileEdit(false, []);
+      return { action: 'placed', building: { ...rail } };
+    }
     this.coverGatePaths(newBuilding);
     this.state.buildings.push(newBuilding);
     this.finishTileEdit(Boolean(def.providesMoisture), [newBuilding.id]);
@@ -1096,19 +1191,30 @@ export class WorldStateManager {
         levelMask: this.state.levelMask,
         buildings: this.state.buildings,
         autoFlora: this.state.autoFlora,
-        atmosphere: this.state.atmosphere
+        atmosphere: this.state.atmosphere,
+        generator: this.state.generator
       };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      localStorage.setItem(storageKey(this.presetId), JSON.stringify(payload));
     } catch {
       // Ignore storage quota / private mode errors gracefully
     }
   }
 
-  public loadFromStorage(): WorldData | null {
+  public loadFromStorage(preset: WorldPresetId = this.presetId): WorldData | null {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as Partial<WorldData>;
+      const raw = localStorage.getItem(storageKey(preset));
+      const world = raw ? this.parseWorld(JSON.parse(raw)) : null;
+      if (world && !world.buildings.length && isUneditedLegacyPreset(preset, GRID_SIZE, world.waterMask, world.levelMask)) {
+        return { ...this.createPresetWorld(preset), atmosphere: world.atmosphere };
+      }
+      return world;
+    } catch {
+      return null;
+    }
+  }
+
+  private parseWorld(value: unknown): WorldData | null {
+      const parsed = value as Partial<WorldData> | null;
       if (
         !parsed ||
         !Array.isArray(parsed.waterMask) ||
@@ -1130,14 +1236,15 @@ export class WorldStateManager {
           typeof b.id === 'string' &&
           typeof b.type === 'string' &&
           isKnownBuildingType(b.type) &&
-          typeof b.gridX === 'number' &&
-          typeof b.gridZ === 'number'
+          Number.isFinite(b.gridX) &&
+          Number.isFinite(b.gridZ)
         ) {
           const def = getBuildingDefinition(b.type)!;
           const level = Math.max(1, Math.min(def.maxLevel, Math.floor(b.level || 1)));
           const rotation = ((Math.floor(b.rotation || 0) % 4) + 4) % 4;
           const { w, d } = getEffectiveFootprint(def, rotation);
           const gridX = Math.floor(b.gridX), gridZ = Math.floor(b.gridZ);
+          if (!isInsideGrid(gridX, gridZ) || !isInsideGrid(gridX + w - 1, gridZ + d - 1)) continue;
           const coveredPaths = coversPaths(b.type) && Array.isArray(b.coveredPaths)
             ? b.coveredPaths.filter(path => path?.type === 'dream_path' && typeof path.id === 'string' &&
               Number.isInteger(path.gridX) && Number.isInteger(path.gridZ) &&
@@ -1165,7 +1272,9 @@ export class WorldStateManager {
             seed: typeof b.seed === 'number' ? b.seed : 12345,
             storeys: storeys?.some(type => type !== b.type) ? storeys : undefined,
             shopVariants: shopVariants?.some(Boolean) ? shopVariants : undefined,
-            coveredPaths: coveredPaths?.length ? coveredPaths : undefined
+            coveredPaths: coveredPaths?.length ? coveredPaths : undefined,
+            colorShift: typeof b.colorShift === 'number' && b.colorShift > 0 ? Math.floor(b.colorShift) : undefined,
+            clockTowerHidden: b.type === RAIL_STATION && b.clockTowerHidden === true ? true : undefined
           });
         }
       }
@@ -1191,10 +1300,8 @@ export class WorldStateManager {
         levelMask,
         buildings: validBuildings,
         autoFlora,
-        atmosphere
+        atmosphere,
+        generator: parsed.generator ? normalizeGeneratorSettings(parsed.generator) : undefined
       };
-    } catch {
-      return null;
-    }
   }
 }

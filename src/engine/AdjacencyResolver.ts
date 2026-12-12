@@ -1,10 +1,12 @@
 import type { PlacedBuilding, WorldSnapshot } from '../state/worldState';
 import { cellIndex, isInsideGrid, storeyType, terraceTopY } from '../state/worldState';
 import { PARK_QUEUE, getBuildingDefinition, getEffectiveFootprint, isPathTile } from './buildingRegistry';
-import { resolveSlideRoutes, type SlideRoute } from './slideNetwork';
+import { POOL_TILE, SLIDE_SIDES, resolveSlideRoutes, type SlideRoute } from './slideNetwork';
 import { resolveCoasterRoutes, type CoasterRoute } from './coasterNetwork';
-import { resolveRailRoutes, type RailRoute } from './railNetwork';
+import { isRailCrossing, resolveRailRoutes, type RailRoute } from './railNetwork';
+import { resolveStationPaths, type StationLayout, type StationPaths } from './stationPaths';
 import type { ShopVariant } from './shopVariants';
+import { ensembleWallColor, wallColors } from './builders/houseModuleBuilder';
 
 export const N = 1, E = 2, S = 4, W = 8;
 const sides = [[0, -1, N], [1, 0, E], [0, 1, S], [-1, 0, W]] as const;
@@ -12,8 +14,25 @@ type Role = 'nw' | 'ne' | 'sw' | 'se';
 
 export interface AdjacencyContext {
   slideRoute?: SlideRoute;
+  /** Grid sides (N=1, E=2, S=4, W=8) with a swimming pool tile on the same level. */
+  poolMask?: number;
+  /** Pool tiles: diagonal pool neighbours on the same level (NE=1, SE=2, SW=4, NW=8). */
+  poolCorners?: number;
+  /** Pool tiles: grid sides where a water slide pours in. */
+  poolInlets?: number;
+  /** Pool tiles: lowest seed of the whole basin, so all its tiles share one style. */
+  poolSeed?: number;
   coasterRoute?: CoasterRoute;
   railRoute?: RailRoute;
+  /** A rail laid over a footpath: paved across, with crossing posts (Bahnübergang). */
+  railCrossing?: boolean;
+  station?: StationLayout;
+  stationHallDoors?: number;
+  stationHallLinks?: number;
+  stationHallVault?: number;
+  showStationClock?: boolean;
+  stationCounterSides?: number;
+  parkForecourt?: boolean;
   rotation: number;
   sameTypeMask: number;
   localSameTypeMask: number;
@@ -69,9 +88,13 @@ export interface AdjacencyContext {
    * pick different tones from one pastel family, like a row of harbour houses.
    */
   colorSlot?: number;
+  /** Wall tone of this house module: the ensemble's tone, or its own after a colour change. */
+  wallTone?: number;
   /** Ensemble seed and colour slot of the house whose colour a shop adopts (Geschäftshaus). */
   hostSeed?: number;
   hostSlot?: number;
+  /** Wall tone of that house, which wins over seed and slot. */
+  hostTone?: number;
   /** A glass section set directly on a house: built as a penthouse with a roof terrace. */
   penthouse?: boolean;
   /** The penthouse sits on a shop: a roof winter garden with café tables instead of a pool. */
@@ -112,10 +135,11 @@ function localPoint(x: number, z: number, rotation: number): [number, number] {
 const entranceMasks: Record<string, number> = {
   dream_path: 15, dream_bridge: N | S, pastel_house: S, pink_spire: S, monolith_arch: N | S, dream_door: S,
   vending_machine: S, phone_booth: S, handless_clock: S, stair_tower: 15, wooden_pier: N | S, glass_hall: S,
-  lantern_pavilion: N | S, moon_observatory: S, market_shop: 15,
-  park_gate: N | S, park_coaster: S, park_coaster_station: S, rail_station: S, park_ferris_wheel: S, park_carousel: 15,
+  lantern_pavilion: N | S, dream_chapel: S, moon_observatory: S, market_shop: 15,
+  park_gate: N | S, park_coaster: S, park_coaster_station: S, rail_station: S, park_ferris_wheel: S, park_ferris_wheel_large: S, pool_diving_tower: 15, oculus_sanctuary: 15, rib_pyramid: S, pillar_rotunda: 15, park_carousel: 15,
   park_spiral_slide: E | W, park_wave_slides: N, park_entrance: N | S,
-  park_queue: 15, park_snack: S, park_candyfloss: S, park_bench: S
+  park_queue: 15, park_snack: S, park_candyfloss: S, park_bench: S,
+  park_swing_ride: 15, park_teacups: 15
 };
 
 /** Length of the fence arm from its tile centre towards this neighbour tile, or null. */
@@ -195,6 +219,7 @@ const SHOP_ENSEMBLE_LABELS: Record<EnsembleKind, string> = {
 };
 
 export class AdjacencyResolver {
+  readonly stationPaths: StationPaths;
   readonly occupancy = new Map<number, string>();
   readonly contexts = new Map<string, AdjacencyContext>();
 
@@ -212,6 +237,8 @@ export class AdjacencyResolver {
       return [{ b, w, d, type: def.id }];
     });
     const byId = new Map(tiles.map(tile => [tile.b.id, tile]));
+    const railRoutes = resolveRailRoutes(world, { cellIndex, isInsideGrid }, terraceTopY);
+    this.stationPaths = resolveStationPaths(world.buildings, this.occupancy, railRoutes, world.levelMask);
     const at = (x: number, z: number) => isInsideGrid(x, z)
       ? byId.get(this.occupancy.get(cellIndex(x, z)) ?? '') : undefined;
 
@@ -223,6 +250,15 @@ export class AdjacencyResolver {
         cluster2x2: { isPartOf2x2: false, role: null, isAnchor: false, centerX: 0, centerZ: 0, variant: 0 }
       };
       if (type === 'park_fence') ctx.fenceLinks = [null, null, null, null];
+      const index = cellIndex(b.gridX, b.gridZ);
+      if (this.stationPaths.forecourts.has(index)) ctx.parkForecourt = true;
+      ctx.station = this.stationPaths.stations.get(index);
+      if (isRailCrossing(b)) ctx.railCrossing = true;
+      if (ctx.station?.vaultSide !== undefined) ctx.showStationClock = !b.clockTowerHidden;
+      ctx.stationHallDoors = this.stationPaths.hallDoors.get(index);
+      ctx.stationHallLinks = this.stationPaths.hallLinks.get(index);
+      ctx.stationHallVault = this.stationPaths.hallVaults.get(index);
+      ctx.stationCounterSides = this.stationPaths.counterSides.get(index);
       if (type === 'park_bench' && isPathTile(b)) ctx.benchPathSides = 0;
       for (const [dx, dz, side] of sides) {
         const length = dx ? d : w;
@@ -240,7 +276,8 @@ export class AdjacencyResolver {
             ctx.benchPathSides |= side;
           }
           if (rise !== 0) {
-            if (isPathTile(b) && isPathTile(other.b) && Math.abs(rise) === 1) {
+            // Rails on a level crossing stay level: no stairs up to them
+            if (isPathTile(b) && isPathTile(other.b) && Math.abs(rise) === 1 && !isRailCrossing(b) && !isRailCrossing(other.b)) {
               ctx.pathConnectMask |= side;
               if (rise === 1) ctx.stairUpMask |= side;
               // A queue line carries on up or down the steps
@@ -248,6 +285,7 @@ export class AdjacencyResolver {
             }
             continue;
           }
+          if (other.type === POOL_TILE) ctx.poolMask = (ctx.poolMask ?? 0) | side;
           // `side` is a bit; its index in N, E, S, W order places the arm
           if (ctx.fenceLinks) ctx.fenceLinks[Math.log2(side)] = fenceReach(other, x, z, dx);
           if (other.type === type) {
@@ -264,6 +302,8 @@ export class AdjacencyResolver {
           const facing = localMask(localMask(side, 2), other.b.rotation);
           if (isPathTile(other.b)) ctx.pavedNeighborMask = (ctx.pavedNeighborMask ?? 0) | side;
           const joinsPaving = isPathTile(b) && PAVING_JOINERS.has(other.type);
+          if (isPathTile(b) && (this.stationPaths.hallDoors.has(cellIndex(x, z)) ||
+            this.stationPaths.stations.has(cellIndex(x, z))) && this.stationPaths.edges[index] & side) ctx.pathConnectMask |= side;
           // Walkway is open on every side, whatever the thing standing on it faces
           const opens = isPathTile(other.b) ? 15 : entranceMasks[other.type];
           // The 3×1 entrance only opens at its middle tile, not at the booths
@@ -279,8 +319,39 @@ export class AdjacencyResolver {
 
     for (const [id, route] of resolveSlideRoutes(world, { cellIndex, isInsideGrid }, terraceTopY)) {
       this.contexts.get(id)!.slideRoute = route;
+      const pool = route.outlet && this.contexts.get(route.outlet.poolId);
+      if (pool) pool.poolInlets = (pool.poolInlets ?? 0) | (1 << ((route.outlet!.side + 2) % 4));
     }
-    for (const [id, route] of resolveRailRoutes(world, { cellIndex, isInsideGrid }, terraceTopY)) {
+
+    // Swimming pools: tiles on one level fuse into a basin with one style
+    const pools = tiles.filter(t => t.type === POOL_TILE);
+    const poolAt = (x: number, z: number, level: number) => {
+      const t = at(x, z);
+      return t?.type === POOL_TILE && levelOf(x, z) === level ? t : undefined;
+    };
+    const basinSeen = new Set<string>();
+    for (const start of pools) {
+      if (basinSeen.has(start.b.id)) continue;
+      const level = levelOf(start.b.gridX, start.b.gridZ);
+      const basin = [start];
+      basinSeen.add(start.b.id);
+      for (const t of basin) {
+        for (const [dx, dz] of SLIDE_SIDES) {
+          const n = poolAt(t.b.gridX + dx, t.b.gridZ + dz, level);
+          if (n && !basinSeen.has(n.b.id)) { basinSeen.add(n.b.id); basin.push(n); }
+        }
+      }
+      const seed = Math.min(...basin.map(t => t.b.seed));
+      for (const t of basin) {
+        const ctx = this.contexts.get(t.b.id)!;
+        ctx.poolSeed = seed;
+        ctx.poolCorners = 0;
+        ([[1, -1], [1, 1], [-1, 1], [-1, -1]] as const).forEach(([dx, dz], i) => {
+          if (poolAt(t.b.gridX + dx, t.b.gridZ + dz, level)) ctx.poolCorners! |= 1 << i;
+        });
+      }
+    }
+    for (const [id, route] of railRoutes) {
       this.contexts.get(id)!.railRoute = route;
     }
     for (const [id, route] of resolveCoasterRoutes(world, { cellIndex, isInsideGrid }, terraceTopY)) {
@@ -423,6 +494,7 @@ export class AdjacencyResolver {
       if (b.storeys?.includes('pastel_house')) {
         ctx.hostSeed = ctx.ensemble?.seed ?? b.seed;
         ctx.hostSlot = ctx.colorSlot;
+        ctx.hostTone = ctx.wallTone;
       } else {
         fused.forEach((mask, k) => {
           if (ctx.hostSeed !== undefined || storeyType(b, k) !== 'market_shop') return;
@@ -431,6 +503,7 @@ export class AdjacencyResolver {
               const host = this.contexts.get(neighbor.b.id);
               ctx.hostSeed = host?.ensemble?.seed ?? neighbor.b.seed;
               ctx.hostSlot = host?.colorSlot;
+              ctx.hostTone = host?.wallTone;
             }
           });
         });
@@ -526,7 +599,9 @@ export class AdjacencyResolver {
     const has = (x: number, z: number) => cells.has(key(x, z));
     const free = (x: number, z: number) => isInsideGrid(x, z) && !this.occupancy.has(cellIndex(x, z));
     const floors = Math.max(...group.map(b => b.level));
-    const seed = Math.min(...group.map(b => b.seed));
+    // Each variant click raises a house's seed and colorShift together: take them back out so
+    // the ensemble's colours stay put when one of its houses (say the lowest-seeded) is clicked
+    const seed = Math.min(...group.map(b => b.seed - (b.colorShift ?? 0)));
 
     // Courtyards: a foreign cell whose eight neighbours all belong to the ensemble
     const court = new Set<string>();
@@ -603,5 +678,23 @@ export class AdjacencyResolver {
         }
       }
     }
+
+    // Wall tone per house: the ensemble's tone, unless the house was clicked to another one.
+    // Every click moves it on through the tones its direct neighbours don't wear.
+    const tones = wallColors();
+    const toneOf = new Map(group.map(b => [b.id, ensembleWallColor(seed, this.contexts.get(b.id)!.colorSlot)]));
+    for (const b of group) {
+      const shift = b.colorShift ?? 0;
+      if (!shift) continue;
+      const near = new Set<number>();
+      for (const [dx, dz] of sides) {
+        const n = byCell.get(key(b.gridX + dx, b.gridZ + dz));
+        if (n) near.add(toneOf.get(n.id)!);
+      }
+      const own = toneOf.get(b.id)!;
+      const choices = tones.filter(t => t !== own && !near.has(t));
+      if (choices.length) toneOf.set(b.id, choices[(shift - 1) % choices.length]);
+    }
+    for (const b of group) this.contexts.get(b.id)!.wallTone = toneOf.get(b.id);
   }
 }

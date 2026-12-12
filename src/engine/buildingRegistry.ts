@@ -6,8 +6,10 @@ import { buildShopModule } from './builders/shopModuleBuilder';
 import { buildDreamPathMesh } from './builders/dreamPathBuilder';
 import { buildDreamGroveMesh } from './builders/natureBuilder';
 import { buildLanternPavilion, buildMoonObservatory } from './builders/dreamLandmarks';
+import { buildDreamChapel } from './builders/chapelBuilder';
 import {
   buildFerrisWheel,
+  buildGrandFerrisWheel,
   buildLargeSlidePool,
   buildParkCarousel,
   buildParkGate,
@@ -20,10 +22,15 @@ import {
   buildWaveSlides
 } from './builders/parkBuilders';
 import { buildParkEntrance, buildParkFence } from './builders/parkGateBuilders';
+import { buildSwingRide, buildTeacups } from './builders/flatRideBuilders';
 import {
   buildCandyflossStand, buildParkBench, buildParkLantern, buildQueueRail, buildSnackStand
 } from './builders/parkFurnitureBuilders';
-import { SLIDE_CHANNEL, SLIDE_LARGE_POOL, SLIDE_POOL, SLIDE_TOWER, SLIDE_TUBE } from './slideNetwork';
+import { DIVING_TOWER, POOL_TILE, SLIDE_CHANNEL, SLIDE_LARGE_POOL, SLIDE_POOL, SLIDE_TOWER, SLIDE_TUBE } from './slideNetwork';
+import { buildDivingTower, buildPoolBasin } from './builders/poolBuilders';
+import { buildOculusSanctuary } from './builders/templeBuilder';
+import { buildPillarRotunda, buildRibPyramid } from './builders/templeProposals';
+import { buildMirrorLighthouse } from './builders/lighthouseBuilder';
 import { COASTER_LOOP, COASTER_STATION, COASTER_TRACK } from './coasterNetwork';
 import { buildCoasterLoop, buildCoasterStation, buildCoasterTrack } from './builders/coasterBuilders';
 import { RAIL_STATION, RAIL_TRACK } from './railNetwork';
@@ -48,7 +55,7 @@ import {
   buildWoodenPierMesh
 } from './builders/liminalBuilders';
 
-export type BuildingCategory = 'city' | 'decor' | 'nature' | 'water' | 'park';
+export type BuildingCategory = 'city' | 'decor' | 'nature' | 'water' | 'park' | 'pool';
 // 'any' = hovers above meadow or water alike (floating orbs).
 export type PlacementRule = 'land' | 'water' | 'shore' | 'any';
 
@@ -90,9 +97,9 @@ export function isPathType(type: string | undefined): boolean {
   return type === 'dream_path' || type === PARK_QUEUE;
 }
 
-/** Whether this placed tile is walkway: a path, queue rails or a bench set onto a path. */
+/** Whether this placed tile is walkway: a path, queue rails, or a bench / rail crossing set onto a path. */
 export function isPathTile(b: { type: string; coveredPaths?: readonly unknown[] } | undefined): boolean {
-  return Boolean(b && (isPathType(b.type) || (b.type === 'park_bench' && b.coveredPaths?.length)));
+  return Boolean(b && (isPathType(b.type) || ((b.type === 'park_bench' || b.type === RAIL_TRACK) && b.coveredPaths?.length)));
 }
 
 /**
@@ -131,6 +138,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     placementRule: 'land',
     maxLevel: 4,
     stackable: true,
+    supportsVariantCycle: true,
     previewHeight: 0.73,
     buildMesh: buildGlassHallMesh
   },
@@ -293,6 +301,61 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     previewHeight: 1.7,
     buildMesh: buildLanternPavilion
   },
+  dream_chapel: {
+    id: 'dream_chapel',
+    label: 'Traumkapelle',
+    description: 'Eine stille Kapelle mit Buntglasfenstern in Pastell. Im Turm schwingt eine Glocke ohne Klöppel, lautlos. Träumer setzen sich manchmal hinein; nachts leuchten die Fenster von innen. Der Eingang liegt an der Turmseite.',
+    iconSvg: ICON('M12 2l3 5v3l4 3v8H5v-8l4-3V7zM10 21v-3a2 2 0 014 0v3M5 13h14'),
+    category: 'decor',
+    footprint: { w: 2, d: 3 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 2.9,
+    buildMesh: buildDreamChapel
+  },
+  oculus_sanctuary: {
+    id: 'oculus_sanctuary',
+    label: 'Okulus-Sanktuarium',
+    description: 'Wahrzeichen aus pfirsichrosa Stein: Auf einem gestuften Sockel mit vier Freitreppen steht eine Pyramide mit kreisrundem Durchbruch, in dessen Mitte eine leuchtende Kugel schwebt. Ringsum ein Säulengang mit Obelisken und ein stiller Wassergraben mit vier Brücken. Klick: Variante (Türkis-Gold, Korallenrosa mit Begleitkugeln, Perlmutt mit Goldring).',
+    iconSvg: ICON('M12 3L4 19h16zM12 15.5a2.5 2.5 0 100-5 2.5 2.5 0 000 5M2 21h20M3 19c0-5 4-8 9-8'),
+    category: 'decor',
+    footprint: { w: 4, d: 4 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    noGroundDecor: true,
+    previewHeight: 2.6,
+    buildMesh: buildOculusSanctuary
+  },
+  rib_pyramid: {
+    id: 'rib_pyramid',
+    label: 'Rippen-Pyramide',
+    description: 'Tempel-Vorschlag A: eine Pyramide aus gestapelten Rippen wie beim Spire-Turm, auf einem cremefarbenen Sockel mit Eckspitzen. Vorne glüht ein kleines rundes Portal, davor schwebt eine leuchtende Kugel. Klick: Variante (Rosa, Lachs, Aprikose).',
+    iconSvg: ICON('M12 3L4 19h16zM8 15h8M9.5 11h5M12 15.5a1.6 1.6 0 100-3.2 1.6 1.6 0 000 3.2M2 21h20'),
+    category: 'decor',
+    footprint: { w: 3, d: 3 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    noGroundDecor: true,
+    previewHeight: 2.3,
+    buildMesh: buildRibPyramid
+  },
+  pillar_rotunda: {
+    id: 'pillar_rotunda',
+    label: 'Säulenrund',
+    description: 'Tempel-Vorschlag B: sechs gerippte Säulen auf einer runden Plattform tragen einen flachen Ring. In der Mitte schwebt eine Kugel über einem Sockel, ringsum laden Steinbänke die Träumer zum Sitzen ein. Klick: Variante (Rosa, Lachs, Aprikose).',
+    iconSvg: ICON('M4 7h16M5 7v11M9.5 7v11M14.5 7v11M19 7v11M3 19h18M12 4.5a1.2 1.2 0 100-.01'),
+    category: 'decor',
+    footprint: { w: 3, d: 3 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    noGroundDecor: true,
+    previewHeight: 1.6,
+    buildMesh: buildPillarRotunda
+  },
   moon_observatory: {
     id: 'moon_observatory',
     label: 'Mondobservatorium',
@@ -372,6 +435,19 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     previewHeight: 2.8,
     buildMesh: buildWaterColumnMesh
   },
+  mirror_lighthouse: {
+    id: 'mirror_lighthouse',
+    label: 'Spiegel-Leuchtturm',
+    description: 'Schlanker, gerippter Pastellturm im Wasser mit roségoldenen Spiegelringen, Galerie und Laterne. An der Spitze schwebt eine warm leuchtende Kugel, die sich langsam dreht (Wasser, 1×1). Klick: Variante (Rosa, Flieder, Lachs).',
+    iconSvg: ICON('M10 21l1-12h2l1 12M9.5 9h5M12 3.5a2 2 0 100 4 2 2 0 000-4M5 21h14M7 6l-2-1M17 6l2-1'),
+    category: 'water',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'water',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 3.2,
+    buildMesh: buildMirrorLighthouse
+  },
   wooden_pier: {
     id: 'wooden_pier',
     label: 'Holzsteg',
@@ -386,12 +462,38 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     previewHeight: 0.4,
     buildMesh: buildWoodenPierMesh
   },
+  [POOL_TILE]: {
+    id: POOL_TILE,
+    label: 'Becken',
+    description: 'Pool-Kacheln ziehen wie Wege: Nebeneinander werden sie ein Becken, so groß und verwinkelt du willst. Rutschen können hineinmünden.',
+    iconSvg: ICON('M3 7h18v10H3zM3 12c2-1.5 4 1.5 6 0s4 1.5 6 0 4 1.5 6 0M8 7v10M16 7v10'),
+    category: 'pool',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    noGroundDecor: true,
+    previewHeight: 0.24,
+    buildMesh: buildPoolBasin
+  },
+  [DIVING_TOWER]: {
+    id: DIVING_TOWER,
+    label: 'Sprungturm',
+    description: 'Plattform und Sprungbrett, die über das Becken ragen. Neben ein Becken setzen, der Turm dreht sich zum Wasser.',
+    iconSvg: ICON('M5 21V5m4 16V5M5 5h4m0 3h9M5 12h4M5 17h4M13 15h7M13 18c1.5 1 3 1 4.5 0s3-1 4.5 0'),
+    category: 'pool',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 1.3,
+    buildMesh: buildDivingTower
+  },
   [SLIDE_TOWER]: {
     id: SLIDE_TOWER,
     label: 'Rutschenturm',
     description: 'Start einer eigenen Wasserrutsche. Die Höhe passt sich der Strecke und dem Gelände an.',
     iconSvg: ICON('M3 21h18M6 21V6h9m-9 4h3m-3 4h3m-3 4h3m0-16h7l3 4H6zM15 6c0 3 6 2 6 7'),
-    category: 'park',
+    category: 'pool',
     footprint: { w: 1, d: 1 },
     placementRule: 'land',
     maxLevel: 1,
@@ -404,7 +506,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     label: 'Rutschenrinne',
     description: 'Offene Rinne ziehen. Kurven, Gefälle und Stützen entstehen entlang der Strecke. Schließt auch an geschlossene Röhren an.',
     iconSvg: ICON('M3 5h4c6 0 2 9 8 9h6m-18-5h4c3 0 0 9 8 9h6m-14-1v4m9-3v3'),
-    category: 'park',
+    category: 'pool',
     footprint: { w: 1, d: 1 },
     placementRule: 'any',
     maxLevel: 1,
@@ -416,7 +518,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     label: 'Rutschenröhre',
     description: 'Geschlossene, lichtdurchlässige Röhre ziehen. Kann mitten in eine offene Rinnenstrecke übergehen.',
     iconSvg: ICON('M3 5h4c6 0 2 9 8 9h6m-18-5h4c3 0 0 9 8 9h6M3 5v4m18 5v4M9 10l3-1m1 6l3-1'),
-    category: 'park',
+    category: 'pool',
     footprint: { w: 1, d: 1 },
     placementRule: 'any',
     maxLevel: 1,
@@ -428,7 +530,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     label: 'Auslaufbecken',
     description: 'Ende für eine eigene Wasserrutsche. Das Wasser läuft, sobald die Rinne den Turm mit dem Becken verbindet.',
     iconSvg: ICON('M3 11c0-3 4-5 9-5s9 2 9 5-4 5-9 5-9-2-9-5zm0 0v3c0 3 4 5 9 5s9-2 9-5v-3m-14 0c2-2 3 2 5 0s3-2 5 0'),
-    category: 'park',
+    category: 'pool',
     footprint: { w: 1, d: 1 },
     placementRule: 'land',
     maxLevel: 1,
@@ -440,7 +542,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     label: 'Großes Auslaufbecken',
     description: 'Tiefblaues Becken mit markiertem Einlauf. Mit R drehen und die Rutsche am Einlauf anschließen.',
     iconSvg: ICON('M2 12c0-3 5-6 10-6s10 3 10 6-5 6-10 6S2 15 2 12zm3 1c2-3 3-3 5 0s3 3 5 0 3-3 5 0M6 4l3 4'),
-    category: 'park',
+    category: 'pool',
     footprint: { w: 2, d: 2 },
     placementRule: 'land',
     maxLevel: 1,
@@ -452,7 +554,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     label: 'Spiralrutsche',
     description: 'Eine glänzende Rutsche windet sich um eine beleuchtete Säule und mündet ins eigene Becken.',
     iconSvg: ICON('M7 3h7a4 4 0 010 8H9a2 2 0 000 4h6a3 3 0 013 3v2M7 3v17m-3 0h16'),
-    category: 'park',
+    category: 'pool',
     footprint: { w: 2, d: 3 },
     placementRule: 'land',
     maxLevel: 1,
@@ -465,7 +567,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     label: 'Wellenrutschen',
     description: 'Zwei nebeneinanderliegende Wasserbahnen mit gemeinsamem Auslaufbecken.',
     iconSvg: ICON('M4 5c6-1 4 6 8 6s3 8 8 8M4 9c4 0 2 6 6 6s3 5 5 5m-11 0h16'),
-    category: 'park',
+    category: 'pool',
     footprint: { w: 2, d: 3 },
     placementRule: 'land',
     maxLevel: 1,
@@ -549,7 +651,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   park_ferris_wheel: {
     id: 'park_ferris_wheel',
     label: 'Riesenrad',
-    description: 'Zehn leere Gondeln drehen langsam ihre Runden. Nachts zeichnet ein Ring aus Lampen den Radkranz nach.',
+    description: 'Pastellfarbenes Rad mit zehn hängenden Gondeln, in denen Träumer mitfahren. Nachts zeichnet eine Lichterkette den Radkranz nach.',
     iconSvg: ICON('M12 3a8 8 0 100 16 8 8 0 000-16zm0 0v16M4 11h16M6.3 5.3l11.4 11.4m0-11.4L6.3 16.7M8 21l4-10 4 10'),
     category: 'park',
     footprint: { w: 3, d: 2 },
@@ -559,10 +661,23 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     previewHeight: 2.8,
     buildMesh: buildFerrisWheel
   },
+  park_ferris_wheel_large: {
+    id: 'park_ferris_wheel_large',
+    label: 'Großes Riesenrad',
+    description: 'Ein hohes Rad mit sechzehn Gondeln, das ganz langsam über den Park hinausdreht. Weithin sichtbar, nachts ein leuchtender Ring.',
+    iconSvg: ICON('M12 2a8 8 0 100 16 8 8 0 000-16zm0 0v16M4 10h16M6.3 4.3l11.4 11.4m0-11.4L6.3 15.7M6 22l6-12 6 12M3 22h18'),
+    category: 'park',
+    footprint: { w: 4, d: 3 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 4.2,
+    buildMesh: buildGrandFerrisWheel
+  },
   park_carousel: {
     id: 'park_carousel',
     label: 'Karussell',
-    description: 'Unter einem beleuchteten Dach kreisen leere Schaukeln dicht über dem Boden.',
+    description: 'Unter einem gestreiften Pastelldach galoppieren Pferdchen auf goldenen Stangen, innen schaukeln Mondsicheln. Nachts leuchtet jeder Bogen am Dachrand.',
     iconSvg: ICON('M3 9l9-5 9 5H3zm9-5V2m0 7v11M7 9v8m10-8v8M4 17h6m4 0h6M5 21h14'),
     category: 'park',
     footprint: { w: 2, d: 2 },
@@ -571,6 +686,32 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     supportsVariantCycle: true,
     previewHeight: 2,
     buildMesh: buildParkCarousel
+  },
+  park_swing_ride: {
+    id: 'park_swing_ride',
+    label: 'Kettenkarussell',
+    description: 'Zehn Sitze an Ketten. Die Krone steigt am Turm empor, und die Träumer fliegen im weiten Bogen hinaus.',
+    iconSvg: ICON('M4 8l8-5 8 5H4zm8 0v13M8 21h8M6 8l-3 8m15-8l3 8M1 16h4m14 0h4'),
+    category: 'park',
+    footprint: { w: 2, d: 2 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 2,
+    buildMesh: buildSwingRide
+  },
+  park_teacups: {
+    id: 'park_teacups',
+    label: 'Teetassen',
+    description: 'Fünf große Tassen kreisen um eine Teekanne und drehen sich dabei um sich selbst.',
+    iconSvg: ICON('M4 10h13v2a6.5 6.5 0 01-13 0v-2zm13 1h1a2.5 2.5 0 010 5h-2.5M3 21h16M8 7c-1.2-1.4 1.2-2.6 0-4m5 4c-1.2-1.4 1.2-2.6 0-4'),
+    category: 'park',
+    footprint: { w: 2, d: 2 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    previewHeight: 0.7,
+    buildMesh: buildTeacups
   },
   park_gate: {
     id: 'park_gate',

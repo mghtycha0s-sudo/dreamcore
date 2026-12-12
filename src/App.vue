@@ -1,13 +1,25 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import { ToolId, WorldStateManager } from './state/worldState';
+import { DEFAULT_GENERATOR_SETTINGS, DEFAULT_WORLD_PRESET, WORLD_PRESETS, type WorldPresetId } from './state/worldPresets';
 import { DEFAULT_GRAPHICS_OPTIONS, type GraphicsOption, type GridMode, HoverInfo, SceneManager } from './engine/SceneManager';
 import { AudioManager } from './engine/AudioManager';
 import type { DreamerInfo } from './engine/Dreamers';
 import { DEFAULT_SHOP_VARIANT, type ShopVariant } from './engine/shopVariants';
 import HudOverlay, { FloatingTooltipState } from './components/HudOverlay.vue';
+import WorldMapPreview from './components/WorldMapPreview.vue';
 
 const canvasContainer = ref<HTMLElement | null>(null);
+const worldsDialog = ref<HTMLDialogElement | null>(null);
+const activePreset = ref<WorldPresetId>(DEFAULT_WORLD_PRESET);
+const savedPresets = ref<WorldPresetId[]>([]);
+const importFile = ref<HTMLInputElement | null>(null);
+const importMessage = ref('');
+const replacePreset = ref<WorldPresetId | null>(null);
+const generatorOpen = ref(false);
+const replaceGenerated = ref(false);
+const generatorSettings = ref({ ...DEFAULT_GENERATOR_SETTINGS });
+let pendingImport: ReturnType<WorldStateManager['readImport']> = null;
 
 // Strictly non-reactive engine references (NEVER put Three.js or Audio nodes inside Vue refs!)
 let worldState: WorldStateManager | null = null;
@@ -26,6 +38,7 @@ interface StoredGraphics {
   gridMode?: GridMode;
   bloom?: boolean;
   mist?: boolean;
+  mistMode?: 'off' | 'original' | 'banks';
   options?: Partial<Record<GraphicsOption, boolean>>;
 }
 function loadGraphics(): StoredGraphics {
@@ -45,7 +58,7 @@ for (const key of Object.keys(DEFAULT_GRAPHICS_OPTIONS) as GraphicsOption[]) {
   const v = storedGraphics.options?.[key];
   if (typeof v === 'boolean') graphicsOptions.value[key] = v;
 }
-const mistEnabled = ref(storedGraphics.mist ?? false);
+const mistEnabled = ref(storedGraphics.mistMode === undefined ? storedGraphics.mist ?? true : storedGraphics.mistMode !== 'off');
 watch([gridMode, bloomEnabled, mistEnabled, graphicsOptions], () => {
   const data: StoredGraphics = {
     gridMode: gridMode.value,
@@ -131,7 +144,82 @@ function handleReset() {
   worldState?.resetToStarter();
   audioManager?.playAction('canal');
   syncHistoryFlags();
-  showToast('Traum-Diorama wiederhergestellt');
+  showToast('Karte zurückgesetzt');
+}
+
+function openWorlds() {
+  if (!worldState) return;
+  activePreset.value = worldState.getPreset();
+  savedPresets.value = WORLD_PRESETS.filter(preset => worldState?.hasWorld(preset.id)).map(preset => preset.id);
+  importMessage.value = '';
+  replacePreset.value = null;
+  replaceGenerated.value = false;
+  generatorOpen.value = false;
+  pendingImport = null;
+  worldsDialog.value?.showModal();
+}
+
+function chooseWorld(preset: WorldPresetId) {
+  if (preset === 'custom' && !worldState?.hasWorld(preset)) {
+    generatorOpen.value = true;
+    return;
+  }
+  worldState?.switchPreset(preset);
+  worldsDialog.value?.close();
+}
+
+function generateWorld() {
+  if (!worldState) return;
+  if (worldState.hasWorld('custom') && !replaceGenerated.value) {
+    replaceGenerated.value = true;
+    return;
+  }
+  worldState.createGeneratedWorld(generatorSettings.value);
+  worldsDialog.value?.close();
+  showToast('Eigene Karte erstellt');
+}
+
+function exportWorld() {
+  if (!worldState) return;
+  const url = URL.createObjectURL(new Blob([worldState.exportWorld()], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `dreamcore-haven-${worldState.getPreset()}.json`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function applyImport() {
+  if (!pendingImport || !worldState) return;
+  worldState.importWorld(pendingImport.preset, pendingImport.world);
+  pendingImport = null;
+  replacePreset.value = null;
+  worldsDialog.value?.close();
+  showToast('Spielstand importiert');
+}
+
+async function handleWorldFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file || !worldState) return;
+  importMessage.value = '';
+  replacePreset.value = null;
+  pendingImport = null;
+  try {
+    const text = file.size <= 5_000_000 ? await file.text() : '';
+    if (!worldsDialog.value?.open) return;
+    pendingImport = worldState.readImport(text);
+  } catch { /* the error is displayed below */ }
+  if (!pendingImport) {
+    importMessage.value = 'Diese Datei enthält keinen gültigen Dreamcore-Spielstand.';
+    return;
+  }
+  if (worldState.hasWorld(pendingImport.preset)) {
+    replacePreset.value = pendingImport.preset;
+  } else {
+    applyImport();
+  }
 }
 
 function handleScreenshot() {
@@ -165,9 +253,9 @@ function handleGridMode(mode: GridMode) {
   sceneManager?.setGridMode(mode);
 }
 
-function handleUpdateMist(val: boolean) {
-  mistEnabled.value = val;
-  sceneManager?.setMistEnabled(val);
+function handleUpdateMist(enabled: boolean) {
+  mistEnabled.value = enabled;
+  sceneManager?.setMistEnabled(enabled);
   audioManager?.playAction('rotate');
 }
 
@@ -226,6 +314,8 @@ onMounted(() => {
   audioManager = new AudioManager();
   worldState = new WorldStateManager();
   const atmo = worldState.getData().atmosphere;
+  activePreset.value = worldState.getPreset();
+  if (worldState.getData().generator) generatorSettings.value = { ...worldState.getData().generator! };
   timeOfDay.value = atmo.timeOfDay;
   windStrength.value = atmo.windStrength;
   audioManager.setMood(atmo.timeOfDay);
@@ -252,6 +342,9 @@ onMounted(() => {
     onVendingProximity(level, pan) {
       audioManager?.setVendingProximity(level, pan);
     },
+    onRailSound(cue, level, pan) {
+      audioManager?.playRail(cue, level, pan);
+    },
     onDreamerInfo(info) {
       dreamerInfo.value = info;
     }
@@ -268,7 +361,13 @@ onMounted(() => {
   unsubscribeWorld = worldState.subscribe((event) => {
     if (event.atmosphereChanged && worldState) {
       timeOfDay.value = worldState.getData().atmosphere.timeOfDay;
+      windStrength.value = worldState.getData().atmosphere.windStrength;
       audioManager?.setMood(timeOfDay.value);
+    }
+    if (event.worldChanged && worldState) {
+      activePreset.value = worldState.getPreset();
+      const settings = worldState.getData().generator;
+      if (settings) generatorSettings.value = { ...settings };
     }
     syncHistoryFlags();
   });
@@ -326,6 +425,7 @@ onBeforeUnmount(() => {
       @undo="handleUndo"
       @redo="handleRedo"
       @reset="handleReset"
+      @open-worlds="openWorlds"
       @screenshot="handleScreenshot"
       @toggle-mute="handleToggleMute"
       @update-time="handleUpdateTime"
@@ -338,5 +438,46 @@ onBeforeUnmount(() => {
       @dreamer-follow="(on: boolean) => sceneManager?.setDreamerFollow(on)"
       @dreamer-close="sceneManager?.clearDreamerSelection()"
     />
+    <dialog ref="worldsDialog" class="world-picker" aria-labelledby="world-picker-title">
+      <header class="world-picker-header">
+        <h2 id="world-picker-title">Karten</h2>
+        <button type="button" class="world-menu-btn" @click="worldsDialog?.close()">Schließen</button>
+      </header>
+      <div class="world-cards">
+        <button v-for="preset in WORLD_PRESETS" :key="preset.id" type="button" class="world-card"
+          :class="{ 'is-current': preset.id === activePreset }" @click="chooseWorld(preset.id)">
+          <WorldMapPreview :preset="preset.id" :settings="generatorSettings" />
+          <strong>{{ preset.name }}</strong>
+          <span>{{ preset.description }}</span>
+          <small>{{ preset.id === activePreset ? 'Aktuelle Karte' : savedPresets.includes(preset.id) ? 'Weiterspielen' : 'Neue Welt' }}</small>
+        </button>
+      </div>
+      <footer class="world-picker-footer">
+        <button type="button" class="world-menu-btn" :aria-expanded="generatorOpen" @click="generatorOpen = !generatorOpen">Kartengenerator</button>
+        <button type="button" class="world-menu-btn" @click="exportWorld">Spielstand exportieren</button>
+        <button type="button" class="world-menu-btn" @click="importFile?.click()">Spielstand importieren</button>
+        <input ref="importFile" type="file" accept=".json,application/json" hidden @change="handleWorldFile" />
+      </footer>
+      <form v-if="generatorOpen" class="world-generator" @submit.prevent="generateWorld" @input="replaceGenerated = false">
+        <label>Wasseranteil <output>{{ generatorSettings.water }} %</output>
+          <input v-model.number="generatorSettings.water" type="range" min="0" max="70" />
+        </label>
+        <label>Hügeligkeit <output>{{ generatorSettings.hills }} %</output>
+          <input v-model.number="generatorSettings.hills" type="range" min="0" max="100" />
+        </label>
+        <label>Seed
+          <input v-model.number="generatorSettings.seed" type="number" min="0" max="2147483647" step="1" required />
+        </label>
+        <button type="button" class="world-menu-btn" @click="generatorSettings.seed = Math.floor(Math.random() * 2147483648); replaceGenerated = false">Zufälliger Seed</button>
+        <p v-if="replaceGenerated" class="world-import-status" role="status">Die neue Karte ersetzt deine bisherige eigene Karte.</p>
+        <button type="submit" class="world-menu-btn">{{ replaceGenerated ? 'Eigene Karte ersetzen' : 'Welt erzeugen' }}</button>
+      </form>
+      <p v-if="importMessage" class="world-import-status" role="alert">{{ importMessage }}</p>
+      <div v-if="replacePreset" class="world-import-status" role="status">
+        <p>{{ WORLD_PRESETS.find(preset => preset.id === replacePreset)?.name }} hat hier bereits einen Spielstand. Der Import ersetzt ihn.</p>
+        <button type="button" class="world-menu-btn" @click="applyImport">Spielstand ersetzen</button>
+        <button type="button" class="world-menu-btn" @click="replacePreset = null">Abbrechen</button>
+      </div>
+    </dialog>
   </div>
 </template>

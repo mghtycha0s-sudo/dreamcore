@@ -1,8 +1,15 @@
 import * as THREE from 'three';
 import { createRng } from '../utils/prng';
+import { surrealMode } from './surrealFlag';
 
 const DRIFT_ORB_COUNT = 16;
 const STARDUST_COUNT = 260;
+// The "Original" drifting lights; keep these when the A/B toggle is retired.
+const ORIGINAL_DRIFT_ORB_TRANSPARENT = false;
+const ORIGINAL_DRIFT_ORB_OPACITY = 1;
+/** Colour factor: brightness + uGlow * glowBoost * pulse. */
+const ORIGINAL_DRIFT_ORB_BRIGHTNESS = 1.4;
+const ORIGINAL_DRIFT_ORB_GLOW_BOOST = 2.2;
 
 export interface AtmosphereLook {
   orbGlow: number;
@@ -123,6 +130,18 @@ export class AtmosphereParticles {
     this.dustUniforms.uTime.value = elapsed;
     this.dustUniforms.uDrift.value = drift;
 
+    // Surreal-Test: a see-through glimmer by day, a calm glow (under bloom) at night
+    const calm = surrealMode();
+    const shine = THREE.MathUtils.smoothstep(this.orbGlow, 0.12, 0.6);
+    const material = this.orbMesh.material as THREE.MeshBasicMaterial;
+    const transparent = calm ? true : ORIGINAL_DRIFT_ORB_TRANSPARENT;
+    if (material.transparent !== transparent) {
+      material.transparent = transparent;
+      material.depthWrite = !transparent;
+      material.needsUpdate = true;
+    }
+    material.opacity = calm ? 0.3 + 0.55 * shine : ORIGINAL_DRIFT_ORB_OPACITY;
+
     const speed = 0.04 + drift * 0.08;
     for (let i = 0; i < this.orbSeeds.length; i++) {
       const o = this.orbSeeds[i];
@@ -133,7 +152,8 @@ export class AtmosphereParticles {
       const pulse = 0.85 + 0.15 * Math.sin(elapsed * 0.9 + o.phase * 2);
       this.orbMatrix.makeScale(o.r * pulse, o.r * pulse, o.r * pulse).setPosition(x, y, z);
       this.orbMesh.setMatrixAt(i, this.orbMatrix);
-      this.orbColor.copy(o.color).multiplyScalar(1.4 + this.orbGlow * 2.2 * pulse);
+      this.orbColor.copy(o.color).multiplyScalar(calm ? 0.9 + 0.25 * shine
+        : ORIGINAL_DRIFT_ORB_BRIGHTNESS + this.orbGlow * ORIGINAL_DRIFT_ORB_GLOW_BOOST * pulse);
       this.orbMesh.setColorAt(i, this.orbColor);
     }
     this.orbMesh.instanceMatrix.needsUpdate = true;

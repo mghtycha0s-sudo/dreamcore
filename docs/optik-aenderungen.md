@@ -119,3 +119,890 @@ und in `src/engine/AdjacencyResolver.ts` die Felder `penthouseOnShop` und die La
 | Kante zwischen zwei Geschossen | dunkler Rahmenstreifen 0,021 hoch | heller Steinstreifen (Sockelfarbe `0xe8dbc4`) 0,05 hoch, 0,012 vorstehend |
 | Oberkante unter dem Dach | dunkler Rahmenstreifen | heller Gesimsstreifen 0,036 hoch |
 | Oberkante, wenn noch etwas daraufsteht | dunkler Rahmenstreifen | unverändert |
+
+## 6. Test-Looks: Hausfarben, Zypressen, Terrassenwände
+
+> **Entschieden, alle drei Schalter entfernt:**
+> - Hausfarben: die neuen Töne sind fester Standard (siehe 6a).
+> - Zypressen und Kiefern: **dunkel**. Hell machen ohne Schalter: in `src/engine/builders/natureBuilder.ts` `LIGHT_CONIFERS = true` setzen (wirkt auf Hain und Wiesenbäume, Werte siehe 6b).
+> - Felsnadeln und Findlinge am Rand: **fest hell** `0xc4aab8` (in `InstancedPropManager.ts`, vorher `0x7d7a8a`), unabhängig von den Zypressen.
+> - Terrassenwände: **dunkel**; der Code für helle Terrassen (`uRockLift`) ist entfernt. Wiederherstellen: in `dreamTerrainShader.ts` nach `vec3 rock = …` die Zeile `rock = mix(rock, vec3(0.56, 0.40, 0.45) * (0.8 + 0.4 * rockTex.g), inPlayable);` einfügen.
+>
+> Die Abschnitte unten beschreiben den früheren Stand mit Schaltern.
+
+Drei Schalter im Atmosphäre-Panel. „Neue Hausfarben“ ist standardmäßig **an**, die anderen **aus**. Ausgeschaltet sieht alles genau aus wie vorher; die Einstellung wird wie die anderen Grafik-Schalter gespeichert (`dreamcore_graphics_v1`). Umschalten wirkt sofort, ohne Neuladen.
+
+| Schalter | Option | was sich ändert |
+|---|---|---|
+| Neue Hausfarben | `vividHouses` | Farbpalette der Wohnmodule (und damit verschmolzener Läden und Penthouses über Häusern) |
+| Helle Zypressen | `lightConifers` | Zypressen und Kiefern auf der Wiese, im Hain, am Weg und auf Schwebefelsen; Felsnadeln und Findlinge am Rand |
+| Helle Terrassen | `lightTerraces` | steile Terrassenwände innerhalb der Baufläche (der Inselrand bleibt dunkel) |
+
+### 6a. Neue Hausfarben (`src/engine/builders/houseModuleBuilder.ts`, `buildingBuilders.ts`)
+
+> **Stand jetzt: fester Standard, Schalter entfernt.** Die neuen Töne gehören fest zur Palette (`WALL_COLORS` = alte acht + Himmelblau, Fliederblau, Aqua; Familien alt + neu). `vividHouses`, `houseTonesEnabled` und `setVividHouseWalls` gibt es nicht mehr. Zurück zur alten Palette: in `houseModuleBuilder.ts` `WALL_COLORS = OLD_WALL_COLORS` und `families = OLD_WALL_FAMILIES` setzen. Die Beschreibung des früheren Schalters steht unten zum Nachlesen.
+
+Alle alten Pastelltöne bleiben; dazu kommen drei kühle Pastelltöne. Weil die Palette dann länger ist, würfelt jedes Haus seine Farbe neu aus: Häuser können also eine andere (alte oder neue) Farbe bekommen als vorher. Umschalten baut die Gebäude neu auf. Ausgeschaltet ist die Palette genau die alte, jedes Haus hat wieder seine alte Farbe.
+
+| neuer Ton | Wert |
+|---|---|
+| Himmelblau | `0x95c3ec` |
+| Fliederblau | `0xa3aef0` |
+| Aqua | `0x8fd6d0` |
+
+| Palette | alt | mit Schalter an |
+|---|---|---|
+| Einzelhäuser (`wallColors()`) | Mint, Senf, Pfirsich, Rosa, Flieder, Koralle, Lachs, Rosé | dieselben acht + Himmelblau, Fliederblau, Aqua |
+| Häuserreihen (Familien) | 4 Familien aus Pfirsich, Rosa, Senf, Koralle, Lachs, Flieder, Rosé, Aprikose, Mint | dieselben 4 + `[Himmelblau, Pfirsich, Flieder, Senf]`, `[Fliederblau, Mint, Rosa, Aprikose]`, `[Aqua, Koralle, Fliederblau, Pfirsich]` |
+
+Hauswände nutzen dafür `houseWallMaterial(farbe, richtungCreme)` statt `pastelMaterial` (gleiche Farbe, eigener Materialcache). Obere Geschosse werden wie vorher bis zu 30 % Richtung Creme aufgehellt (früher in 1/24-Stufen gerundet, jetzt in 5-%-Stufen; der Unterschied ist nicht sichtbar).
+
+Verlauf: Erster Versuch („Kräftige Hausfarben“) hat alle Töne gesättigt und Lachs, Rosé, Aprikose ersetzt; das war weniger pastellig und Orange fehlte. Jetzt werden die neuen Töne nur ergänzt. Der Schalter ist standardmäßig an.
+
+### 6a2. Satte Hausfarben (entfernt)
+
+Gab es kurz als eigenen Schalter (`saturatedHouses`, Tabelle `SATURATED_WALLS` in `buildingBuilders.ts`, Materialien wurden live umgefärbt). Wieder entfernt, weil es zu satt und zu wenig traumhaft wirkte. Die Werte zum Wiederherstellen:
+
+| Ton | pastell | satt |
+|---|---|---|
+| Mint | `0xa9dcc0` | `0x86d6ae` |
+| Senf | `0xeccb6a` | `0xf3c845` |
+| Pfirsich | `0xf5ad84` | `0xf69a63` |
+| Rosa | `0xf3a7bb` | `0xf48fb0` |
+| Flieder | `0xc9b6e4` | `0xb398ea` |
+| Koralle | `0xf1907e` | `0xec735f` |
+| Lachs | `0xf7b49d` | `0xf79c7c` |
+| Rosé | `0xe98fae` | `0xe7779e` |
+| Aprikose | `0xf8a467` | `0xf89148` |
+| Himmelblau | `0x95c3ec` | `0x7cb4ee` |
+| Fliederblau | `0xa3aef0` | `0x8c9af0` |
+| Aqua | `0x8fd6d0` | `0x6ccfc6` |
+
+Dafür gibt `ensembleWallColor` den Palettenton jetzt genau zurück (vorher auf 1/24 gerundet, sichtbar kein Unterschied).
+
+### 6b. Helle Zypressen
+
+| Stelle | alt | neu (Schalter an) |
+|---|---|---|
+| Wiesenbäume (`InstancedPropManager.ts`, Material `treeMat`) | Materialfarbe 1, 1, 1 | Multiplikator 3 / 2,3 / 2,8 (linear) auf die Instanzfarben |
+| Hain-Grüns (`natureBuilder.ts`) | `0x234f39`, `0x1b4231`, `0x2e5c3e`, `0x31503a` | `0x467b65`, `0x3b6d5b`, `0x51866b`, `0x537b65` |
+| Felsnadeln und Findlinge (`InstancedPropManager.ts`, Material `rockMat`) | `0x7d7a8a` | `0xc4aab8` (heller Rosé-Flieder-Stein) |
+
+Erster Versuch war heller (Multiplikator 5,5 / 4 / 5, Grüns `0x6aa892` …); auf Wunsch auf etwa die Mitte zwischen alt und hell zurückgenommen.
+
+### 6c. Helle Terrassen (`src/engine/shaders/dreamTerrainShader.ts`, Uniform `uRockLift`)
+
+| | alt | neu (Schalter an) |
+|---|---|---|
+| Fels an steilen Flächen in der Baufläche | Felstextur × `0.46, 0.44, 0.52` | gedämpfter Rosenstein `0.56, 0.40, 0.45` × (0,8 + 0,4 × Textur) |
+
+Erster Versuch war heller (`0.80, 0.58, 0.62`); auf Wunsch dunkler.
+
+### Ganz entfernen
+
+Schalter aus lassen reicht. Zum Ausbauen: die drei Einträge in `DEFAULT_GRAPHICS_OPTIONS` und die drei `case`-Zweige in `SceneManager.setGraphicsOption`, die drei Einträge in `graphicsControls` (`HudOverlay.vue`), `houseTonesEnabled`/`houseWallMaterial`/`setVividHouseWalls` und die neuen Paletten-Einträge (zurück zu `pastelMaterial` in `houseModuleBuilder.ts`, `shopModuleBuilder.ts`, `penthouseBuilder.ts`), `GROVE_LIGHT`/`setLightConifers` und `uRockLift`.
+
+## 7. Tooltip über dem Gebäude
+
+Der Tooltip beim Überfahren lag am unteren Gebäuderand und wurde um 135 % seiner Höhe nach oben verschoben; er deckte damit das Gebäude selbst ab.
+
+| | alt | neu |
+|---|---|---|
+| Anker Gebäude (`SceneManager.emitBuildingTooltip`) | Unterkante, vorne rechts, +34 px | Mitte auf Dachhöhe (gemessene Gebäudehöhe), −12 px |
+| Anker Träumer | Füße, +30 px | 0,28 über den Füßen, −8 px |
+| CSS `.floating-world-tooltip` (`src/style.css`) | `translate(-50%, -135%)` | `translate(-50%, -100%)`: Unterkante des Tooltips auf dem Anker |
+| Begrenzung oben | 50 px | 110 px (unter der oberen Leiste) |
+
+## 8. Riesenrad neu und Großes Riesenrad
+
+`buildFerrisWheel` in `src/engine/builders/parkBuilders.ts` ist neu gebaut (gemeinsame Funktion `buildWheel(seed, big)`); dazu kommt `park_ferris_wheel_large` „Großes Riesenrad“ (4×3) im Vergnügungspark.
+
+| Teil | alt | neu |
+|---|---|---|
+| Farben | kräftige Lackpaletten (Koralle/Aqua/Aprikose, Pink/Navy/Aqua, Aprikose/Lila/Koralle) | drei Pastellstile `WHEEL_STYLES`: cremeweißer Kranz mit rosa, himmelblauem oder mintgrünem Akzent; Gestell flieder, rosé oder pfirsich |
+| Sockel | dunkelblaue Platte (`NAVY`) | helles Deck mit rosigem Rand, Einstiegsbühne, zwei Stufen |
+| Gestell | vier dicke Stützen | zwei schlanke A-Böcke mit je zwei Querstreben, Achse |
+| Radkranz | ein Ring je Seite, gerade Speichen, 20 Lampen | Ring + Innenring in Akzentfarbe, Zickzack-Fachwerk, Querstreben zwischen beiden Ringen, Lichterkette mit 2 Lampen je Gondel und Seite |
+| Nabe | Lack-Ellipsoid | Scheibe mit Blütenkranz aus sechs Lackperlen und Licht |
+| Gondeln | 10 Kugeln außen vor dem Rad | 10 hängende Kabinen zwischen den Ringen: Kuppeldach mit Lämpchen, vier Pfosten, halbhohe Brüstung (Fahrgäste sichtbar), Farben reihum aus sechs Pastelltönen |
+| Fahrgäste | in jeder zweiten Gondel | klein: jede zweite; groß: jede |
+| Extras | – | Kassenhäuschen mit Kegeldach, zwei Laternen an der Bühne |
+| Größe | Radius 1,15, Nabe 1,57 hoch | klein Radius 1,12, Nabe 1,62; groß Radius 1,72, Nabe 2,28, 16 Gondeln, dreht langsamer |
+
+Zurück zum alten Rad: `git checkout 721de4c -- src/engine/builders/parkBuilders.ts` (setzt nur diese Datei zurück; danach den Eintrag `park_ferris_wheel_large` aus `buildingRegistry.ts` und `AdjacencyResolver.ts` entfernen).
+
+## 9. Hausvariante per Klick, mit Farbe
+
+- Ein ausgewähltes Wohnmodul noch einmal anklicken wechselt seine Variante, wie bei anderen Gebäuden (vorher passierte nichts; Umschalt+Klick geht weiter). Bei Läden wechselt so die Ladenart.
+- Dabei wechselt auch die Farbe, und zwar nur bei diesem einen Haus: neues Feld `colorShift` am Gebäude (zählt die Klicks). Der `AdjacencyResolver` legt am Ende von `classifyEnsemble` für jedes Haus `wallTone` fest: den bisherigen Ton des Verbunds, oder nach einem Klick reihum einen Ton aus der Hauspalette, den kein direkter Nachbar (N/O/S/W im selben Verbund) trägt. Läden und Penthäuser auf oder neben dem Haus übernehmen diesen Ton (`hostTone`).
+- Der Seed des Verbunds ist `min(seed − colorShift)`: ein Klick erhöht Seed und `colorShift` gemeinsam, so bleibt der Verbund-Seed stabil, auch wenn das Haus mit dem kleinsten Seed angeklickt wird (vorher färbte sich dann der ganze Verbund um).
+- Bestehende Häuser haben kein `colorShift` und behalten ihre Farbe. Zurück zum Verbund-Wechsel (alle Häuser eines Verbunds färben gemeinsam um): in `classifyEnsemble` den `wallTone`-Block entfernen und den Seed wieder als `Math.min(...seeds) + Summe(colorShift) * 7919` bilden.
+- Glashallen und „Glas & Wohnen“ (unten eine Glashalle) können jetzt ebenfalls per Klick die Variante wechseln (`supportsVariantCycle` an `glass_hall`).
+
+## 10. Karussell neu
+
+`buildParkCarousel` in `src/engine/builders/parkBuilders.ts` ist neu gebaut, Größe bleibt 2×2.
+
+| Teil | alt | neu |
+|---|---|---|
+| Farben | kräftige Lackpaletten (Koralle/Aqua/Aprikose usw.), Sockel dunkelblau | drei Pastellstile `CAROUSEL_STYLES`: Rosa, Himmelblau oder Mint mit Creme gestreift, Säule flieder/rosé/pfirsich, heller Sockel mit rosigem Rand |
+| Dach | flacher Kegel in einer Farbe, 20 Lampen | steileres Zeltdach mit 12 Streifen, goldener Rand, Bogen-Volant mit einer Lampe je Bogen (24), Krone mit Kugel, goldener Spitze und Licht |
+| Fahrgäste | 6 Schaukeln an Seilen | 8 galoppierende Pferdchen auf goldenen Stangen (wippen auf und ab) und innen 4 Mondsichel-Sitze, insgesamt 12 Plätze |
+| Säule | einfacher Zylinder | Säule mit drei Cremeringen und Lichterkranz unter dem Dach |
+| Drehen | nur der Schaukelring | ganzer Boden mit Dach dreht, etwas langsamer (0,32 statt 0,37) |
+
+Zurück zum alten Karussell: `git checkout 721de4c -- src/engine/builders/parkBuilders.ts` (setzt dabei auch das Riesenrad zurück, siehe Abschnitt 8).
+
+## 11. Traumkapelle (neu)
+
+Neues Gebäude `dream_chapel` „Traumkapelle“ (Dekorationen, 2×3, Eingang an der Turmseite), Code in `src/engine/builders/chapelBuilder.ts`, eingetragen in `buildingRegistry.ts` und `AdjacencyResolver.ts` (`dream_chapel: S`). Ändert nichts an bestehenden Gebäuden.
+
+- Kirchenschiff mit steilem Satteldach, runder Apsis hinten, Strebepfeilern und je vier hohen Bogenfenstern aus Buntglas; vorn eine Fensterrose aus sechs farbigen Blättern.
+- Glockenturm vor dem Schiff: offene Tür mit warmem Licht, zwei Laternen, Glockenstube mit einer Glocke ohne Klöppel, die lautlos schwingt; Turmspitze mit leuchtender Kugel. Keine religiösen Symbole.
+- Drei Stile (Rosé/Flieder, Himmelblau, Creme/Mint), umschaltbar per Klick.
+- Buntglas (`stainedGlass`): eigenes Material, tags leicht schimmernd, nachts von innen leuchtend (Faktor `0.22 + smoothstep(0.12, 0.6, uGlow) * 0.75`; höher wirkt es weiß überstrahlt).
+- Innen acht Plätze auf Bänken: Träumer gehen manchmal hinein und setzen sich (Ziel wie Sehenswürdigkeiten).
+
+Entfernen: Datei löschen und die beiden Einträge herausnehmen.
+
+## 12. Traum-Bloom nachts schwächer
+
+Nachts war der Bloom zu stark, tagsüber passt er. Geändert in `src/engine/dreamMoods.ts` (nur die Stimmungs-Keyframes, der Tag bleibt gleich):
+
+| Stimmung | vorher | jetzt |
+|---|---|---|
+| Dämmerung (`DUSK.bloomStrength`) | 0.55 | 0.45 |
+| Nacht (`NIGHT.bloomStrength`) | 0.75 | 0.42 |
+
+Rückgängig: die beiden Werte in `dreamMoods.ts` zurücksetzen (sie tragen den Kommentar „see docs 12“).
+
+## 13. Schwimmbad (neu)
+
+Neue Kategorie **Schwimmbad** in der Bauleiste. Rutschenturm, Rutschenrinne, Rutschenröhre, beide Auslaufbecken, Spiralrutsche und Wellenrutschen sind aus „Vergnügungspark“ hierher umgezogen (nur `category: 'pool'` in `buildingRegistry.ts`, sonst unverändert).
+
+Neue Bauteile in `src/engine/builders/poolBuilders.ts`:
+
+| Teil | Aussehen |
+|---|---|
+| **Becken** (`pool_basin`, Pinsel wie Wege) | Im Boden versenkt wirkendes Becken: Wasserspiegel knapp über der Wiese (`POOL_WATER_Y` 0.03), flacher, breiter Pastellrand (`COPING_W` 0.15, Oberkante 0.052) und eine dunklere Fliesenreihe an der Wasserlinie. Rand nur dort, wo das Becken endet. Erste Fassung war ein erhöhtes Becken (Wand 0.2 hoch, 0.08 dick, Wasser 0.165, Rand 0.13 × 0.035, außen ein Pastellband). Die alten Werte stehen als Kommentar in `poolBuilders.ts`; zum Zurückstellen auch die Rutschenhöhe in `slideNetwork.ts` (`outlet ? 0.16` → 0.26) und bei Spiral- und Wellenrutsche den Punkt bei z 1.45 (0.17 → 0.27) anpassen. Nebeneinanderliegende Kacheln auf gleicher Höhe werden ein Becken, mit einer Farbe für den Rand (Creme, Rosa, Mint oder Flieder, nach dem kleinsten Seed des Beckens). Innenecken bekommen einen Eckpfosten. Wasser: eigener Shader in Weltkoordinaten (nahtlos über alle Kacheln), türkis mit Mosaik und Lichtnetz, nachts von unten leicht beleuchtet, ohne stark zu bloomen. Ab und zu eine Chromleiter oder ein treibender Schwimmring. |
+| **Sprungturm** (`pool_diving_tower`, 1×1) | Zwei Pfeiler in Pastell (Aqua, Rosa oder Flieder), Plattform mit gestreifter Zunge über dem Wasser, Chromgeländer, Leiter, Wimpel mit Lampe, seitlich ein federndes Sprungbrett. Dreht sich selbst zum Becken. |
+
+Rutschen ins Becken (`slideNetwork.ts`, `parkBuilders.ts`):
+- Eine frei gebaute Rutsche (Turm + Rinne/Röhre), deren Ende an ein Becken grenzt, mündet dort hinein (bevorzugt geradeaus) und das Wasser läuft. An der Einmündung schäumt weißes Wasser. Die Träumer gleiten bis aufs Wasser.
+- Spiralrutsche und Wellenrutschen: Grenzt an ihrer Auslaufseite (Süden, beim Drehen entsprechend) ein Becken, entfällt ihr eigenes Becken und die Rutsche führt über den Rand ins Schwimmbad.
+
+Rückgängig: `src/engine/builders/poolBuilders.ts` löschen und die Einträge `POOL_TILE`/`DIVING_TOWER` in `buildingRegistry.ts`, `BRUSH_TOOLS` (`worldState.ts`), den Tab „Schwimmbad“ in `HudOverlay.vue`, den Pool-Block in `AdjacencyResolver.ts` und den Abschnitt `outlet`/`sink` in `slideNetwork.ts` entfernen. Spiral- und Wellenrutsche: Zweig `intoPool` in `parkBuilders.ts` entfernen.
+
+## 14. Bahnübergang (Gleis über Weg)
+
+Gleise dürfen Wege kreuzen: Ein Bahngleis auf einem Traum-Pfad oder ein Pfad über einem Gleis macht aus der Kachel einen **Bahnübergang**. Beide Teile bleiben erhalten (der Weg liegt in `coveredPaths` des Gleises, wie bei Bank und Parktor); der Zug fährt unverändert, die Träumer queren die Schienen.
+
+Aussehen (`layCrossing` in `src/engine/builders/railBuilders.ts`, Pflaster über `addPaving` aus `dreamPathBuilder.ts`):
+- Das Weg-Pflaster läuft unter den Schienen durch; Bordstein nur dort, wo der Weg an der Kachelkante endet.
+- Zwischen und neben den Schienen liegen helle Platten (`0xb9a9ae`) auf Schienenhöhe.
+- An beiden Kanten, wo die Schienen das Pflaster verlassen, laufen Warnstreifen in Creme und Koralle.
+- Vier kleine Warnpfosten (Creme, korallenes Band, leuchtende Kuppe) an den Ecken, nachts schwaches Licht.
+- Läuft die Strecke an dieser Stelle auf dem Viadukt, fährt sie einfach über den Weg: Pflaster darunter, keine Platten, keine Pfosten, kein Pfeiler.
+
+Regeln (`railPlacementProblem` in `railNetwork.ts`, mit deutschen Hinweistexten): nur gerade Gleise im rechten Winkel zum Weg. Eine Kurve auf dem Weg oder ein Gleis, das längs auf einem Weg läuft, wird abgelehnt; Bahnhöfe stehen nicht auf Wegen. Zu Fuß geht man nur quer über die Schienen (`crossingPathSides`, wirkt auf Wegenetz und Anschluss der Nachbarpfade); Treppen führen nicht zu einem Übergang.
+
+Abriss: Klick nimmt das Gleis weg (der Weg bleibt), **Umschalt + Klick** nimmt den Weg weg (das Gleis bleibt). Alte Spielstände laden unverändert, nur der Pfad-Speicher der Gleise ist neu.
+
+Rückgängig: `layCrossing` samt dem Zweig `ctx?.railCrossing` in `buildRailTrack` entfernen, `railCrossing` in `AdjacencyResolver.ts` und den `export` vor `addPaving` zurücknehmen. Soll das Kreuzen komplett verboten sein, `RAIL_TRACK` in `coversPaths` (`worldState.ts`) und in `isPathTile` (`buildingRegistry.ts`) streichen.
+
+## 15. Glasbahnhof pastellig und warm leuchtend
+
+Der Bahnhof (`rail_station`) mit Glashalle war ein dunkelgraues Käfig-Tonnengewölbe, nachts fast schwarz. Jetzt ist er ein pastelliger Glaspalast im Stil der Häuser, der Traumkapelle und der Glashallen. Geändert sind nur `src/engine/builders/stationArchitecture.ts` und die Funktion `buildRailStation` in `src/engine/builders/railBuilders.ts`. Fußabdruck, Drehung, Gleise, Bahnsteig, Zug, Haltepunkte und Sitzanker sind unverändert (der Zug hält und nimmt Träumer mit wie zuvor). Weil auch die angebaute Glashalle (`glassHallBuilder.ts`, Bahnhofshalle) dieselben Hilfsfunktionen nutzt, bekommt sie das neue Gewölbe, die Farben und das Glas automatisch mit; dort ist keine Datei angefasst.
+
+| Teil | alt | neu |
+|---|---|---|
+| Eisenwerk (`stationFrame`) | dunkles Grün `0x465b57` | Pastellmint `0xb7dccb` |
+| Messing (`stationBrass`) | Bronze `0xa58c65` | Champagnergold `0xe3c27f` |
+| Stein/Boden (`stationStone`) | Grau-Rosa `0xc9bec0` | Perlrosa `0xf3e3dd` |
+| neue Farben | – | `stationRose` `0xf1bdcd`, `stationLilac` `0xcfbcee`, `stationCream` `0xfaf0de` |
+| Material der Farben | `pastelMaterial` | eigenes Material `lit()`: wie `pastelMaterial` (Stuck, Wolkenschatten), dazu ein warmer Eigenglanz, der mit `uGlow` aufzieht (`smoothstep(0.2, 0.75, uGlow) * 0.4`), damit das Eisenwerk nachts nicht schwarz wird |
+| Glas (`stationGlazing`) | `createRibbedGlass(..., station = true)`: graugrün, gerippt, `alpha 0.15 + 0.30 * grazing` | eigener Shader: tags luftiger Schleier von Himmelblau zu Rosé (`alpha 0.10 + 0.26 * fres + 0.05 * sheen`), nachts warmes Bernstein/Rosé von innen (`alpha 0.20 + 0.28 * fres + 0.08 * sheen`); keine Rippen mehr |
+| Rippen im Gewölbe | je ein Rohr, Radius 0.014 | Rohr Radius 0.016/0.017 (Mitte mint, Fugenrippen golden) plus zweiter, tieferer Bogen und Zickzack-Fachwerk; goldene Perlen auf dem Mittelbogen |
+| Firstpfette / Traufen | gleiche dunkle Balken | Traufen mint (0.03 stark), Firstbalken golden (0.02), zwei goldene Knospen auf dem First |
+| Traufkante | glatt | rosa Bogenfries (8 Bögen je Seite, `stationScallops`) mit einer Lichterkette: je Bogen eine Lampe (`sharedLampMaterial`) |
+| Giebel am offenen Ende | nur Glasfläche (in der Halle) beziehungsweise offen (am Bahnhof) | am Bahnhof jetzt auch verglast; Rosette (Goldring, Rosenring, acht Speichen mit Perlen), goldener Zapfen oben, Lichterkette am Bogen (`addStationGableTrim`) |
+| Säulen (4 Ecken) | eckiges dunkles Pfostenstück, Sockel aus Bahnsteigmaterial | runde Säule auf gestuftem Sockel (Perlrosa/Rosé), goldenes Kapitell mit Deckplatte (`addStationColumn`) |
+| Arkadenbögen | – | Zierbogen (Creme, goldener Schlussstein und Perlen) mit Balken zwischen den Säulen auf jeder Seite, an der keine Halle angebaut ist (`addStationArcade`); Durchfahrt der Bahn bleibt frei (Scheitel 0.54, Zug 0.33) |
+| Laternen | nur die Lampen der Park-Variante | zwei Hängelaternen im Gewölbe (Schnur, goldene Kappe, leuchtende Glaskugel, Tropfen, `addStationLantern`) |
+| Uhr am Bahnsteig | schwebte unter dem Gewölbe an einer 6 cm kurzen Schnur | hängt an einer goldenen Stange von der Pfette (Gewölbe) oder weiter an der kurzen Schnur (flaches Dach); Goldrand, cremefarbenes Zifferblatt (Position im Gewölbe Querabstand 0.29 oder 0.34 statt 0.24) |
+| Uhrenturm | grüner Kasten, Kupfer-Pyramide, Zeiger grün | Rosé-Sockel, Creme-Schaft mit Mint-Pilastern und Fialen, vier Zifferblätter mit rosa Punkten statt Ziffern und pflaumenfarbenen Zeigern, Glockenstube mit vier leuchtenden Bogenfenstern, fliederfarbene Zwiebelkuppel mit Goldring, Kugel und Wetterfahne |
+| Bank | rosa Sitz mit niedriger Lehne | rosa Sitz mit Eisenwangen und goldenen Knäufen, zwei Lehnenlatten; im Bahnhof mit Halle/ohne Hochbahnsteig eine zweite Bank bei +0.24; je ein Blumentopf (flieder, drei Blüten) bei ±0.41 |
+| Bahnsteigkante | Gelb `0xf2e3a8` | Honiggelb `0xf6dca0` |
+| flaches Dach (ohne Halle) | grüngraue Platte `0x798e89`, violette Pfosten `0x6d5f86`, Bahnsteig `0xe8d8c8` | Flieder-Platte mit zwei Cremestreifen und goldenem Mittelstreifen, rosa Bogenfries mit Lichterkette (9 Bögen), goldene Kugeln auf den Pfosten (Pfosten pastellflieder `0xc3b2e0`, Rosé-Fuß), zwei Hängelaternen, Bahnsteig `0xf0dfd4` |
+| Nachtlicht | nur mit Park-Eingang | zusätzlich für jeden Bahnhof ein warmes Nachtlicht (`nightLightOffset`, Farbe `0xffc49b`, Priorität 1.2 mit Halle, 0.8 ohne), wenn nicht der Park-Eingang schon eines setzt |
+
+Zeichenaufrufe: die Dinge laufen weiter über `StaticGeometryBatcher`; neue Materialien sind `stationRose`, `stationLilac`, `stationCream` (je ein Aufruf mehr pro Bahnhof), die Glasfläche bleibt ein Mesh (Dach und Giebel werden zusammengelegt).
+
+Rückgängig: Der Stand vor dieser Änderung (Glasbahnhof mit dunklem Gewölbe) war nie committet, `stationArchitecture.ts` ist sogar eine neue, unversionierte Datei. Deshalb steht der alte Code unten. Beides zurückspielen, danach `npx tsc --noEmit`:
+
+1. `src/engine/builders/stationArchitecture.ts` komplett durch den alten Inhalt unten ersetzen.
+2. In `railBuilders.ts` in `buildRailStation` die Stellen aus dem zweiten Block zurücksetzen (Import in Zeile 8, Materialien, Dach-/Gewölbezweig, Lampenband/Uhr/Bank). Die neuen Imports (`mergeGeometries`, `addStationArcade` usw.) dabei entfernen. `git checkout 721de4c -- src/engine/builders/railBuilders.ts` geht hier nicht: Das ist der Stand vor der Bahnhofshalle, und es würde auch die Gleiskreuzungen (Abschnitt 14) wieder entfernen.
+
+<details><summary>Alter Inhalt von <code>stationArchitecture.ts</code></summary>
+
+```ts
+import * as THREE from 'three';
+import { createRibbedGlass } from '../shaders/architectureGlass';
+import { dreamFxUniforms, pastelMaterial, type StaticGeometryBatcher } from './buildingBuilders';
+
+export const STATION_EAVE = 0.59;
+export const STATION_HALF_WIDTH = 0.48;
+const CROWN = 0.29;
+
+export const stationFrame = () => pastelMaterial(0x465b57);
+export const stationBrass = () => pastelMaterial(0xa58c65);
+export const stationStone = () => pastelMaterial(0xc9bec0);
+
+let glass: THREE.ShaderMaterial | undefined;
+export function stationGlazing(): THREE.ShaderMaterial {
+  return glass ??= createRibbedGlass(dreamFxUniforms.uTime, dreamFxUniforms.uGlow, true);
+}
+
+function profile(across: number): number {
+  return CROWN * Math.cos(across / STATION_HALF_WIDTH * Math.PI / 2);
+}
+
+/** Identical geometry at the seam for the concourse and the platform roof. */
+export function stationVault(batch: StaticGeometryBatcher, side: number, ribAt: number[]): THREE.PlaneGeometry {
+  const axisX = side % 2 !== 0;
+  const point = (across: number, along: number) => {
+    const y = STATION_EAVE + profile(across);
+    return axisX ? new THREE.Vector3(along, y, across) : new THREE.Vector3(across, y, along);
+  };
+  const roof = new THREE.PlaneGeometry(STATION_HALF_WIDTH * 2, 1, 16, 4);
+  const points = roof.attributes.position;
+  for (let i = 0; i < points.count; i++) {
+    const p = point(points.getX(i), points.getY(i));
+    points.setXYZ(i, p.x, p.y, p.z);
+  }
+  roof.computeVertexNormals();
+  for (const along of ribAt) {
+    const arch = new THREE.CatmullRomCurve3(Array.from({ length: 17 }, (_, i) =>
+      point(STATION_HALF_WIDTH * (i / 8 - 1), along)));
+    batch.add(along === 0 ? stationFrame() : stationBrass(), new THREE.TubeGeometry(arch, 20, 0.014, 6), {});
+  }
+  for (const across of [-STATION_HALF_WIDTH, -0.29, 0, 0.29, STATION_HALF_WIDTH]) {
+    const thickness = Math.abs(across) === STATION_HALF_WIDTH ? 0.029 : 0.014;
+    batch.add(stationFrame(), new THREE.BoxGeometry(axisX ? 1 : thickness, thickness, axisX ? thickness : 1), {
+      pos: point(across, 0).toArray()
+    });
+  }
+  return roof;
+}
+
+export function stationGable(): THREE.ShapeGeometry {
+  const shape = new THREE.Shape().moveTo(-STATION_HALF_WIDTH, 0);
+  for (let i = 1; i <= 16; i++) {
+    const across = STATION_HALF_WIDTH * (i / 8 - 1);
+    shape.lineTo(across, profile(across));
+  }
+  shape.closePath();
+  return new THREE.ShapeGeometry(shape);
+}
+
+/** A small copper lantern on the ridge, with a dial facing each side of the diorama. */
+export function addStationClockTower(batch: StaticGeometryBatcher): void {
+  const ridge = STATION_EAVE + CROWN;
+  const green = stationFrame(), brass = stationBrass();
+  const copper = pastelMaterial(0x68877d);
+  const dial = pastelMaterial(0xf0e3c9);
+  const box = (mat: THREE.Material, w: number, h: number, d: number, y: number) =>
+    batch.add(mat, new THREE.BoxGeometry(w, h, d), { pos: [0, ridge + y, 0] });
+  box(green, 0.30, 0.078, 0.30, -0.02);
+  box(brass, 0.29, 0.016, 0.29, 0.024);
+  box(green, 0.235, 0.205, 0.235, 0.13);
+  box(brass, 0.267, 0.016, 0.267, 0.238);
+  const dialY = ridge + 0.135;
+  for (let side = 0; side < 4; side++) {
+    const yaw = side * Math.PI / 2;
+    const dx = Math.sin(yaw), dz = Math.cos(yaw);
+    for (const [radius, depth, material] of [[0.091, 0.120, brass], [0.077, 0.127, dial]] as const) {
+      batch.add(material, new THREE.CylinderGeometry(radius, radius, 0.008, 24).rotateX(Math.PI / 2), {
+        pos: [dx * depth, dialY, dz * depth], rot: [0, yaw, 0]
+      });
+    }
+    // Both hands pivot at the dial centre, showing ten past ten.
+    for (const [angle, length] of [[Math.PI / 3, 0.041], [-Math.PI / 3, 0.061]]) {
+      const hand = new THREE.BoxGeometry(0.009, length, 0.004)
+        .translate(0, length / 2, 0).rotateZ(angle).rotateY(yaw);
+      batch.add(green, hand, { pos: [dx * 0.135, dialY, dz * 0.135] });
+    }
+  }
+  const cap = new THREE.CylinderGeometry(0.048, 0.22, 0.101, 4).rotateY(Math.PI / 4);
+  batch.add(copper, cap, { pos: [0, ridge + 0.296, 0] });
+  batch.add(brass, new THREE.SphereGeometry(0.023, 10, 8), { pos: [0, ridge + 0.363, 0] });
+}
+```
+
+</details>
+
+<details><summary>Alter Code aus <code>buildRailStation</code> in <code>railBuilders.ts</code></summary>
+
+```ts
+// ---- imports (line 8) ----
+import { STATION_EAVE, addStationClockTower, stationBrass, stationFrame, stationGlazing, stationStone, stationVault } from './stationArchitecture';
+
+// ---- in buildRailStation: materials ----
+  const platform = station?.halls ? stationStone() : pastelMaterial(0xe8d8c8);
+  const trim = station?.halls ? stationFrame() : pastelMaterial(0x6d5f86);
+  ...
+  batch.add(pastelMaterial(0xf2e3a8), new THREE.BoxGeometry(...size(length, 0.006, 0.03)), { pos: at(centre, 0.2, deckY + 0.003) });
+
+// ---- in buildRailStation: canopy (between the "stairs" block and `if (station) { const back = ...`) ----
+  if (station?.vaultSide !== undefined) {
+    const side = station.vaultSide;
+    const joined = (1 << side) | (station.halls & (1 << ((side + 2) % 4)));
+    const farSide = (side + 2) % 4;
+    const ribs = [0, COASTER_SIDES[side][0] * 0.5 + COASTER_SIDES[side][1] * 0.5];
+    if (!(joined & (1 << farSide))) ribs.push(-ribs[1]);
+    const canopy = new THREE.Mesh(stationVault(batch, side, ribs), stationGlazing());
+    canopy.name = 'Bahnhofshalle';
+    canopy.userData.noAO = true;
+    root.add(canopy);
+    if (ctx?.showStationClock) addStationClockTower(batch);
+    for (const x of [-0.45, 0.45]) {
+      for (const z of [-0.45, 0.45]) {
+        batch.add(trim, new THREE.BoxGeometry(0.033, STATION_EAVE, 0.033), { pos: [x, STATION_EAVE / 2, z] });
+        batch.add(platform, new THREE.BoxGeometry(0.075, 0.085, 0.075), { pos: [x, 0.0425, z] });
+        batch.add(stationBrass(), new THREE.BoxGeometry(0.045, 0.037, 0.045), { pos: [x, STATION_EAVE - 0.035, z] });
+      }
+    }
+  } else {
+    for (const along of [-0.36, 0.36]) {
+      batch.add(trim, new THREE.BoxGeometry(0.025, 0.42, 0.025), { pos: at(along, 0.4, deckY + 0.21) });
+    }
+    batch.add(pastelMaterial(0x798e89), new THREE.BoxGeometry(...size(1.04, 0.035, 0.46)), { pos: at(0, 0.3, deckY + 0.43) });
+    batch.add(trim, new THREE.BoxGeometry(...size(1.06, 0.02, 0.48)), { pos: at(0, 0.3, deckY + 0.405) });
+  }
+
+// ---- in buildRailStation: lamp strip, clock, bench (after the `if (station) { ... }` block, before batch.flushInto(root)) ----
+  batch.add(sharedLampMaterial, new THREE.BoxGeometry(...size(0.6, 0.01, 0.02)), { pos: at(0, 0.3, deckY + 0.39) });
+  // Clock without numbers hanging from the canopy
+  batch.add(trim, new THREE.CylinderGeometry(0.004, 0.004, 0.06, 5), { pos: at(0, 0.24, deckY + 0.37) });
+  const face = new THREE.CylinderGeometry(0.05, 0.05, 0.02, 18);
+  face.rotateX(Math.PI / 2);
+  if (fx !== 0) face.rotateY(Math.PI / 2);
+  batch.add(pastelMaterial(0xfdf6e8), face, { pos: at(0, 0.24, deckY + 0.3) });
+  // Bench
+  const benchAlong = station ? -0.26 : -0.12;
+  batch.add(pastelMaterial(PASTEL.rose), new THREE.BoxGeometry(...size(0.24, 0.02, 0.07)), { pos: at(benchAlong, 0.42, deckY + 0.05) });
+  batch.add(pastelMaterial(PASTEL.rose), new THREE.BoxGeometry(...size(0.24, 0.06, 0.015)), { pos: at(benchAlong, 0.46, deckY + 0.08) });
+```
+
+</details>
+
+## 16. Träumer in Achterbahn, Karussells und Gondeln besser sichtbar
+
+Datei: `src/engine/Dreamers.ts` (nur dort).
+
+- **Fahrgäste größer.** Wer in einem Fahrgeschäft-Sitz (`pose: 'ride'`: Achterbahnwagen, Karussellpferde und Mondsicheln, Kettenkarussell, Teetassen) sitzt, wird mit `RIDER_SCALE = 1.45` gezeichnet (Höhe 0.88 davon, also leicht gedrungen sitzend) statt in normaler Größe. Vorher verschwanden sie fast im Wagen bzw. hinter dem Pferd. Riesenrad-Gondeln (`pod`) bleiben bei 0.8, die Kabine ist nicht höher.
+- **Sitzmatrix aktuell.** Vor dem Zeichnen wird `seat.object.updateWorldMatrix(true, false)` aufgerufen, damit die Figur nicht ein Bild hinter dem bewegten Sitz herhinkt.
+- **Mehr Fahrgäste (Verhalten):** `rideAppeal()` gewichtet Fahrgeschäfte als Ziel stärker (Grundwert 4, plus 1 je Mitfahrer/Wartendem bis 5), `maxOutside()` erlaubt pro Fahrgeschäft etwas mehr Träumer draußen (+1,5, höchstens +6), und die Sitzdauer an ungetakteten Fahrten ist länger (Karussell 22–34 s statt 14–22 s, Gondeln 28–42 s statt 22–34 s).
+
+Rückgängig: in `Dreamers.ts` `RIDER_SCALE` auf `1` setzen (und im Zeichenzweig `if (ride) …` wieder `s * (pod ? 0.8 : 1), s * 0.8` verwenden), `rideAppeal()` auf `return 1` stellen, den `rides`-Zuschlag in `maxOutside()` entfernen und `d.timer` im Fall `'boarding'` wieder auf `22 + this.rng() * 12 : 14 + this.rng() * 8` setzen.
+
+## 17. Okulus-Sanktuarium (neu, 4×4)
+
+Neues Wahrzeichen unter „Dekorationen“ (`oculus_sanctuary`, 4×4, Land), gebaut nach dem Konzeptbild `docs/reference_lodge_temple.webp`. Code: `src/engine/builders/templeBuilder.ts`, Eintrag in `buildingRegistry.ts`, Zugänge auf allen vier Seiten in `AdjacencyResolver.ts` (`oculus_sanctuary: 15`). Ohne Figuren und Sitzplätze. Es ersetzt den kurz ausprobierten „Tempel der Stille“ (`dream_temple`), der nie in einem echten Spielstand stand.
+
+- **Sockel:** drei quadratische Stufen aus mattem Pfirsichstein mit Reliefplatten und kleinen Rautenintarsien, vier Freitreppen an den Achsen und Pflanzkübel an den Ecken.
+- **Pyramide:** ein Trapez mit kreisrundem Loch (`shape.holes`), extrudiert und zur Spitze hin verjüngt, das ergibt eine vierseitige Pyramide mit Tunnel. Dazu ein Rahmen um beide Öffnungen, ein Goldband und ein heller Deckstein. Der Tunnel ist mit einem Zylinder ausgekleidet, der genauso verjüngt ist. Er leuchtet unbeleuchtet türkis und wird an den Öffnungen golden, mit einem langsamen Wirbel. Nachts wird er etwas heller, aber nur knapp bis zur Bloom-Schwelle.
+- **Kugel:** schwebt vorne in der Öffnung, atmet langsam (auf und ab, Leuchtkraft). Mittig im Tunnel wäre sie aus der schrägen Spielkamera verdeckt; zum Zurücksetzen `sphereZ` auf 0.
+- **Varianten per Klick:**
+  1. Türkis-goldene Kugel, Pfirsichstein.
+  2. Korallenrosa Kugel, etwas höher schwebend, mit vier größeren Begleitkugeln über dem Graben.
+  3. Perlmuttweiße, schillernde Kugel in einem langsam drehenden Goldring.
+- **Ringsum:**
+  - ein Säulengang aus vier Bogenreihen, an den Achsen offen
+  - an jeder Öffnung zwei schlanke Obelisken
+  - Zypressen zwischen Säulengang und Graben sowie an den Außenecken
+  - ein spiegelnder Wassergraben mit Steinkanten und vier kleinen Bogenbrücken
+- **Atmosphäre:** sechs Nebelschwaden ziehen langsam über den Graben, und zehn winzige Lichtkugeln schweben darüber.
+- **Leistung:** Statische Teile werden pro Material mit dem `StaticGeometryBatcher` zusammengefasst (Schatten an). Einzeln bleiben nur Wasser, Tunnel, Kugel, Ring, Kugeln und Nebel.
+
+Rückgängig: den Eintrag `oculus_sanctuary` in `buildingRegistry.ts` und `AdjacencyResolver.ts` entfernen und `templeBuilder.ts` löschen.
+
+## 18. Achterbahn als schwebende Pastell-Monorail (Surreal-Test)
+
+Datei: `src/engine/builders/surreal/surrealCoaster.ts` (nur dort). Zu sehen nur, wenn „Gebäude-Redesign“ im Grafikmenü auf „Surreal-Test“ steht; auf „Original“ zeichnet weiter `buildRollerCoaster` aus `parkBuilders.ts`. Typ (`park_coaster`), Größe (4×3), Drehung und Spielstände bleiben gleich, nur das 3D-Bild wechselt.
+
+- **Schiene:** statt rotem Stahlgerüst mit Stützen eine einzige glatte Lackschiene, die ohne jede Stütze in der Luft hängt. Auf ihrem Rücken läuft ein schmaler, leicht leuchtender Gleitstreifen. Die Strecke folgt der alten Runde mit zwei sanften Hügeln (Gipfel je nach Seed 2,05–2,41), etwas weicher geschwungen und in den Kurven leicht nach innen geneigt.
+- **Farben je Seed:** Korallenschiene mit mintfarbenem Streifen, Mintschiene mit korallenem Streifen oder Perlmuttschiene mit korallenen Kapseln. Die Ringe wechseln immer zwischen Koralle und Mint.
+- **Ringe:** sechs schwebende Leuchtringe auf der Strecke, ein feinerer Ring hinter dem Gipfel und ein Tor-Ring direkt vor der Station, durch den der Zug abfährt. Ein langsames Lichtwogen läuft durch alle Ringe (im Shader über die Position, ohne eigene Animation).
+- **Kapseln:** drei perlmuttfarbene bzw. lackierte Lichtkapseln mit fliederfarbenem Sitz, einem Leuchtband darunter (wie ein Schwebelicht) und einem kleinen Halo am Heck; die vordere hat ein Bugleuchten. Sie schweben ein paar Millimeter über der Schiene und atmen leicht auf und ab.
+- **Station:** ein cremefarbenes, schwebendes Oval am Südrand mit leuchtendem Rand, drei Lichtperlen darunter und zwei schlanken Leuchtpfosten. Der Zug hält dort wie beim Original.
+- **Träumer:** dieselbe Station und Taktung wie beim Original (9 s Halt, davon 6,5 s Einstieg, dann eine Runde). Jede Kapsel hat einen Sitz mit `pose: 'ride'` und `gate`, die Fahrgäste gehen zur wartenden Kapsel, sitzen während der Runde darin (mit `RIDER_SCALE`, neigen sich mit) und steigen nach der Rückkehr aus.
+- **Licht:** Ringe, Streifen und Perlen nutzen ein eigenes Leuchtmaterial, das tagsüber nur schwach glimmt und nachts über `dreamFxUniforms.uGlow` heller wird, wie die Kapellenfenster. Es bleibt knapp unter der nächtlichen Bloom-Schwelle.
+- **Leistung:** Alles Statische geht durch den `StaticGeometryBatcher` (vier Meshes: Schiene samt Pfosten, zwei Leuchtfarben, Station). Jede Kapsel hat vier Meshes. In der Teststadt zeigt die Draw-Call-Anzeige 491 statt 484 mit dem Original.
+
+Rückgängig: in `surrealCoaster.ts` den Körper von `buildSurrealCoaster` wieder auf `return buildRollerCoaster(seed);` setzen (mit `import { buildRollerCoaster } from '../parkBuilders';`), oder im Grafikmenü „Gebäude-Redesign“ auf „Original“ stellen.
+
+## 19. Karussell, Traumkapelle und Wassersäule neu (Surreal-Test)
+
+Dateien: `src/engine/builders/surreal/surrealCarousel.ts`, `surrealChapel.ts` und `surrealWaterColumn.ts` (nur dort). Zu sehen nur, wenn „Gebäude-Redesign“ im Grafikmenü auf „Surreal-Test“ steht; auf „Original“ zeichnen weiter `buildParkCarousel` (`parkBuilders.ts`), `buildDreamChapel` (`chapelBuilder.ts`) und `buildWaterColumnMesh` (`liminalBuilders.ts`). Typen (`park_carousel`, `dream_chapel`, `water_column`), Größen, Drehung, Seeds und Spielstände bleiben gleich, nur das 3D-Bild wechselt. Alle drei Varianten kommen aus `seed % 3` (der Varianten-Klick ändert den Seed). Keine Figuren in den Modellen.
+
+**Karussell: liminaler Säulen-Pavillon (2×2)**
+- Statt Zirkusdach mit Pferden ein schlichter runder Pavillon: zwei Sockelstufen, zehn schlanke Pastellsäulen und ein offenes, dreistufiges Ringdach. Darunter läuft ein dünner Leuchtring.
+- In der offenen Mitte kreisen langsam eine Kugel, ein Oktaeder und ein kleiner Edelstein; dazu ein feiner, leicht kippender Ring. Alles über `group.userData.animateRide`.
+- Vier niedrige Bänke innen, je zwei Plätze (`addSeat(..., pose: 'sit')`, Blick zur Mitte). Träumer können also weiter sitzen, aber nicht mehr reiten (keine `ride`-Sitze).
+- Varianten: Flieder und Creme, Koralle und Pfirsich, Himmelblau und Mint (mit anderen Farben für die schwebenden Körper).
+
+**Traumkapelle: Echo-Monolith (2×3)**
+- Statt Giebelkapelle ein hoher, fensterloser Monolith in Rosa, Pfirsich bzw. Korallenrosa auf einem dreistufigen Sockel mit Stufen zur Südseite, wie beim Original-Eingang. Er hat einen Rücksprung im oberen Teil, eine Deckplatte und feine senkrechte Rippen an allen Seiten (an der Vorderseite neben dem Portal ausgespart).
+- Südseite: ein hohes Rundbogenportal mit erhabenem Rahmen, von innen warm orange leuchtend (eigener Shader, tagsüber gedämpft, nachts nur etwas heller, unter der Bloom-Schwelle), mit Schwelle, zwei kleinen Lichtpfosten und weichem Lichtfleck auf dem Vorplatz (`spillMaterial`).
+- „Echo“: rechts und links je zwei niedrigere Platten, die stufenweise abfallen. Über der Spitze schweben ein dünner Ring und eine kleine Kugel.
+- Stil wie `monolith_arch` und `oculus_sanctuary`. Es gibt keine Sitzplätze mehr (die Bänke im Inneren der Kapelle entfallen).
+
+**Wassersäule: gerippter Spiegel-Leuchtturm (1×1, auf Wasser)**
+- Statt Glasröhre mit Wolke ein schlanker Turm wie der Spire-Turm: Fuß im Wasser, drei gerippte Abschnitte aus gestapelten Ringen (je schlanker) mit roségoldenen Spiegelringen dazwischen, Galerie mit Geländer, Laterne und Nadel.
+- An der Spitze schwebt eine warm leuchtende Kugel mit leichtem Auf und Ab. Sie dreht sich langsam (Bänder im Shader machen es sichtbar) und trägt zwei dünne, dazu quer drehende Ringe. Dazu ein warmer Schein auf dem Wasser.
+- Varianten: Rosa (2,6 hoch), Flieder (2,8), Lachs (3,0), mit leicht verschiedener Kugelfarbe.
+
+**Licht und Leistung (alle drei):** Eigene Leucht-Materialien lesen `dreamFxUniforms.uGlow` wie die Kapellenfenster (schwach am Tag, nachts sanft stärker). Statisches geht durch den `StaticGeometryBatcher` und wird pro Material zusammengefasst; einzeln bleiben nur die bewegten Teile und die Leuchtflächen. Nachtlicht je Gebäude wie bei den Originalen.
+
+Rückgängig: in den drei Dateien den Körper der Funktion wieder durch `return buildParkCarousel(seed);`, `return buildDreamChapel(seed);` bzw. `return buildWaterColumnMesh(seed);` ersetzen (mit dem jeweiligen Import aus `../parkBuilders`, `../chapelBuilder`, `../liminalBuilders`). Schneller: im Grafikmenü „Gebäude-Redesign“ auf „Original“ stellen.
+
+## 20. Gebäude-Redesign-Umschalter und Traum-Standard
+
+- **Umschalter:** Im Atmosphäre-Panel gibt es den Knopf „Gebäude-Redesign: Surreal-Test / Original“, Standard ist Surreal-Test. Er ist eine Grafikoption (`surrealRedesign` in `DEFAULT_GRAPHICS_OPTIONS`, gespeichert in `dreamcore_graphics_v1`). Welche Typen anders gezeichnet werden, steht in `src/engine/redesigns.ts`. `SceneManager` holt jeden Builder über `meshBuilder(def)` und nimmt den Modus in den Neubau-Schlüssel auf. Spielstand, Typen, Positionen und Seeds bleiben unberührt, die Original-Builder auch.
+- **Bodennebel** ist jetzt standardmäßig an (`App.vue`, `storedGraphics.mist ?? true`). Wer ihn schon einmal umgeschaltet hat, behält seine Einstellung. Bloom, Traumfarben, Lichtstrahlen und die goldene Stunde waren schon Standard.
+
+Der Schalter selbst steht inzwischen in `src/engine/surrealFlag.ts` (`surrealMode()`), ohne eigene Importe, damit Builder ihn lesen können, ohne einen Import-Kreis über `redesigns.ts` zu bilden. `redesigns.ts` reicht ihn nur weiter.
+
+Rückgängig: in `surrealFlag.ts` `let surreal = false` setzen, oder die Einträge aus `REDESIGNS` nehmen. Für den Nebel `?? false` zurücksetzen.
+
+## 21. Mystisches Riesenrad und Teetassen (Surreal-Test)
+
+Gemeinsame Bausteine in `src/engine/builders/surreal/mysticKit.ts`:
+- der matte Pastellputz der Stadt
+- gerippte Schäfte wie beim Spire-Turm
+- mattes Gold und getöntes Glas (Deckkraft 0.45, leicht schimmernd)
+- ruhige Lichter mit Emissive 1.25
+- drei gedämpfte Paletten: Rosé, Flieder, Pfirsich (Variante per Klick)
+
+- **„Mondrad“** (`surrealFerrisWheel.ts`, für `park_ferris_wheel` und `park_ferris_wheel_large`): Größe, Achse, Gondelzahl und Sitzplätze sind wie beim Original.
+  - Ein breiter, flacher Steinkranz mit Goldkanten.
+  - Goldene Speichen und ein Lichterkranz.
+  - In der Nabe ein Mond, der langsam atmet und nachts etwas heller wird.
+  - Gehalten wird das Rad von zwei gerippten Türmen vor und hinter dem Rad, statt von A-Böcken.
+  - Die Gondeln sind Glaskugeln mit Goldring, in denen man die Träumer stehen sieht.
+  - Statt Laternen kleine gerippte Obelisken an den Ecken des Podests.
+  - Es dreht sich etwas langsamer (0.08 bzw. 0.11 statt 0.1 bzw. 0.14).
+- **„Mondschalen“** (`surrealTeacups.ts`, für `park_teacups`): gleicher Fahrzyklus, gleiche Sitzplätze und gleiches Einsteigen.
+  - Auf einem Steinpodest mit Goldkante und 16 kleinen Lichtern dreht sich ein heller Boden mit Goldringen und fünf Goldstrahlen.
+  - Statt Tassen fünf breite Pastellschalen, die leicht über dem Boden schweben und wippen.
+  - In der Mitte schwebt ein Kristall (Oktaeder) über einem gerippten Sockel, ein schräger Goldring kreist um ihn.
+  - Gerippte Obelisken in den Ecken.
+- `rideCycle` in `flatRideBuilders.ts` ist dafür jetzt exportiert. Sonst ist dort nichts geändert.
+
+Rückgängig: die drei Einträge `park_ferris_wheel`, `park_ferris_wheel_large` und `park_teacups` aus `REDESIGNS` in `redesigns.ts` nehmen.
+
+## 22. Tempel-Vorschläge A und B (neu, 3×3)
+
+Zwei einfachere Tempel, die die Formensprache des Spire-Turms aufnehmen (`src/engine/builders/templeProposals.ts`). Sie stehen unter „Dekorationen“ und sind neue Typen, an bestehenden ändert sich nichts. Varianten per Klick: Rosa, Lachs und ein sanftes Aprikose (`0xf4bc9a`, weil `PASTEL.apricot` auf dem Ring zu orange wirkte). Beide stehen auf einem cremefarbenen Sockel mit Rippenband und vier schlanken Eckspitzen wie die Spire.
+
+- **A „Rippen-Pyramide“** (`rib_pyramid`, Eingang Süden):
+  - Eine Pyramide aus 22 gestapelten quadratischen Trommeln mit hellen Rippen.
+  - Eine goldene Spitze.
+  - Vorne ein kleines, zur Schräge geneigtes rundes Portal, das innen warm orange glüht (wie der Monolith-Bogen), mit Goldrahmen.
+  - Davor schwebt eine Kugel, die langsam atmet.
+  - Vorne eine Treppe.
+- **B „Säulenrund“** (`pillar_rotunda`, Zugang von allen Seiten):
+  - Eine runde Plattform mit Goldringen.
+  - Sechs gerippte Säulen tragen einen flachen Ring.
+  - In der Mitte schwebt eine Kugel mit kreisendem Goldring über einem gerippten Sockel.
+  - Sechs Steinbänke mit je zwei Sitzplätzen, auf die sich die Träumer zur Mitte gewandt setzen.
+  - Auf jeder Seite eine kurze Treppe.
+
+Rückgängig: die Einträge `rib_pyramid` und `pillar_rotunda` in `buildingRegistry.ts` und `AdjacencyResolver.ts` entfernen und `templeProposals.ts` löschen.
+
+## 23. Zweite Runde Surreal-Test: Portalbahn-Stil für alle, Karussell und Kettenkarussell neu, Wassersäule und Leuchtturm getrennt
+
+Die Portalbahn (Abschnitt 18) ist die Vorlage für alle anderen Redesigns.
+- **Gemeinsamer Baukasten:** Ihr Satinlack (`satin`), ihr ruhiges Licht (`calmGlow`: tags nur ein Glimmen, nachts über `uGlow` tiefer, knapp unter der Bloom-Schwelle) und ihr Portalschleier (`veilMaterial`) liegen jetzt in `src/engine/builders/surreal/mysticKit.ts`. `surrealCoaster.ts` holt sie von dort und sieht unverändert aus.
+- **Gleiche Lichter überall:** `mysticGlow` ist jetzt dasselbe ruhige Licht. Dadurch leuchten die kleinen Lichter von Mondrad, Mondschalen und Obelisken tagsüber schwächer als in Abschnitt 21 und nachts wie bei der Portalbahn. Rückgängig: in `mysticKit.ts` `mysticGlow` wieder als festes `MeshStandardMaterial` mit `emissiveIntensity: 1.25` anlegen.
+
+**Karussell „Sternenkarussell“** (`surrealCarousel.ts`, ersetzt den Säulen-Pavillon aus Abschnitt 19): wieder klar ein Karussell, mit derselben Größe und Bewegung wie das Original und denselben Sitzplätzen.
+- Glattes Kegeldach aus Satinlack in der Variantenfarbe (Rosé, Flieder, Pfirsich) mit zwölf feinen Goldgraten.
+- Darunter ein heller Lackfries mit Goldkanten, 24 Lichtern und kleinen Goldtropfen.
+- Gerippte Mittelsäule wie beim Spire-Turm.
+- Acht Perlmuttpferde mit goldenem Sattel an Goldstangen, die auf und ab gehen. `buildHorse` in `parkBuilders.ts` ist dafür exportiert, sonst ist dort nichts geändert.
+- Vier goldene Mondsicheln zum Sitzen.
+- Auf der Spitze ein kleines aufrechtes Portal mit Schleier und einem schwebenden Licht darüber.
+- Ein Steinpodest mit Goldrand und Lichtern am Fuß.
+- Statt Sitzbänken wieder Reitplätze wie im Original.
+
+**Kettenkarussell „Schwebeschaukel“** (`surrealSwingRide.ts`, neu im Umschalter für `park_swing_ride`): gleicher Fahrzyklus, gleiche Sitzplätze, gleiches Einsteigen.
+- Ein gerippter Turm auf einem Steinpodest.
+- Die Krone ist ein flach liegendes Portal (Steinring, Goldrand, innerer Lichtring) unter einem Satindach mit Goldgraten, darüber schwebt ein Licht.
+- Statt Sesseln kleine Glaskugeln mit goldener Schale an feinen Goldketten, die beim Fahren nach außen fliegen.
+- Gerippte Obelisken in den Ecken.
+
+**Wassersäule** (Surreal-Test): wieder die alte Glasröhre mit aufsteigendem Wasser, aber ohne die Wolke oben. Stattdessen schließt ein Ring in der Zierfarbe das Glas ab. Dafür gibt es `buildPlainWaterColumn` in `liminalBuilders.ts`; `buildWaterColumnMesh` (mit Wolke, für „Original“) bleibt gleich.
+
+**Spiegel-Leuchtturm** (neu, `mirror_lighthouse`, Wasser, 1×1, unter „Wasser“): Der gerippte Leuchtturm aus Abschnitt 19 ist jetzt ein eigenes Bauwerk. Die Datei ist von `surreal/surrealWaterColumn.ts` nach `builders/lighthouseBuilder.ts` umgezogen und heißt dort `buildMirrorLighthouse`. Er macht beim Bauen das Wassergeräusch wie die Wassersäule.
+
+**Traumkapelle:** bleibt vorerst wie in Abschnitt 19.
+
+Rückgängig:
+- Karussell bzw. Kettenkarussell: `park_carousel` bzw. `park_swing_ride` aus `REDESIGNS` in `redesigns.ts` nehmen.
+- Wassersäule mit Wolke auch im Surreal-Test: den Eintrag `water_column` dort entfernen.
+- Leuchtturm: den Eintrag `mirror_lighthouse` in `buildingRegistry.ts` und `AudioManager.ts` entfernen und `lighthouseBuilder.ts` löschen.
+
+## 24. Fremde Farben an die warme Pastellpalette angeglichen (nur Surreal-Test)
+
+Einzelne Elemente in Mint, Teal, Navy, Dunkelbraun und Signalrot haben im Surreal-Test jetzt Pfirsich, Rosé, Creme und helles Gold. Die Builder fragen dafür `surrealMode()` ab; beim Umschalten wird alles neu gebaut. „Original“ benutzt weiter genau die alten Werte. Geändert sind nur Farben, keine Formen, Animationen, Sitzplätze, Rutschbahnen oder Gleisverläufe. Alle alten Farben bleiben in benannten `ORIGINAL_…`-Konstanten neben den `SURREAL_…`-Werten (Liste am Ende), damit die Originale später sauber in eigene Dateien umziehen können.
+
+Die Listen sind alt → neu in derselben Reihenfolge, damit jedes Bauwerk seine Variante behält.
+
+**Laternenpavillon** (`dreamLandmarks.ts`, neu `SURREAL_PAVILION_COLORS`): betrifft Walmdach und Säulen.
+- `0x6daaa1` (Teal) → `0xf7bba0` (helles Pfirsich).
+- `0xab87b7` und `0xd88787` bleiben.
+
+**Bahngleise** (`railBuilders.ts`; gilt auch im Bahnhof und am Bahnübergang):
+
+| Teil | Original | Surreal-Test |
+|---|---|---|
+| Schotterbett | `0x90878d` | `0xcdb9b8` |
+| Schwellen (auch der Übergang hinter dem Bahnsteig) | `0x74625d` | `0xb99297` |
+| Schienen | `0x777180` | `0xf2cfb4` |
+| Prellbock | `0x8b625d` | `0xd59a9e` |
+
+**Zug** (`railBuilders.ts`, alle drei Wagen samt Kupplungen):
+
+| Teil | Original | Surreal-Test |
+|---|---|---|
+| Variante 1: Wagenkasten, Dach | `0x576a63`, `0x87938b` | `0xffc4cb`, `0xfff3e4` |
+| Variante 2 | `0x625e70`, `0x99909e` | `0xfff1de`, `0xfac9c6` |
+| Variante 3 | `0x705952`, `0x9b827a` | `0xffbfa6`, `0xfff1df` |
+| Fahrgestell, Räder, Kupplungen | `0x443f49` | `0xd5a5a6` |
+| Boden und Bänke | `0xa68569` | `0xe8c6ab` |
+| Zierstreifen | `0xb69b72` | `0xe2a78f` |
+
+Die warmen Fenster und die kleinen Zuglichter bleiben. Die Träumer bleiben in den offenen Wagen sichtbar.
+
+**Parkzaun** (`parkGateBuilders.ts`; die cremefarbenen Pfosten `0xffe6bc` bleiben):
+- Sockel und Pfostenkugeln: `0xb7a6eb` (Flieder) → `0xe9cb92` (helles Gold).
+- Querstangen: `0xf0a6c8` → `0xffd9d4` (sehr helles Rosé).
+- Kügelchen auf den Stäben: `0xf0a6c8` → `0xeeadb8`.
+
+**Park-Eingangstor** (`parkGateBuilders.ts`, neu `SURREAL_ENTRANCE_PALETTES`; je Variante Häuschen, Dach und Ringe, Schriftband):
+
+| Variante | Original | Surreal-Test |
+|---|---|---|
+| 1 | `0xf0a6c8`, `0x74c9c4`, `0x4a4a8a` | `0xf3a7bb`, `0xf7bba0`, `0xcf8796` |
+| 2 | `0x8fd6d0`, `0xe981b9`, `0x5a4684` | `0xf7b49d`, `0xeaa3b4`, `0xc98a86` |
+| 3 | `0xffc08a`, `0xb7a6eb`, `0x3d5a86` | `0xffc9a0`, `0xf3a7bb`, `0xc57f94` |
+
+- Sockel der Häuschen und Torsäulen: `0x33396b` (Navy) → `0xe9cb92`.
+- Die beiden Bögen am Schriftband: `0xffe6bc` → `0xe9cb92`.
+
+**Wasserrutschen und altes Parktor** (`parkBuilders.ts`, neu `SURREAL_RIDE_PALETTES`; betrifft Rutschenkanal, Rutschenröhre, Rutschturm, beide Zielbecken, Wendelrutsche, Wellenrutschen und `park_gate`):
+
+| Variante | Original | Surreal-Test |
+|---|---|---|
+| 1 | `0xe75d50`, `0x74c9c4`, `0xffa43e` | `0xf7ae98`, `0xf3a7bb`, `0xffcdab` |
+| 2 | `0xe981b9`, `0x33396b`, `0x74c9c4` | `0xf3a7bb`, `0xd98f98`, `0xf7b49d` |
+| 3 | `0xffa43e`, `0xb7a6eb`, `0xe75d50` | `0xffc2a4`, `0xeaa3b4`, `0xf1a39a` |
+
+- Stützen, Leitern, Turmsockel und Beckenwand der Rutschen: `0x33396b` → `0xf1dacd`.
+- Glasdeckel der Rutschenröhre: `0x82c9de` → `0xf8c3b4`.
+- Sockel des alten Parktors: `0x33396b` → `0xe9cb92`.
+- Das Wasser bleibt gleich. Die alte Achterbahn in derselben Datei nutzt weiter die alten Farben (im Surreal-Test steht dort die Portalbahn).
+
+**Sprungturm** (`poolBuilders.ts`):
+
+| Teil | Original | Surreal-Test |
+|---|---|---|
+| Turm | `0x74c9c4`, `0xe981b9`, `0xb7a6eb` | `0xf7bba0`, `0xf3a7bb`, `0xf5cda6` |
+| Sprungbretter und Wimpel | `0xe75d50`, `0xffa43e`, `0xe75d50` | `0xe99c9c`, `0xf2b48c`, `0xe995a8` |
+| Geländer und Leiter | Chrom (`chromeMaterial`) | Pastell `0xf1d9b4` |
+
+**Monolith-Bogen** (`buildingBuilders.ts`, neu `SURREAL_ARCH_COLORS`): `0xf3a7bb`, `0xf1907e`, `0xe98fae`, `0xf7b49d` → `0xf3b4c2`, `0xf6bfa9`, `0xeeaaba`, `0xf8c9b5`. Das warm leuchtende Portal bleibt.
+
+**Konstanten** (Original / Surreal-Test):
+
+| Datei | Original | Surreal-Test |
+|---|---|---|
+| `dreamLandmarks.ts` | `ORIGINAL_PAVILION_COLORS` | `SURREAL_PAVILION_COLORS` |
+| `railBuilders.ts` | `ORIGINAL_BALLAST_COLOR` | `SURREAL_BALLAST_COLOR` |
+| | `ORIGINAL_SLEEPER_COLOR` | `SURREAL_SLEEPER_COLOR` |
+| | `ORIGINAL_RAIL_COLOR` | `SURREAL_RAIL_COLOR` |
+| | `ORIGINAL_BUFFER_STOP_COLOR` | `SURREAL_BUFFER_STOP_COLOR` |
+| | `ORIGINAL_TRAIN_PALETTES` | `SURREAL_TRAIN_PALETTES` |
+| | `ORIGINAL_TRAIN_METAL_COLOR` | `SURREAL_TRAIN_METAL_COLOR` |
+| | `ORIGINAL_TRAIN_WOOD_COLOR` | `SURREAL_TRAIN_WOOD_COLOR` |
+| | `ORIGINAL_TRAIN_TRIM_COLOR` | `SURREAL_TRAIN_TRIM_COLOR` |
+| `parkGateBuilders.ts` | `ORIGINAL_FENCE_TRIM_COLOR` | `SURREAL_FENCE_TRIM_COLOR` |
+| | `ORIGINAL_FENCE_RAIL_COLOR` | `SURREAL_FENCE_RAIL_COLOR` |
+| | `ORIGINAL_FENCE_KNOB_COLOR` | `SURREAL_FENCE_KNOB_COLOR` |
+| | `ORIGINAL_ENTRANCE_PALETTES` | `SURREAL_ENTRANCE_PALETTES` |
+| | `ORIGINAL_ENTRANCE_BASE_COLOR` | `SURREAL_ENTRANCE_BASE_COLOR` |
+| | `ORIGINAL_ENTRANCE_EDGE_COLOR` | `SURREAL_ENTRANCE_EDGE_COLOR` |
+| `parkBuilders.ts` | `ORIGINAL_RIDE_PALETTES` | `SURREAL_RIDE_PALETTES` |
+| | `ORIGINAL_SUPPORT_COLOR` | `SURREAL_SUPPORT_COLOR` |
+| | `ORIGINAL_TUBE_GLASS_COLOR` | `SURREAL_TUBE_GLASS_COLOR` |
+| | `ORIGINAL_GATE_BASE_COLOR` | `SURREAL_GATE_BASE_COLOR` |
+| `poolBuilders.ts` | `ORIGINAL_TOWER_COLORS` | `SURREAL_TOWER_COLORS` |
+| | `ORIGINAL_BOARD_COLORS` | `SURREAL_BOARD_COLORS` |
+| | `chromeMaterial()` | `SURREAL_RAILING_COLOR` |
+| `buildingBuilders.ts` | `ORIGINAL_ARCH_COLORS` | `SURREAL_ARCH_COLORS` |
+
+`ORIGINAL_RIDE_PALETTES` ist aus den Farbkonstanten am Dateianfang (`CORAL`, `AQUA` usw.) gebaut und wird auch von der alten Achterbahn benutzt; `ORIGINAL_ENTRANCE_EDGE_COLOR` ist `CREAM`. Beim Umzug gehören diese Grundfarben mit.
+
+Rückgängig: „Original“ im HUD zeigt die alten Farben sofort. Dauerhaft auch für den Surreal-Test: an den Abfragen dieses Abschnitts immer die `ORIGINAL_…`-Konstante nehmen und die `SURREAL_…`-Werte entfernen. Andere Abschnitte nutzen `surrealMode()` in denselben Dateien teilweise auch, deshalb nicht pauschal alle Abfragen löschen.
+
+## 25. Ruhigere Lichter und Perle (Surreal-Test)
+
+Damit die Stadt ruhiger wirkt, sind die hellsten Stellen gedämpft. Das gilt **nur im „Surreal-Test“**; mit „Original“ sieht alles aus wie vorher. Der HUD-Knopf schaltet sofort um. Die Punktlichter am Boden (`nightLightOffset`), der Bloom und die Fensterlichter sind unverändert.
+
+**Gemeinsame Kurve** (die der Portalbahn, `calmGlow`): `s = smoothstep(0.12, 0.6, uGlow)`. Am Tag (`uGlow` 0,1) ist `s` 0, morgens (0,3) rund 0,32, ab der Goldenen Stunde fast 1.
+
+**Umschalter:** `dreamFxUniforms.uSurreal` in `buildingBuilders.ts` liest `surrealMode()`. `redesigns.ts` ist dafür nicht geändert.
+
+**a) Laternen und Leuchtkugeln** (`calmInSurreal` in `buildingBuilders.ts`), für `sharedLampMaterial` (Laternenköpfe, Poller, Lichtleisten) und alle `orbMaterial`-Farben (Schwebekugel, Pfadkugeln, Schilder und andere Leuchtteile):
+- Eigenleuchten: Lichtfarbe × (0,2 + s × 0,72) × 0,92, also 0,18 am Tag bis 0,85 nachts. Original: Lampen 0,6 + 2,8 × `uGlow`, Kugeln 3,2 × (0,55 + 0,6 × `uGlow`).
+- Grundfarbe: × mix(Weiß, Lichtfarbe, 0,5) × 0,75. Aus Weiß wird Champagner bzw. Pfirsich oder Rosé.
+- Nachts bleibt das unter der Bloom-Schwelle: die Kugeln und Laternen haben keinen Lichthof mehr.
+
+**b) Treibende Lichter in der Luft** (16 Stück, `AtmosphereParticles.ts`), die am Tag am stärksten weiß glühten:
+- Deckkraft 0,3 + 0,55 × s (Original: deckend). Dafür `transparent` an und `depthWrite` aus.
+- Farbe × (0,9 + 0,25 × s), ohne Pulsieren der Helligkeit (Original: × (1,4 + 2,2 × `uGlow` × Puls)). Die Größe pulsiert weiter.
+
+**c) Versunkene Perle** (`pearlMaterial` in `liminalBuilders.ts`):
+- Grundfarbe × mix((0,74 / 0,58 / 0,54), (0,92 / 0,80 / 0,78), s): am Tag Rosé, nachts hell Champagner-Rosé.
+- Seifenblasen-Schimmer: zu 70 % mit (1,0 / 0,72 / 0,62) getönt, Stärke × mix(0,35, 0,65, s).
+- Der Programm-Schlüssel heißt jetzt `dream-pearl-film-v2` (ändert am Aussehen nichts).
+
+Rückgängig:
+- Laternen: die Zeile `calmInSurreal(sharedLampMaterial);` löschen.
+- Leuchtkugeln: in `orbMaterial` die Zeile `calmInSurreal(mat);` löschen.
+- Treibende Lichter: in `AtmosphereParticles.ts` `const calm = surrealMode();` durch `const calm = false;` ersetzen.
+- Perle: in `liminalBuilders.ts` den Block `if (uSurreal > 0.5) { … }` löschen.
+
+**Original-Werte als Konstanten** (für später, wenn der Umschalter entfällt und die Original-Varianten in eigene Dateien wandern; die Werte sind unverändert):
+- `buildingBuilders.ts` (exportiert, `SceneManager.ts` nutzt die Tagesverlauf-Werte): `ORIGINAL_LAMP_COLOR`, `ORIGINAL_LAMP_EMISSIVE`, `ORIGINAL_LAMP_EMISSIVE_INTENSITY`, `ORIGINAL_LAMP_GLOW`, `ORIGINAL_ORB_COLOR`, `ORIGINAL_ORB_EMISSIVE_INTENSITY`, `ORIGINAL_ORB_GLOW`. Die Lichtfarbe der Kugeln kommt wie bisher vom Aufrufer.
+- `liminalBuilders.ts`: `ORIGINAL_PEARL_COLOR`, `ORIGINAL_PEARL_FILM`.
+- `AtmosphereParticles.ts`: `ORIGINAL_DRIFT_ORB_TRANSPARENT`, `ORIGINAL_DRIFT_ORB_OPACITY`, `ORIGINAL_DRIFT_ORB_BRIGHTNESS`, `ORIGINAL_DRIFT_ORB_GLOW_BOOST`.
+
+## 26. Ruhigere Häuser: alte Hausfarben, warme Reihen, weniger Dachteile (Surreal-Test)
+
+Gilt **nur im „Surreal-Test“** (`surrealMode()` aus `src/engine/redesigns.ts`); mit „Original“ sieht alles aus wie vorher. Der HUD-Knopf „Gebäude-Redesign“ baut alle Gebäude neu auf. Geometrie, Türen, Fenster, Sitzplätze, Tooltips und Nachtlichter (`nightLightOffset`) bleiben; die Zufallszahlen werden in beiden Modi gleich oft gezogen, damit Außentreppen und Fassaden an derselben Stelle bleiben.
+
+### 26a. Hausfarben (`houseModuleBuilder.ts`)
+
+| Was | Original | Surreal-Test |
+|---|---|---|
+| Einzelhäuser und kleine Ensembles (`wallColors()`) | `WALL_COLORS` = alte acht + Himmelblau `0x95c3ec`, Fliederblau `0xa3aef0`, Aqua `0x8fd6d0` | `OLD_WALL_COLORS`: Mint, Senf, Pfirsich, Rosa, Flieder, Koralle, Lachs, Rosé (Werte siehe 6a2) |
+| Ungleiches Geschoss in kleinen Ensembles (`altWall`, etwa jedes 9. Geschoss) | ein anderer Palettenton | keins, das Geschoss hat die Hausfarbe |
+| Häuserreihen ab 3 Häusern (`ensembleWallColor` mit Slot) | 4 alte + 3 neue Familien | `CALM_WALL_FAMILIES` (unten) |
+
+Die Reihen-Familien sind das, was im Stadtbild als gelbe, grüne, türkise, blaue und rote Bänder entlang der Erdgeschosse auffiel: jedes Modul einer Reihe trägt einen anderen Familienton. Im Surreal-Test stammen sie aus einer warmen Familie, 25 % Richtung Creme genommen:
+
+| Ton | Wert | Herkunft |
+|---|---|---|
+| Pfirsich weich `SOFT_PEACH` | `0xf5bc98` | Pfirsich `0xf5ad84` 25 % Richtung Creme |
+| Rosa weich `SOFT_PINK` | `0xf4b8c2` | Rosa `0xf3a7bb` |
+| Lachs weich `SOFT_SALMON` | `0xf7c1ab` | Lachs `0xf7b49d` |
+| Aprikose weich `SOFT_APRICOT` | `0xf7b683` | Aprikose `0xf8a467` |
+| Warmes Creme `WARM_CREAM` | `0xf4dcc6` | neu |
+| Gedämpftes Salbei `MUTED_SAGE` | `0xc3ceb4` | neu, nur in einer Familie |
+
+Familien (je Slot 0–3): `[Pfirsich, Rosa, Aprikose, Creme]`, `[Lachs, Rosa, Creme, Aprikose]`, `[Rosa, Pfirsich, Salbei, Lachs]`, `[Aprikose, Lachs, Rosa, Creme]` (alle „weich“).
+
+Läden und Penthouses, die mit einem Haus verschmelzen, übernehmen den Hauston wie bisher (`hostTone` aus dem `AdjacencyResolver`, der `wallColors()` und `ensembleWallColor` aufruft). Ein per Klick umgefärbtes Haus wählt im Surreal-Test aus den alten acht Tönen.
+
+### 26b. Akzente und Ladenfronten (warme Bandfamilie `CALM_BANDS`, exportiert aus `houseModuleBuilder.ts`)
+
+| Name | Wert |
+|---|---|
+| `cream` | `0xf6ead6` (= `PASTEL.cream`) |
+| `blush` | `0xecbcc3` |
+| `peach` | `0xf3c6ab` |
+| `apricot` | `0xf2cb9f` |
+| `sage` | `0xbfcab2` |
+| `dustyRose` (Rahmen) | `0xcf9fa3` |
+| `taupe` (Rahmen) | `0xc2a491` |
+
+**Haus-Akzent** (Haustür, Wandfeld der „blinden“ Fassade, Tür ins Nichts): Original `ORIGINAL_ACCENTS` = Creme, Creme, Koralle, Flieder, Senf, Rosé; Surreal `CALM_ACCENTS` = Creme, Creme, blush, peach, apricot.
+
+**Läden** (`shopModuleBuilder.ts`, `themesNow()` liefert im Surreal-Test einmalig gebaute ruhige Themen, sonst `THEMES`):
+
+| Teil | Original | Surreal-Test |
+|---|---|---|
+| Café Rahmen | `0x6b3f3c` | `0xcf9fa3` |
+| Café Markise, Stuhlsitze | `0xcd6872` | `0xecbcc3` (Streifen weiter Elfenbein `0xf5dfb9`) |
+| Blumenladen Wand | `0xe5f1e4` | `0xf1efe3` |
+| Blumenladen Sprossen, Rahmen | `0x4f8f73` | `0xa7b39b` |
+| Blumenladen Markise | `0x63ac8d` | `0xbfcab2` |
+| Kiosk Wand | `0xd7dcf3` | `0xf5e3d4` |
+| Kiosk Rahmen | `0x3d4a7a` | `0xc2a491` |
+| Kiosk Markise, Werbetafel | `0x637cba` | `0xf2cb9f` |
+| Kiosk Schild-, Kühlschrank- und Tafelleuchten | `0xa6e7dc` | `0xffd4b2` |
+| Kiosk Nachtlichtfarbe | `0xb7e6dc` | `0xffcfa6` |
+| Kiosk Rollladen | `0x9aa0b8` | `0xd2c0b5` |
+| Blendenband oben an jedem Laden-Geschoss (0,066 hoch, ohne Haus) | Rahmenfarbe | Markisenfarbe (pastell) |
+| Schildplatte am Geschäftshaus (0,34 × 0,05) | Rahmenfarbe | Markisenfarbe |
+
+Café-, Blumen- und Kiosk-Waren, Tische, Kreidetafel und Metallstühle sind unverändert. Wände verschmolzener Läden haben ohnehin den Hauston.
+
+### 26c. Dachteile
+
+Zweite Runde nach Rückmeldung: Korall-Sonnenschirme und Terrakotta-Kübel passen zur warmen Palette und sind zurück, aber je Dach nur einer. Störend waren die **dunklen** Teile (schwarze Rohre, dunkle runde Luken) und **kühle** Teile (Mint-Kugeln, blauer Teich).
+
+**Hausmodul** (`houseModuleBuilder.ts`), Material `roofTone = houseWallMaterial(Hauston, 0.45)` (Hauswand 45 % Richtung Creme):
+
+| Teil | Original | Surreal-Test |
+|---|---|---|
+| Dachkante (Brüstungslippe) | Akzentfarbe (u. a. Koralle, Senf, Rosé) | `roofTone` |
+| Terrassengeländer | Handlauf + 4 Pfosten (`ORIGINAL_RAIL_POSTS` = −0,42 / −0,14 / 0,14 / 0,42) | Handlauf + 2 Pfosten (`CALM_RAIL_POSTS` = −0,42 / 0,42) |
+| Terrasse | Wurf > 0,45: Korall-Schirm mit Creme-Stuhl (`terraceParasol`), sonst Pfirsich-Kübel 0,16 × 0,08 (`terracePlanter`) | genauso, also genau ein Teil je Terrasse |
+| Flachdach, Wurf < 0,22 / < 0,1 | Wassertank in Akzentfarbe, r 0,1, h 0,18, Creme-Deckel | Wurf < 0,1: Tank in `roofTone`, r 0,09, h 0,12, Creme-Deckel r 0,1 |
+| Flachdach, Oberlicht | Wurf 0,22–0,42: Creme-Kasten 0,22 × 0,07 × 0,16 mit **dunklem** Fensterglas | Wurf 0,1–0,18: Kasten 0,22 × 0,06 × 0,16 in `roofTone`, Deckel hell `CALM_HATCH` = `0xd8c6b2` (leuchtet nachts nicht) |
+| Flachdach, warmes Teil | – | Wurf 0,18–0,25: Korall-Schirm mit Stuhl (fest bei 0,08 / −0,06); Wurf 0,25–0,3: Pfirsich-Kübel |
+| Flachdach sonst | leer | leer (etwa 70 % der Module) |
+| Dachgarten (2×2-Block) | Teich `0x8fd3e0` (`ORIGINAL_ROOF_POND`), Pfirsich-Kübel mit Rosa- und mit **Mint**-Kugel, Stange, Korall-Schirm | Rasenbeet `0xbfcab2` statt Teich, ein Pfirsich-Kübel mit Rosa-Kugel, Stange, Korall-Schirm; keine Mint-Kugel |
+
+**Laden-Dach** (`shopModuleBuilder.ts`):
+
+| Laden | Original | Surreal-Test |
+|---|---|---|
+| Café | Ziegelschornstein `0xb8746a` 0,075 × 0,17, **dunkle** Kappe `0x5b4a4e`, Wandkasten | Schornstein 0,07 × 0,13 im Wandton (`houseWallMaterial(Hauston, 0.2)`, ohne Haus `0xf3c6ab`), Creme-Kappe 0,085 × 0,016, Wandkasten bleibt |
+| Blumenladen | Glaslaterne + 3 Blumenbüschel | nur die Glaslaterne (Rahmen salbei) |
+| Kiosk | Werbetafel | Werbetafel bleibt, Farben aus 26b |
+
+**Penthouse** (`penthouseBuilder.ts`):
+
+| Teil | Original | Surreal-Test |
+|---|---|---|
+| Pfosten, Sprossen, Geländerpfosten | `0x3d3a4f` (fast schwarz) | warmes Taupe `0x9a8682` |
+| Runde Dachluke auf dem Pavillon | auf **jeder** Einheit, dunkles Fensterglas (in Reihen 4–6 dunkle Punkte) | nur auf der ersten Einheit einer Reihe, Deckel hell `CALM_HATCH` |
+| Kaminrohr auf dem Pavillon | dunkel, auf der ersten Einheit | entfällt |
+| Korall-Sonnenschirm am Pool | ja | ja (der eine Schirm der Terrasse) |
+| Terrakotta-Kübel an den vorderen Deck-Ecken | ja | entfallen |
+| Sofa, Liegenauflage, Bistrohocker | Rosé / **Mint** / Flieder | blush `0xecbcc3` / peach `0xf3c6ab` / Creme |
+| Bistroschirme über Läden (einer je zwei Tische) | Koralle / **Mint** / Rosé | Koralle / Pfirsich / Rosé |
+
+### 26d. Namen für die spätere Aufteilung
+
+Damit die Original-Variante beim Abschaffen des Umschalters sauber in eigene Legacy-Dateien wandern kann, steht jeder umgeschaltete Wert bzw. Teil in einer benannten Konstante oder Funktion:
+
+| Datei | Original | Surreal-Test |
+|---|---|---|
+| `houseModuleBuilder.ts` | `ORIGINAL_WALL_COLORS`, `ORIGINAL_WALL_FAMILIES` (= `OLD_WALL_FAMILIES` + `NEW_WALL_FAMILIES`), `ORIGINAL_ACCENTS`, `ORIGINAL_RAIL_POSTS`, `ORIGINAL_ROOF_POND`, `originalRoofGarden()`, `originalRoofLife()` | `CALM_WALL_COLORS` (= `OLD_WALL_COLORS`), `CALM_WALL_FAMILIES` (mit `SOFT_PEACH`, `SOFT_PINK`, `SOFT_SALMON`, `SOFT_APRICOT`, `WARM_CREAM`, `MUTED_SAGE`), `CALM_ACCENTS`, `CALM_BANDS`, `CALM_HATCH`, `CALM_RAIL_POSTS`, `calmRoofGarden()`, `calmRoofLife()` |
+| gemeinsam (beide Looks) | `terraceParasol()`, `terracePlanter()` | |
+| `shopModuleBuilder.ts` | `ORIGINAL_THEMES` (früher `THEMES`), `ORIGINAL_SHUTTER`, `ORIGINAL_LANTERN_BUNCHES`, `originalCafeChimney()` | `calmThemes()`, `CALM_SHUTTER`, `CALM_LANTERN_BUNCHES`, `calmCafeChimney()` |
+| `penthouseBuilder.ts` | `ORIGINAL_FRAME`, `ORIGINAL_SOFA_COLORS`, `ORIGINAL_BISTRO_SHADES`, `originalPavilionRoof()`, `originalDeckPlanters()` | `CALM_FRAME`, `CALM_SOFA_COLORS`, `CALM_BISTRO_SHADES`, `calmPavilionRoof()` |
+
+Noch als Ausdruck im Code (keine eigenen Werte): Laden-Blendenband und Schildplatte (`calm ? awning : frame`), Dachkante (`calm ? roofTone : accent`), das ungleiche Geschoss (`altWall`, `|| surrealMode()`), der Penthouse-Schirm (in beiden Looks gleich) und `wallColors()` / `ensembleWallColor()` / `themesNow()` als Weichen.
+
+### Rückgängig
+
+- Sofort: „Original“ im HUD.
+- Dauerhaft auch für den Surreal-Test, alles in den drei Dateien:
+  - `houseModuleBuilder.ts`: `wallColors` wieder `() => ORIGINAL_WALL_COLORS`; in `ensembleWallColor` `families = ORIGINAL_WALL_FAMILIES`; bei `altWall` `|| surrealMode()` entfernen; `const calm = surrealMode();` durch `const calm = false;` ersetzen (schaltet Akzente, Dachkante, Geländer, Dachgarten und Dachteile zurück). Danach können die `CALM_…`- und `SOFT_…`-Werte, `calmRoofGarden`, `calmRoofLife`, `roofTone` und der Import von `surrealMode` weg. `CALM_BANDS` und `CALM_HATCH` erst entfernen, wenn Laden und Penthouse sie nicht mehr nutzen.
+  - `shopModuleBuilder.ts`: `const calm = surrealMode();` durch `false` ersetzen, `themesNow` durch `() => ORIGINAL_THEMES` ersetzen, beim Rollladen `ORIGINAL_SHUTTER` fest einsetzen.
+  - `penthouseBuilder.ts`: `const calm = surrealMode();` durch `const calm = false;` ersetzen.
+
+## 27. Fahrgeschäfte kräftiger statt filigran (Surreal-Test)
+
+Achterbahn, Riesenräder und Kettenkarussell wirkten neben den kompakten Häusern, Spire und Tempeln wie Drahtzeichnungen. Die Entwürfe bleiben, aber die Hauptformen bekommen Masse.
+
+**Baukasten** (`src/engine/builders/surreal/mysticKit.ts`):
+- **Tieferer Ton je Variante** `deep` in `MYSTIC_STYLES`: Rosé `0xe4aab4`, Flieder `0xcbb6e6`, Pfirsich `0xedbf9e`. Er gilt für Schiene, Radkranz und Portalring, damit sie sich vom hellen Pflaster abheben. Ein erster, dunklerer Versuch (`0xd99aa6`, `0xb89fd4`, `0xe2a982`) wirkte braun-violett.
+- **Perlmuttschale** `pearlOrb()`: Gondeln, Wagen und Sitze sind unten eine feste Perlmuttschale (`PEARL = 0xfbf1e8`, Satinlack) mit Goldrand. Glas gibt es nur noch oben, die Träumer sieht man darin weiter.
+- **Gold heller:** `MYSTIC_GOLD` = `0xf0d29a`, metalness 0.3, roughness 0.34, statt `ORIGINAL_MYSTIC_GOLD` = `0xe2bd74`, metalness 0.7, roughness 0.3. Das alte Gold wirkte an dickeren Speichen dunkelbraun. Betrifft alle mystischen Bauten, auch die Tempel-Vorschläge.
+
+**Achterbahn** (`surrealCoaster.ts`):
+- Schiene im tiefen Ton statt `accent`, Radius `RAIL_R` 0.062 statt 0.04.
+- Goldfaden 0.013 statt 0.009, Lichtlinie 0.011 statt 0.008.
+- Portale: Ring im Schienenton, Wulst 0.058 statt 0.034 (z-Skalierung 0.55), Radius 0.3/0.28 statt 0.27/0.25. Gold- und Lichtring sind mitgewachsen.
+- Wagen schweben höher (`ORB_Y` 0.215 statt 0.188) und sind etwas größer (`ORB_R` 0.14 statt 0.132).
+- Pylonen: Obelisk-Radius 0.05 statt 0.034.
+- Station: Platte 1.44×0.09×0.42 statt 1.36×0.06×0.34, Unterbau 1.2×0.07×0.3 statt 1.1×0.04×0.22, Obelisken etwas größer.
+
+**Riesenräder** (`surrealFerrisWheel.ts`):
+- Kranz im tiefen Ton, Wulst `tube × 2.6` statt `× 1.7`.
+- Speichen 0.017 statt 0.01, Querstreben 0.014 statt 0.008, Innenringe kräftiger.
+- Türme mit Radius 0.12/0.1 statt 0.085/0.07, Achse 0.05 statt 0.035.
+- Podest 0.16 statt 0.12 hoch.
+- Gondeln als Perlmuttschale.
+
+**Kettenkarussell** (`surrealSwingRide.ts`):
+- Turmfuß 0.26–0.32 statt 0.2–0.25, Schaft Radius 0.15 statt 0.11 (1.28 statt 1.38 hoch, damit er nicht durchs Dach sticht).
+- Kronennabe 0.19 statt 0.16.
+- Portalring im tiefen Ton, Wulst 0.07 statt 0.045.
+- Ausleger 0.014 statt 0.009, Ketten 0.007 statt 0.004.
+- Sitze als Perlmuttschale.
+
+Rückgängig: Die alten Werte stehen oben jeweils hinter „statt“. Fürs Gold in `mysticGold()` `ORIGINAL_MYSTIC_GOLD` statt `MYSTIC_GOLD` verwenden. Für reine Glaskugeln `pearlOrb` durch eine `SphereGeometry` mit `mysticGlass` ersetzen, wie vorher.
+
+## 28. Riesenrad und Achterbahn gebaut wie die Stadt (Surreal-Test)
+
+Die mystischen Entwürfe (Mondrad, Portalbahn) waren aus Linien, Satinlack, Gold und Glas. Die Stadt ist aus Körpern in mattem Putz. Riesenrad und Achterbahn sind deshalb neu gebaut, im Material und in den Farben der Häuser. Die bisherigen Entwürfe bleiben unverändert als eigene Dateien erhalten.
+
+**Neue Dateien:**
+- `src/engine/builders/surreal/builtKit.ts`: gemeinsame Teile.
+  - `BUILT_STYLES`: drei Farbfamilien nach Seed, Wand/tiefer Ton/Akzent: Lachs/Koralle/Salbei, Pfirsich/Terrakotta-Pfirsich/Rosé, Rosa/Rose/Aprikose.
+  - `stucco()` (= `pastelMaterial`) und `roofTone()` (Wandfarbe zu 45 % Richtung Creme, wie die Hausdächer).
+  - `plinth()`: Sockel wie bei den Häusern.
+  - `ribbedTower()`: eckiger Rippenturm mit wenigen, schmalen Rippen; dichtere Rippen sahen wie Ziegel aus.
+  - `pillar()`: schlichter eckiger Pfeiler mit Fuß und Kapitell.
+  - `sweepBox()`: Schienenbalken mit rechteckigem Querschnitt.
+  - `annulus()`: flacher, breiter Ring.
+- `src/engine/builders/surreal/builtFerrisWheel.ts`: „Bogenrad“ für beide Riesenrad-Größen.
+  - Zwei breite Putzringe in Wandfarbe mit Cremerand und runden Fenstern, die nachts wie Hausfenster leuchten.
+  - Innenring im tiefen Ton, wenige kräftige Speichen.
+  - Zwei eckige Rippentürme mit Pyramidendach tragen die Achse.
+  - Kleine offene Putzkabinen mit Dachplatte hängen an einem Bügel unter dem Kranz.
+  - Hausartiger Sockel mit Stufen und Kassenhäuschen; Mondkugel an der Nabe.
+  - Gleiche Größe, Achse, Kabinenzahl, Drehzahl und Sitzplätze wie vorher.
+- `src/engine/builders/surreal/builtCoaster.ts`: „Turmbahn“.
+  - Eine Acht um einen Torturm in Hausoptik: Der Turm ist um 45° gedreht, mit vier Eckpfeilern, Fensterstockwerken, Dachterrasse und Korallenschirm. Die Bahn fährt unten durch den offenen Torbogen und weiter oben durch das offene Obergeschoss.
+  - Ebener Putz-Schienenbalken (0.13 × 0.08) mit Cremeabdeckung, getragen von schlichten Pfeilern (alle 0.6).
+  - Bahnhof an der Westseite mit Bahnsteig, Stufen, Dach auf Pfosten und Lichtern; Kassenhäuschen in der Südwestecke.
+  - Drei kleine Putzwagen, der vordere mit Licht.
+  - Kein Sockel unter der Bahn (Wunsch: „braucht man den Boden unten drunter?“). Pfeiler, Turm und Bahnhof stehen direkt auf dem Rasen.
+  - Wartezeit, Fahrtempo und Einsteigen wie vorher.
+
+**Geändert:** `src/engine/redesigns.ts`: `park_coaster` → `buildBuiltCoaster`; `park_ferris_wheel` und `park_ferris_wheel_large` → `buildBuiltFerrisWheel` und `buildBuiltGrandFerrisWheel`.
+
+Rückgängig: In `redesigns.ts` wieder `buildSurrealCoaster` aus `./builders/surreal/surrealCoaster` und `buildSurrealFerrisWheel` / `buildSurrealGrandFerrisWheel` aus `./builders/surreal/surrealFerrisWheel` eintragen. Die drei neuen Dateien können dann bleiben oder gelöscht werden.
+
+## 29. Teetassen, Karussell und Kettenkarussell gebaut wie die Stadt (Surreal-Test)
+
+Gleicher Stil wie Abschnitt 28: matter Putz in den Hausfarben (`BUILT_STYLES`), Cremekanten, kein Gold, kein Glas, kein Satinlack. Gestreifte Dächer wie die Markisen der Läden. Die bisherigen Entwürfe bleiben unverändert erhalten: Mondschalen in `surrealTeacups.ts`, Sternenkarussell in `surrealCarousel.ts`, Schwebeschaukel in `surrealSwingRide.ts`.
+
+**Neue Bausteine in `builtKit.ts`:**
+- `disc()`: flache runde Scheibe.
+- `stripedCone()`: Kegeldach aus abwechselnden Streifen in zwei Putztönen, mit cremefarbener Unterseite.
+- `valance()`: Zackenbehang (kleine Halbkreise in zwei Tönen) unter einer Dachkante.
+
+**Neue Dateien:**
+- `builtTeacups.ts`: „Teehaus-Tassen“.
+  - Runder Putzsockel mit Cremekanten; der Drehboden ist im Dachton, innen mit einem Ring im tiefen Ton.
+  - Fünf matte Putztassen in Lachs, Pfirsich, Rosé, Aprikose und Salbei, mit Cremerand, Fuß und Henkel.
+  - In der Mitte ein kleiner runder Pavillon auf sechs Pfeilern unter einem gestreiften Dach mit Behang; darunter ein ruhiges Licht.
+  - Laternenpfeiler in den Ecken.
+  - Die Tassen schweben nicht mehr, sie stehen auf dem Boden.
+- `builtCarousel.ts`: „Markisenkarussell“.
+  - Klassisches Karussell: gestreiftes Kegeldach (16 Streifen), Putzband mit 20 Lichtern, Zackenbehang, Mitteltrommel mit Cremeringen und eine Krone mit Licht.
+  - Pferde in Creme und Hausfarben an cremefarbenen Stangen.
+  - Vier kleine Putzsitze mit Lehne im inneren Ring.
+  - Runder Sockel mit Stufen.
+- `builtSwingRide.ts`: „Markisen-Kettenflieger“.
+  - Eckiger Rippenturm auf rundem Putzsockel; die Krone gleitet am Turm hoch, wenn sie steigt.
+  - Krone: Trommel, gestreiftes Dach mit Behang, 20 Lichter darunter.
+  - Kleine Putzstühle mit Lehne hängen an cremefarbenen Ketten.
+  - Laternenpfeiler in den Ecken.
+
+Alle drei behalten Größe, Bewegung, Fahrzyklus, Sitzplätze und Einsteigen der Vorgänger.
+
+**Geändert:** `src/engine/redesigns.ts`: `park_teacups` → `buildBuiltTeacups`, `park_carousel` → `buildBuiltCarousel`, `park_swing_ride` → `buildBuiltSwingRide`.
+
+Rückgängig: In `redesigns.ts` wieder `buildSurrealTeacups`, `buildSurrealCarousel` und `buildSurrealSwingRide` aus den jeweiligen `surreal…`-Dateien eintragen.

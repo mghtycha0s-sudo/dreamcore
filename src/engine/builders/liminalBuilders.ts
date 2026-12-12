@@ -88,12 +88,12 @@ export function poolWaterMaterial(park = false): THREE.ShaderMaterial {
 }
 
 let chromeMat: THREE.MeshStandardMaterial | undefined;
-function chromeMaterial(): THREE.MeshStandardMaterial {
+export function chromeMaterial(): THREE.MeshStandardMaterial {
   return chromeMat ??= new THREE.MeshStandardMaterial({ color: 0xe3e8f2, metalness: 0.85, roughness: 0.22 });
 }
 
 let tileMat: THREE.MeshStandardMaterial | undefined;
-function poolTileMaterial(): THREE.MeshStandardMaterial {
+export function poolTileMaterial(): THREE.MeshStandardMaterial {
   if (tileMat) return tileMat;
   const size = 64;
   const data = new Uint8Array(size * size * 4);
@@ -241,26 +241,40 @@ export function buildStairTowerMesh(seed: number, level = 1): THREE.Group {
 // Versunkene Perle (2×2): a giant thin-film pearl half sunk into the moss
 // ---------------------------------------------------------------------------
 
+// The "Original" pearl; keep these when the A/B toggle is retired.
+const ORIGINAL_PEARL_COLOR = 0xefe8f3;
+/** Film strength: base + pow(rim, 1.6) * (rim + rimPerGlow * uGlow). */
+const ORIGINAL_PEARL_FILM = { base: 0.12, rim: 0.55, rimPerGlow: 0.6 };
+
 let pearlMat: THREE.MeshStandardMaterial | undefined;
 function pearlMaterial(): THREE.MeshStandardMaterial {
   if (pearlMat) return pearlMat;
-  const mat = new THREE.MeshStandardMaterial({ color: 0xefe8f3, roughness: 0.22, metalness: 0.05 });
+  const mat = new THREE.MeshStandardMaterial({ color: ORIGINAL_PEARL_COLOR, roughness: 0.22, metalness: 0.05 });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = dreamFxUniforms.uTime;
     shader.uniforms.uGlow = dreamFxUniforms.uGlow;
+    shader.uniforms.uSurreal = dreamFxUniforms.uSurreal;
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform float uTime;
-        uniform float uGlow;`)
+        uniform float uGlow;
+        uniform float uSurreal;`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
         // Soap-bubble thin film: hue shifts with view angle and slowly drifts over time.
         vec3 viewDirP = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(vViewPosition);
         float facing = clamp(abs(dot(normal, viewDirP)), 0.0, 1.0);
         float rim = 1.0 - facing;
         vec3 film = 0.5 + 0.5 * cos(6.2831 * (rim * 1.4 + facing * 0.35 + uTime * 0.025 + vec3(0.0, 0.33, 0.67)));
-        totalEmissiveRadiance += film * (0.12 + pow(rim, 1.6) * (0.55 + 0.6 * uGlow));`);
+        vec3 filmLight = film * (${ORIGINAL_PEARL_FILM.base.toFixed(2)} + pow(rim, 1.6) * (${ORIGINAL_PEARL_FILM.rim.toFixed(2)} + ${ORIGINAL_PEARL_FILM.rimPerGlow.toFixed(2)} * uGlow));
+        // Surreal-Test: rosé by day, champagne-rosé at night, and a much softer film
+        if (uSurreal > 0.5) {
+          float shine = smoothstep(0.12, 0.6, uGlow);
+          diffuseColor.rgb *= mix(vec3(0.74, 0.58, 0.54), vec3(0.92, 0.80, 0.78), shine);
+          filmLight = mix(filmLight, filmLight * vec3(1.0, 0.72, 0.62), 0.7) * mix(0.35, 0.65, shine);
+        }
+        totalEmissiveRadiance += filmLight;`);
   };
-  mat.customProgramCacheKey = () => 'dream-pearl-film-v1';
+  mat.customProgramCacheKey = () => 'dream-pearl-film-v2';
   return pearlMat = mat;
 }
 
@@ -339,6 +353,15 @@ function glassMaterial(): THREE.MeshStandardMaterial {
 }
 
 export function buildWaterColumnMesh(seed: number): THREE.Group {
+  return waterColumn(seed, true);
+}
+
+/** The water column without the cloud on top: the tube ends in a trim collar. */
+export function buildPlainWaterColumn(seed: number): THREE.Group {
+  return waterColumn(seed, false);
+}
+
+function waterColumn(seed: number, withCloud: boolean): THREE.Group {
   const rng = createRng(seed);
   const group = new THREE.Group();
   const batch = new StaticGeometryBatcher();
@@ -350,15 +373,21 @@ export function buildWaterColumnMesh(seed: number): THREE.Group {
   for (let y = 0.6; y < height - 0.2; y += 0.7) {
     batch.add(trim, new THREE.TorusGeometry(0.17, 0.022, 8, 20), { pos: [0, y, 0], rot: [Math.PI / 2, 0, 0] });
   }
-  // A small cloud the water vanishes into
-  const cloud = pastelMaterial(PASTEL.cream);
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2;
-    batch.add(cloud, new THREE.IcosahedronGeometry(0.16 + rng() * 0.08, 1), {
-      pos: [Math.cos(a) * 0.17, height + 0.05 + rng() * 0.08, Math.sin(a) * 0.17]
-    });
+  if (withCloud) {
+    // A small cloud the water vanishes into
+    const cloud = pastelMaterial(PASTEL.cream);
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2;
+      batch.add(cloud, new THREE.IcosahedronGeometry(0.16 + rng() * 0.08, 1), {
+        pos: [Math.cos(a) * 0.17, height + 0.05 + rng() * 0.08, Math.sin(a) * 0.17]
+      });
+    }
+    batch.add(cloud, new THREE.IcosahedronGeometry(0.22, 1), { pos: [0, height + 0.16, 0] });
+  } else {
+    // A trim collar closes the top of the glass instead
+    batch.add(trim, new THREE.CylinderGeometry(0.2, 0.19, 0.07, 20, 1, true), { pos: [0, height - 0.05, 0] });
+    batch.add(trim, new THREE.TorusGeometry(0.195, 0.022, 8, 24), { pos: [0, height - 0.015, 0], rot: [Math.PI / 2, 0, 0] });
   }
-  batch.add(cloud, new THREE.IcosahedronGeometry(0.22, 1), { pos: [0, height + 0.16, 0] });
   batch.flushInto(group);
 
   const flow = shaderMesh(new THREE.CylinderGeometry(0.13, 0.13, height, 20, 1, true), risingWaterMaterial());

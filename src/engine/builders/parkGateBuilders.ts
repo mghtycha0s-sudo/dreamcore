@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { surrealMode } from '../surrealFlag';
 import {
   PAVING_HEIGHT, StaticGeometryBatcher, pastelMaterial, pavingMaterial, sharedLampMaterial, sharedWindowMaterial
 } from './buildingBuilders';
@@ -7,15 +8,29 @@ import type { AdjacencyContext } from '../AdjacencyResolver';
 type Point = [number, number, number];
 
 const CREAM = 0xffe6bc;
-const NAVY = 0x33396b;
-const LILAC = 0xb7a6eb;
-const PINK = 0xf0a6c8;
 // Booth body, roof and stripe, sign band
-const PALETTES = [
+const ORIGINAL_ENTRANCE_PALETTES = [
   [0xf0a6c8, 0x74c9c4, 0x4a4a8a],
   [0x8fd6d0, 0xe981b9, 0x5a4684],
   [0xffc08a, 0xb7a6eb, 0x3d5a86]
 ] as const;
+// Surreal-Test: rose, cream and pale gold instead of teal and navy
+const SURREAL_ENTRANCE_PALETTES = [
+  [0xf3a7bb, 0xf7bba0, 0xcf8796],
+  [0xf7b49d, 0xeaa3b4, 0xc98a86],
+  [0xffc9a0, 0xf3a7bb, 0xc57f94]
+] as const;
+const ORIGINAL_ENTRANCE_BASE_COLOR = 0x33396b;
+const SURREAL_ENTRANCE_BASE_COLOR = 0xe9cb92;
+const ORIGINAL_ENTRANCE_EDGE_COLOR = CREAM;
+const SURREAL_ENTRANCE_EDGE_COLOR = 0xe9cb92;
+// Fence: post feet and caps, the two bars, the little balls on the pickets
+const ORIGINAL_FENCE_TRIM_COLOR = 0xb7a6eb;
+const SURREAL_FENCE_TRIM_COLOR = 0xe9cb92;
+const ORIGINAL_FENCE_RAIL_COLOR = 0xf0a6c8;
+const SURREAL_FENCE_RAIL_COLOR = 0xffd9d4;
+const ORIGINAL_FENCE_KNOB_COLOR = 0xf0a6c8;
+const SURREAL_FENCE_KNOB_COLOR = 0xeeadb8;
 
 const lacquerCache = new Map<number, THREE.MeshPhysicalMaterial>();
 function lacquer(color: number): THREE.MeshPhysicalMaterial {
@@ -54,21 +69,26 @@ const DIRECTIONS = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
 function fencePost(batch: StaticGeometryBatcher, x: number, z: number, strong: boolean): void {
   const height = strong ? 0.4 : 0.34;
   const radius = strong ? 0.04 : 0.028;
+  const trim = surrealMode() ? SURREAL_FENCE_TRIM_COLOR : ORIGINAL_FENCE_TRIM_COLOR;
   cylinder(batch, pastelMaterial(CREAM), radius, radius * 1.12, height, [x, height / 2, z]);
-  if (strong) cylinder(batch, pastelMaterial(LILAC), 0.058, 0.064, 0.045, [x, 0.023, z]);
+  if (strong) cylinder(batch, pastelMaterial(trim), 0.058, 0.064, 0.045, [x, 0.023, z]);
   const cap = strong ? 0.056 : 0.04;
-  ball(batch, lacquer(LILAC), cap, [x, height + cap * 0.55, z]);
+  ball(batch, lacquer(trim), cap, [x, height + cap * 0.55, z]);
 }
 
 function fenceArm(batch: StaticGeometryBatcher, dx: number, dz: number, length: number): void {
+  // Surreal-Test: very light rails, so the thin railing does not read as brown wood from afar
+  const surreal = surrealMode();
+  const rail = surreal ? SURREAL_FENCE_RAIL_COLOR : ORIGINAL_FENCE_RAIL_COLOR;
+  const knob = surreal ? SURREAL_FENCE_KNOB_COLOR : ORIGINAL_FENCE_KNOB_COLOR;
   for (const y of [0.12, 0.255]) {
-    box(batch, lacquer(PINK), [dx ? length : 0.022, 0.028, dz ? length : 0.022],
+    box(batch, lacquer(rail), [dx ? length : 0.022, 0.028, dz ? length : 0.022],
       [dx * length / 2, y, dz * length / 2]);
   }
   // Spaced so the rhythm carries over the tile edge into the next section
   for (let d = 0.2; d < length - 0.05; d += 0.2) {
     cylinder(batch, pastelMaterial(CREAM), 0.012, 0.012, 0.29, [dx * d, 0.165, dz * d], 8);
-    ball(batch, lacquer(PINK), 0.019, [dx * d, 0.315, dz * d]);
+    ball(batch, lacquer(knob), 0.019, [dx * d, 0.315, dz * d]);
   }
 }
 
@@ -139,7 +159,7 @@ function emblem(batch: StaticGeometryBatcher, shape: () => THREE.Shape, x: numbe
 function ticketBooth(batch: StaticGeometryBatcher, x: number, body: number, roof: number): void {
   const turn = Math.PI / 8; // flat faces towards front and back
   box(batch, pavingMaterial(2), [0.9, 0.04, 0.82], [x, 0.02, 0]);
-  cylinder(batch, pastelMaterial(NAVY), 0.315, 0.325, 0.075, [x, 0.077, 0], 8, turn);
+  cylinder(batch, pastelMaterial(surrealMode() ? SURREAL_ENTRANCE_BASE_COLOR : ORIGINAL_ENTRANCE_BASE_COLOR), 0.315, 0.325, 0.075, [x, 0.077, 0], 8, turn);
   cylinder(batch, lacquer(body), 0.29, 0.3, 0.5, [x, 0.36, 0], 8, turn);
   for (const face of [-1, 1]) {
     box(batch, pastelMaterial(CREAM), [0.2, 0.23, 0.016], [x, 0.39, face * 0.27]);
@@ -154,7 +174,8 @@ function ticketBooth(batch: StaticGeometryBatcher, x: number, body: number, roof
 export function buildParkEntrance(seed: number): THREE.Group {
   const root = new THREE.Group();
   const batch = new StaticGeometryBatcher();
-  const [body, roof, band] = PALETTES[seed % PALETTES.length];
+  const surreal = surrealMode();
+  const [body, roof, band] = (surreal ? SURREAL_ENTRANCE_PALETTES : ORIGINAL_ENTRANCE_PALETTES)[seed % ORIGINAL_ENTRANCE_PALETTES.length];
 
   // Passage: paved like a path, with a cream threshold on either side
   box(batch, pavingMaterial(), [1, PAVING_HEIGHT, 1], [0, PAVING_HEIGHT / 2, 0]);
@@ -165,7 +186,7 @@ export function buildParkEntrance(seed: number): THREE.Group {
   for (const side of [-1, 1]) {
     ticketBooth(batch, side * 0.94, body, roof);
     const x = side * ARCH_HALF;
-    cylinder(batch, pastelMaterial(NAVY), 0.095, 0.11, 0.11, [x, 0.055, 0]);
+    cylinder(batch, pastelMaterial(surreal ? SURREAL_ENTRANCE_BASE_COLOR : ORIGINAL_ENTRANCE_BASE_COLOR), 0.095, 0.11, 0.11, [x, 0.055, 0]);
     cylinder(batch, lacquer(CREAM), 0.062, 0.074, 1.09, [x, 0.635, 0]);
     for (const y of [0.3, 0.72, 1.05]) cylinder(batch, lacquer(roof), 0.083, 0.083, 0.042, [x, y, 0]);
     ball(batch, sharedLampMaterial, 0.058, [x, UPPER_EDGE.end + 0.085, 0]);
@@ -183,7 +204,7 @@ export function buildParkEntrance(seed: number): THREE.Group {
   for (const edge of [LOWER_EDGE, UPPER_EDGE]) {
     const curve = new THREE.QuadraticBezierCurve3(new THREE.Vector3(-ARCH_HALF, edge.end, 0),
       new THREE.Vector3(0, edge.control, 0), new THREE.Vector3(ARCH_HALF, edge.end, 0));
-    batch.add(lacquer(CREAM), new THREE.TubeGeometry(curve, 40, 0.036, 8), {});
+    batch.add(lacquer(surreal ? SURREAL_ENTRANCE_EDGE_COLOR : ORIGINAL_ENTRANCE_EDGE_COLOR), new THREE.TubeGeometry(curve, 40, 0.036, 8), {});
     for (let i = 1; i < 14; i++) {
       const x = (i / 14 - 0.5) * 2 * ARCH_HALF;
       for (const z of [-0.062, 0.062]) ball(batch, sharedLampMaterial, 0.018, [x, edgeY(edge, x), z]);

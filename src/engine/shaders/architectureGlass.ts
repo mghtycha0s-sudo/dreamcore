@@ -21,10 +21,10 @@ const viewDirection = /* glsl */ `
   }
 `;
 
-export function createRibbedGlass(time: { value: number }, glow: { value: number }): THREE.ShaderMaterial {
+export function createRibbedGlass(time: { value: number }, glow: { value: number }, station = false): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader,
-    uniforms: { uTime: time, uGlow: glow },
+    uniforms: { uTime: time, uGlow: glow, uStation: { value: station ? 1 : 0 } },
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
@@ -34,11 +34,12 @@ export function createRibbedGlass(time: { value: number }, glow: { value: number
       varying vec3 vNormal;
       uniform float uTime;
       uniform float uGlow;
+      uniform float uStation;
       ${viewDirection}
 
       void main() {
         vec3 view = towardsCamera();
-        float grazing = pow(1.0 - abs(dot(normalize(vNormal), view)), 1.5);
+        float grazing = pow(clamp(1.0 - abs(dot(normalize(vNormal), view)), 0.0, 1.0), 1.5);
         float ribs = vUv.x * 26.0 + grazing * 0.72;
         float rib = 0.5 + 0.5 * cos(ribs * 6.283185);
         rib = mix(rib, 0.5, smoothstep(0.18, 0.85, fwidth(ribs)));
@@ -46,6 +47,8 @@ export function createRibbedGlass(time: { value: number }, glow: { value: number
         vec3 color = mix(vec3(0.27, 0.69, 0.73), vec3(0.84, 0.52, 0.82), sheen);
         color += 0.28 * rib + uGlow * vec3(0.2, 0.15, 0.32);
         float alpha = 0.13 + grazing * 0.18 + 0.085 * rib;
+        color = mix(color, mix(vec3(0.39, 0.57, 0.62), vec3(0.7, 0.75, 0.72), grazing) + 0.08 * sheen, uStation);
+        alpha = mix(alpha, 0.15 + 0.30 * grazing, uStation);
         gl_FragColor = vec4(color, alpha);
       }
     `

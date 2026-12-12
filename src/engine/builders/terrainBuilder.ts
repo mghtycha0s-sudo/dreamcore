@@ -4,14 +4,12 @@ import {
   PlacedBuilding,
   WaterCellType,
   cellIndex,
-  getRiverCenterWorldX,
-  getRiverHalfWidth,
   gridToWorldCenter,
   isInsideGrid,
-  isNaturalWaterAt,
   terraceTopY,
   GRID_SIZE as GRID_SIZE_LOCAL
 } from '../../state/worldState';
+import { DEFAULT_WORLD_PRESET, getRiverCenterWorldX, getRiverHalfWidth, isNaturalWaterAt, type WorldPresetId } from '../../state/worldPresets';
 import { getBuildingDefinition, getEffectiveFootprint } from '../buildingRegistry';
 import { fbm2D } from '../../utils/prng';
 
@@ -86,7 +84,8 @@ export function updateTerrainAndMoisture(
   moistureTexture: THREE.DataTexture,
   moistureBuffer: Uint8Array,
   waterMask: WaterCellType[],
-  buildings: PlacedBuilding[]
+  buildings: PlacedBuilding[],
+  preset: WorldPresetId = DEFAULT_WORLD_PRESET
 ): void {
   const N = MOISTURE_TEX_SIZE;
   const rawWater = new Float32Array(N * N);
@@ -113,7 +112,7 @@ export function updateTerrainAndMoisture(
           rawWater[idx] = 1.0;
           waterTypeGrid[idx] = cellVal;
         }
-      } else if (isNaturalWaterAt(worldX, worldZ)) {
+      } else if (isNaturalWaterAt(worldX, worldZ, preset)) {
         // The stream keeps flowing through the rim until it spills off the island edge.
         rawWater[idx] = 1.0;
         waterTypeGrid[idx] = 1;
@@ -158,7 +157,7 @@ export function updateTerrainAndMoisture(
       if (isInsideGrid(gx, gz)) {
         isWater = waterMask[cellIndex(gx, gz)] > 0;
       } else {
-        isWater = isNaturalWaterAt(worldX, worldZ);
+        isWater = isNaturalWaterAt(worldX, worldZ, preset);
       }
 
       if (!isWater) continue;
@@ -245,10 +244,11 @@ export function updateTerrainAndMoisture(
   const vertCount = posAttr.count;
 
   let relief = terrainGeometry.userData.dryRelief as Float32Array | undefined;
-  if (!relief) {
+  if (!relief || terrainGeometry.userData.reliefPreset !== preset) {
     relief = new Float32Array(vertCount);
-    for (let i = 0; i < vertCount; i++) relief[i] = dreamRelief(posAttr.getX(i), posAttr.getZ(i));
+    for (let i = 0; i < vertCount; i++) relief[i] = dreamRelief(posAttr.getX(i), posAttr.getZ(i), preset);
     terrainGeometry.userData.dryRelief = relief;
+    terrainGeometry.userData.reliefPreset = preset;
   }
 
   // Each mesh vertex sits at the corner of four moisture texels.
@@ -285,7 +285,12 @@ export function updateTerrainAndMoisture(
 // Volcano on the back rim: pink, cratered, partly cut by the island edge.
 export const VOLCANO = { x: 7.5, z: -23.0, radius: 5.2, height: 5.4 };
 
-function dreamRelief(wx: number, wz: number): number {
+const MOUNTAIN_PEAKS = [
+  [-17.2, -23.6, 6.8, 8.3], [0.2, -24.8, 4.1, 7.5], [19.9, -23.5, 6.5, 11],
+  [24.5, -12.0, 5.0, 8.1], [24.7, 7.0, 4.5, 6.0], [-24.6, -8.1, 4.6, 6.8]
+] as const;
+
+function dreamRelief(wx: number, wz: number, preset: WorldPresetId): number {
   // Gentle rolling meadow hills inside the buildable square.
   const hills = 0.09 * (Math.sin(wx * 0.31 + 1.3) * Math.sin(wz * 0.27 - 0.4) + 1)
     + 0.08 * fbm2D(wx * 0.18, wz * 0.18, 2, 311);
@@ -297,7 +302,16 @@ function dreamRelief(wx: number, wz: number): number {
   const backness = THREE.MathUtils.smoothstep(-wz + wx * 0.6, 6, 26);
   const ridged = 1 - Math.abs(fbm2D(wx * 0.33, wz * 0.33, 3, 77) * 2 - 1);
   const crag = Math.pow(ridged, 2.2) * (0.7 + backness * 3.4) + fbm2D(wx * 0.9, wz * 0.9, 2, 19) * 0.35;
+  if (preset === 'lakes' || preset === 'custom') return hills * 0.65 + rim * crag * 0.26;
   let relief = hills + rim * crag;
+  if (preset === 'mountains' && edge > 0) {
+    let peak = 0;
+    for (const [x, z, radius, height] of MOUNTAIN_PEAKS) {
+      const falloff = Math.max(0, 1 - Math.hypot(wx - x, wz - z) / radius);
+      peak = Math.max(peak, height * Math.pow(falloff, 0.8));
+    }
+    relief += rim * (crag * 0.5 + peak * (0.78 + ridged * 0.34));
+  }
 
   // Pink volcano with a crater
   const dv = Math.hypot(wx - VOLCANO.x, wz - VOLCANO.z) / VOLCANO.radius;
@@ -308,7 +322,7 @@ function dreamRelief(wx: number, wz: number): number {
   }
 
   // Keep the stream valley open where it cuts through the rim.
-  const toRiver = Math.abs(wx - getRiverCenterWorldX(wz)) - getRiverHalfWidth(wz);
+  const toRiver = Math.abs(wx - getRiverCenterWorldX(wz, preset)) - getRiverHalfWidth(wz, preset);
   const valley = THREE.MathUtils.smoothstep(toRiver, 0.5, 4.5);
   return relief * (edge > -2 ? 0.25 + 0.75 * valley : 1);
 }
@@ -404,10 +418,11 @@ export interface WaterfallSpan {
 }
 
 /** Where the natural stream leaves the island. */
-export function getWaterfallSpans(): WaterfallSpan[] {
+export function getWaterfallSpans(preset: WorldPresetId = DEFAULT_WORLD_PRESET): WaterfallSpan[] {
+  if (preset === 'lakes' || preset === 'custom') return [];
   const spans: WaterfallSpan[] = [];
   for (const z of [-ISLAND_HALF, ISLAND_HALF]) {
-    const c = getRiverCenterWorldX(z), hw = getRiverHalfWidth(z);
+    const c = getRiverCenterWorldX(z, preset), hw = getRiverHalfWidth(z, preset);
     const x0 = Math.max(-ISLAND_HALF, c - hw), x1 = Math.min(ISLAND_HALF, c + hw);
     if (x1 > x0) spans.push({ x0, x1, z0: z, z1: z, nx: 0, nz: Math.sign(z) });
   }
@@ -426,7 +441,7 @@ const SKIRT_VERT_HEAD = /* glsl */ `
  * Vertical walls around the island showing grass, topsoil, ochre and violet rock
  * strata. Where the stream reaches the edge the wall turns into falling water.
  */
-export function buildIslandSkirt(terrainGeometry: THREE.BufferGeometry, timeUniform: { value: number }): THREE.Mesh {
+export function buildIslandSkirt(terrainGeometry: THREE.BufferGeometry, timeUniform: { value: number }, preset: WorldPresetId): THREE.Mesh {
   const pos = terrainGeometry.attributes.position as THREE.BufferAttribute;
   const stride = TERRAIN_SEGMENTS + 1;
   const vertices: number[] = [], tops: number[] = [], water: number[] = [], normals: number[] = [];
@@ -440,7 +455,7 @@ export function buildIslandSkirt(terrainGeometry: THREE.BufferGeometry, timeUnif
     for (let i = 0; i < TERRAIN_SEGMENTS; i++) {
       const a = idx(i), b = idx(i + 1);
       const ax = pos.getX(a), az = pos.getZ(a), bx = pos.getX(b), bz = pos.getZ(b);
-      const aw = isNaturalWaterAt(ax, az) ? 1 : 0, bw = isNaturalWaterAt(bx, bz) ? 1 : 0;
+      const aw = isNaturalWaterAt(ax, az, preset) ? 1 : 0, bw = isNaturalWaterAt(bx, bz, preset) ? 1 : 0;
       const at = aw ? Math.max(0, pos.getY(a)) : pos.getY(a);
       const bt = bw ? Math.max(0, pos.getY(b)) : pos.getY(b);
       const ab = ISLAND_BOTTOM - 0.35 * fbm2D(ax * 0.7, az * 0.7, 2, 5);
@@ -516,7 +531,9 @@ export function buildIslandSkirt(terrainGeometry: THREE.BufferGeometry, timeUnif
 }
 
 /** Translucent water sheets falling from the island edge into the void below. */
-export function buildWaterfallSheets(timeUniform: { value: number }): THREE.Mesh[] {
+export function buildWaterfallSheets(timeUniform: { value: number }, preset: WorldPresetId): THREE.Mesh[] {
+  const spans = getWaterfallSpans(preset);
+  if (!spans.length) return [];
   const mat = new THREE.ShaderMaterial({
     uniforms: { uTime: timeUniform },
     transparent: true,
@@ -543,7 +560,7 @@ export function buildWaterfallSheets(timeUniform: { value: number }): THREE.Mesh
       }
     `
   });
-  return getWaterfallSpans().map(span => {
+  return spans.map(span => {
     const width = Math.hypot(span.x1 - span.x0, span.z1 - span.z0);
     const fallHeight = 9.0;
     const geo = new THREE.PlaneGeometry(width, fallHeight);

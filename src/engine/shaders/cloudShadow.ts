@@ -7,12 +7,16 @@ import * as THREE from 'three';
  */
 export const cloudFx = {
   uCloudTime: { value: 0 },
-  uCloudShadow: { value: 0 }
+  uCloudShadow: { value: 0 },
+  uColorDrift: { value: false },
+  uColorDriftTime: { value: 0 }
 };
 
 export const CLOUD_SHADOW_GLSL = /* glsl */ `
   uniform float uCloudTime;
   uniform float uCloudShadow;
+  uniform bool uColorDrift;
+  uniform float uColorDriftTime;
   float csHash(vec2 p) { p = fract(p * vec2(233.34, 851.73)); p += dot(p, p + 23.45); return fract(p.x * p.y); }
   float csNoise(vec2 p) {
     vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
@@ -24,7 +28,31 @@ export const CLOUD_SHADOW_GLSL = /* glsl */ `
     float n = csNoise(p) * 0.6 + csNoise(p * 2.1 + 3.7) * 0.28 + csNoise(p * 4.6 - 1.3) * 0.12;
     return smoothstep(0.44, 0.6, n) * uCloudShadow;
   }
+
+  vec3 driftingLightTint(vec2 xz, vec3 direct, vec3 indirect) {
+    vec2 district = xz * 0.28;
+    float time = uColorDriftTime * 0.26 + 2.3 * csNoise(district * 0.62 + 7.0);
+    float warm = mod(floor(time), 2.0);
+    // Alternate recognizably different tints, with a quiet stretch between transitions.
+    float hue = mix(warm, 1.0 - warm, smoothstep(0.48, 0.85, fract(time)));
+
+    const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+    float directLight = dot(max(direct, vec3(0.0)), luma);
+    float indirectLight = dot(max(indirect, vec3(0.0)), luma);
+    float shade = 1.0 - smoothstep(0.16, 0.70, directLight / max(directLight + indirectLight, 0.02));
+    vec3 surface = mix(vec3(0.90, 1.025, 1.18), vec3(1.17, 0.952, 0.93), hue);
+    vec3 shadow = mix(vec3(0.80, 1.015, 1.28), vec3(1.24, 0.925, 1.00), hue);
+    return mix(surface, shadow, shade);
+  }
 `;
+
+export function withDriftingLight(fragmentShader: string, worldPosition: string): string {
+  return fragmentShader.replace('#include <transmission_fragment>', /* glsl */ `
+    if (uColorDrift) {
+      totalDiffuse *= driftingLightTint(${worldPosition}.xz, reflectedLight.directDiffuse, reflectedLight.indirectDiffuse);
+    }
+    #include <transmission_fragment>`);
+}
 
 /** World position of the vertex, also for instanced and batched meshes. */
 export const WORLD_POS_VERTEX = /* glsl */ `
@@ -38,9 +66,17 @@ export const WORLD_POS_VERTEX = /* glsl */ `
   csWorld = modelMatrix * csWorld;
 `;
 
+/**
+ * Materials whose shader hook reads only shared uniforms and never the material's own
+ * colour: two of them that differ in colour alone may share one draw call with the
+ * colour given per instance (see BuildingBatches).
+ */
+export const colourFreeShaderHooks = new WeakSet<THREE.Material>();
+
 /** Adds drifting cloud shadows to a standard material (chains any existing hook). */
 export function withCloudShadow<T extends THREE.MeshStandardMaterial>(material: T): T {
   const previous = material.onBeforeCompile;
+  const colourFree = previous === THREE.Material.prototype.onBeforeCompile || colourFreeShaderHooks.has(material);
   material.onBeforeCompile = (shader, renderer) => {
     previous.call(material, shader, renderer);
     Object.assign(shader.uniforms, cloudFx);
@@ -50,8 +86,10 @@ export function withCloudShadow<T extends THREE.MeshStandardMaterial>(material: 
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\nvarying vec3 vCloudWorld;\n${CLOUD_SHADOW_GLSL}`)
       .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= 1.0 - cloudShadowAt(vCloudWorld);');
+    shader.fragmentShader = withDriftingLight(shader.fragmentShader, 'vCloudWorld');
   };
   const previousKey = material.customProgramCacheKey.bind(material);
   material.customProgramCacheKey = () => `${previousKey()}|cloud-shadow`;
+  if (colourFree) colourFreeShaderHooks.add(material);
   return material;
 }

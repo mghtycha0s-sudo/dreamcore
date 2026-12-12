@@ -15,7 +15,8 @@ import { TERRACE_STEP } from '../../state/worldState';
 const axes = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
 const curbWidth = 0.05;
 
-function addPaving(batch: StaticGeometryBatcher, openEdges: number, seed: number): void {
+/** Also lays the footpath under a rail crossing (railBuilders). */
+export function addPaving(batch: StaticGeometryBatcher, openEdges: number, seed: number): void {
   batch.add(pavingMaterial(), new THREE.BoxGeometry(1, PAVING_HEIGHT, 1), {
     pos: [0, PAVING_HEIGHT / 2, 0], uvScale: 1
   });
@@ -121,6 +122,13 @@ export function buildDreamPathMesh(seed: number, _level = 1, adjacency?: Adjacen
   const plaza = adjacency?.cluster2x2;
   const openEdges = (adjacency?.pathConnectMask ?? 0) | (adjacency?.sameTypeMask ?? 0);
   addPaving(batch, openEdges, plaza?.isPartOf2x2 ? 0 : seed);
+  if (adjacency?.parkForecourt && !adjacency.stairUpMask) {
+    // A flush terrazzo sun in the existing pavement keeps all four approaches clear.
+    for (const [radius, color, height] of [[0.38, 0xbc8793, 0.003], [0.30, 0xe9cbaa, 0.006], [0.23, 0xac91ae, 0.009]]) {
+      batch.add(pastelMaterial(color), new THREE.CylinderGeometry(radius, radius, 0.005, 24), { pos: [0, PAVING_HEIGHT + height, 0] });
+    }
+    batch.add(sharedLampMaterial, new THREE.CylinderGeometry(0.13, 0.13, 0.008, 4), { pos: [0, PAVING_HEIGHT + 0.014, 0] });
+  }
   if (!plaza?.isPartOf2x2 && addCornerBollards(batch, openEdges) && !group.userData.nightLightOffset) {
     group.userData.nightLightOffset = new THREE.Vector3(0, 0.25, 0);
     group.userData.nightLightColor = 0xffc08a;

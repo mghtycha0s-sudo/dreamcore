@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { HALF_GRID } from '../../state/worldState';
 import { getDreamTexture } from '../textures/pixelTextureFactory';
-import { CLOUD_SHADOW_GLSL, cloudFx } from './cloudShadow';
+import { CLOUD_SHADOW_GLSL, cloudFx, withDriftingLight } from './cloudShadow';
 
 export interface DreamTerrainUniforms {
   uMoistureMap: { value: THREE.DataTexture };
@@ -13,6 +13,7 @@ export interface DreamTerrainUniforms {
   uVolcano: { value: THREE.Vector3 };
   uNightTint: { value: number };
   uContactShade: { value: number };
+  /** Test look "Helle Terrassenwände": 0 dark violet rock, 1 light rosy stone on terrace walls. */
 }
 
 const GLSL_HELPERS = /* glsl */ `
@@ -179,6 +180,7 @@ export function createDreamTerrainMaterial(
         float wetEdge = clamp((1.0 - smoothstep(-0.05, 0.10, vWorldPos.y)) + rData.g * 0.55, 0.0, 1.0);
         roughnessFactor = mix(roughnessFactor, 0.45, wetEdge);
         `);
+    shader.fragmentShader = withDriftingLight(shader.fragmentShader, 'vWorldPos');
   };
 
   material.customProgramCacheKey = () => 'dreamcore-meadow-terrain-v3';

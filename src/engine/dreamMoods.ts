@@ -106,7 +106,7 @@ const DUSK: MoodKey = {
   gradeTint: 0xfff8f6,
   mistColor: 0xe6d8ff, mistDensity: 0.45,
   dustColor: 0xffe2c4, dustOpacity: 0.55,
-  bloomStrength: 0.55,
+  bloomStrength: 0.45, // was 0.55, see docs 12
   rays: 0.1
 };
 
@@ -121,7 +121,7 @@ const NIGHT: MoodKey = {
   gradeTint: 0xeef0ff,
   mistColor: 0xa8a0e8, mistDensity: 0.4,
   dustColor: 0xd8d4ff, dustOpacity: 0.75,
-  bloomStrength: 0.75,
+  bloomStrength: 0.42, // was 0.75 (too strong at night), see docs 12
   rays: 0.04
 };
 
