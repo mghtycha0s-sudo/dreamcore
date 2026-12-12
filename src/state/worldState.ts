@@ -2,6 +2,7 @@ import {
   getBuildingDefinition,
   getEffectiveFootprint,
   isKnownBuildingType,
+  validDesign,
   PARK_QUEUE,
   benchRotation,
   isPathTile
@@ -54,7 +55,22 @@ export interface PlacedBuilding {
   /** Times a house module's variant was changed: turns the colour of its whole ensemble on. */
   colorShift?: number;
   clockTowerHidden?: boolean;
+  /** Look picked in the build menu (`BuildingDefinition.designs`); kept when the colour changes. */
+  design?: string;
 }
+
+/**
+ * Wheels that were briefly their own building types before the build menu got
+ * a design picker: they load as the Riesenrad with that design.
+ */
+const DESIGN_TYPE_ALIASES: Record<string, { type: string; design: string }> = {
+  park_blossom_wheel: { type: 'park_ferris_wheel', design: 'blossom' },
+  park_blossom_wheel_large: { type: 'park_ferris_wheel_large', design: 'blossom' },
+  park_waterside_wheel: { type: 'park_ferris_wheel', design: 'arch' },
+  park_waterside_wheel_large: { type: 'park_ferris_wheel_large', design: 'arch' }
+};
+/** Design ids that were renamed: the Ufer-Rad became the Bogenrad again. */
+const DESIGN_ALIASES: Record<string, string> = { waterside: 'arch' };
 
 /** Entrances that may stand on paths and keep them until moved or removed. */
 export function isParkGateType(type: string): boolean {
@@ -1042,7 +1058,8 @@ export class WorldStateManager {
     gridZ: number,
     rotation: number,
     recordHistory = true,
-    variant?: ShopVariant
+    variant?: ShopVariant,
+    design?: string
   ): { action: 'placed' | 'upgraded'; building: PlacedBuilding } | null {
     const check = this.validatePlacement(type, gridX, gridZ, rotation);
     if (!check.valid) return null;
@@ -1092,7 +1109,8 @@ export class WorldStateManager {
       rotation: finalRotation,
       level: 1,
       seed,
-      shopVariants: type === SHOP_TYPE ? [variant ?? DEFAULT_SHOP_VARIANT] : undefined
+      shopVariants: type === SHOP_TYPE ? [variant ?? DEFAULT_SHOP_VARIANT] : undefined,
+      design: def.designs ? validDesign(type, design) ?? def.designs[0].id : undefined
     };
 
     // A path drawn over a rail goes under it: the rail turns into a level crossing
@@ -1231,6 +1249,12 @@ export class WorldStateManager {
       // Defensively ignore unknown building types for forward compatibility
       const validBuildings: PlacedBuilding[] = [];
       for (const b of parsed.buildings) {
+        const alias = b && typeof b.type === 'string' ? DESIGN_TYPE_ALIASES[b.type] : undefined;
+        if (alias) {
+          b.type = alias.type;
+          b.design = alias.design;
+        }
+        if (b && typeof b.design === 'string' && DESIGN_ALIASES[b.design]) b.design = DESIGN_ALIASES[b.design];
         if (
           b &&
           typeof b.id === 'string' &&
@@ -1274,7 +1298,8 @@ export class WorldStateManager {
             shopVariants: shopVariants?.some(Boolean) ? shopVariants : undefined,
             coveredPaths: coveredPaths?.length ? coveredPaths : undefined,
             colorShift: typeof b.colorShift === 'number' && b.colorShift > 0 ? Math.floor(b.colorShift) : undefined,
-            clockTowerHidden: b.type === RAIL_STATION && b.clockTowerHidden === true ? true : undefined
+            clockTowerHidden: b.type === RAIL_STATION && b.clockTowerHidden === true ? true : undefined,
+            design: validDesign(b.type, b.design)
           });
         }
       }

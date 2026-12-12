@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { withWanderLight, withWaterLight } from './shaders/cloudShadow';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   GRID_SIZE,
@@ -149,11 +150,14 @@ export class InstancedPropManager {
     if (LIGHT_CONIFERS) treeMat.color.setRGB(3, 2.3, 2.8);
     const grassMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, side: THREE.DoubleSide, flatShading: true });
     this.injectGentleInstancedWind(grassMat, 0.04, 0.05);
-    const rockMat = new THREE.MeshStandardMaterial({
+    const rockMat = withWaterLight(new THREE.MeshStandardMaterial({
       map: getDreamTexture('mossRock'), color: 0xc4aab8, // light rosy-lilac stone (was 0x7d7a8a)
       roughness: 0.96, flatShading: true
-    });
+    }));
     const shrubMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true });
+    withWanderLight(treeMat);
+    withWanderLight(grassMat);
+    withWanderLight(shrubMat);
 
     this.pines = this.makeInstanced(buildTreePrototype('pine'), treeMat, TILE_COUNT);
     this.cypresses = this.makeInstanced(buildTreePrototype('cypress'), treeMat, TILE_COUNT);

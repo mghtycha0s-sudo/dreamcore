@@ -9,7 +9,10 @@ import {
   terraceTopY,
   GRID_SIZE as GRID_SIZE_LOCAL
 } from '../../state/worldState';
-import { DEFAULT_WORLD_PRESET, getRiverCenterWorldX, getRiverHalfWidth, isNaturalWaterAt, type WorldPresetId } from '../../state/worldPresets';
+import {
+  DEFAULT_WORLD_PRESET, basinChannelZ, getRiverCenterWorldX, getRiverHalfWidth,
+  isBasinChannelAt, isNaturalWaterAt, type WorldPresetId
+} from '../../state/worldPresets';
 import { getBuildingDefinition, getEffectiveFootprint } from '../buildingRegistry';
 import { fbm2D } from '../../utils/prng';
 
@@ -640,6 +643,73 @@ const SIDE_DIRS = [
   { dx: 0, dz: -1 }, { dx: 1, dz: 0 }, { dx: 0, dz: 1 }, { dx: -1, dz: 0 }
 ] as const;
 
+/** Bake world X/Z velocity once per terrain edit. One texel per tile, including the island rim. */
+export function updateWaterFlow(
+  texture: THREE.DataTexture, levelMask: number[], waterMask: WaterCellType[], preset: WorldPresetId
+): void {
+  const data = texture.image.data as Uint8Array;
+  data.fill(128); // Exactly still on land, in pools and in ditches without an outlet.
+  const write = (x: number, z: number, dx: number, dz: number, speed: number) => {
+    const i = 2 * (Math.floor(z + ISLAND_HALF) * TERRAIN_SPAN + Math.floor(x + ISLAND_HALF));
+    const scale = 127 * speed / Math.hypot(dx, dz);
+    data[i] = 128 + Math.round(dx * scale);
+    data[i + 1] = 128 + Math.round(dz * scale);
+  };
+
+  // The river runs from the volcano (-Z) to the front lip (+Z). Sample
+  // the same centre lines that carve the map, including the basin's outlet.
+  if (preset === 'river' || preset === 'mountains') {
+    for (let z = -ISLAND_HALF + 0.5; z < ISLAND_HALF; z++) {
+      const centre = getRiverCenterWorldX(z, preset);
+      const width = getRiverHalfWidth(z, preset);
+      const slope = getRiverCenterWorldX(z + 0.5, preset) - getRiverCenterWorldX(z - 0.5, preset);
+      for (let x = -ISLAND_HALF + 0.5; x < ISLAND_HALF; x++) {
+        const gx = Math.floor(x + HALF_GRID), gz = Math.floor(z + HALF_GRID);
+        if (isInsideGrid(gx, gz) && waterMask[cellIndex(gx, gz)] !== 1) continue;
+        const offset = Math.abs(x - centre) / width;
+        if (offset <= 1) write(x, z, slope, 1, 0.95 - 0.28 * offset * offset);
+        else if (preset === 'river' && isBasinChannelAt(x, z)) {
+          write(x, z, 1, basinChannelZ(x + 0.5) - basinChannelZ(x - 0.5), 0.53);
+        }
+      }
+    }
+  }
+
+  // Trace dug channels backwards from natural water and terrace drops.
+  // Each upstream tile points to a connected neighbour closer to an outlet.
+  const queue: number[] = [];
+  const routed = new Uint8Array(waterMask.length);
+  const route = (gx: number, gz: number, dx: number, dz: number) => {
+    const i = cellIndex(gx, gz);
+    const { x, z } = gridToWorldCenter(gx, gz);
+    write(x, z, dx, dz, levelMask[i] > 0 ? 0.82 : 0.58);
+    routed[i] = 1;
+    queue.push(i);
+  };
+  for (let i = 0; i < waterMask.length; i++) {
+    if (waterMask[i] !== 2) continue;
+    const gx = i % GRID_SIZE_LOCAL, gz = Math.floor(i / GRID_SIZE_LOCAL);
+    for (const { dx, dz } of SIDE_DIRS) {
+      const next = cellInfo(levelMask, waterMask, gx + dx, gz + dz);
+      if (next.level < levelMask[i] || (next.water && next.level === levelMask[i]
+        && waterMask[cellIndex(gx + dx, gz + dz)] === 1)) {
+        route(gx, gz, dx, dz);
+        break;
+      }
+    }
+  }
+  for (let head = 0; head < queue.length; head++) {
+    const i = queue[head];
+    for (const { dx, dz } of SIDE_DIRS) {
+      const gx = i % GRID_SIZE_LOCAL + dx, gz = Math.floor(i / GRID_SIZE_LOCAL) + dz;
+      if (!isInsideGrid(gx, gz)) continue;
+      const j = cellIndex(gx, gz);
+      if (waterMask[j] === 2 && !routed[j] && levelMask[j] === levelMask[i]) route(gx, gz, -dx, -dz);
+    }
+  }
+  texture.needsUpdate = true;
+}
+
 /** Edge endpoints of a tile side, ordered so a quad built on them faces outward. */
 function sideEdge(gx: number, gz: number, dx: number, dz: number): [number, number, number, number] {
   const x0 = gx - HALF_GRID, z0 = gz - HALF_GRID, x1 = x0 + 1, z1 = z0 + 1;
@@ -703,19 +773,35 @@ export function buildTerraceGeometry(levelMask: number[], waterMask: WaterCellTy
 
 /** Flat water surfaces of streams dug on raised terraces. */
 export function buildRaisedWaterGeometry(levelMask: number[], waterMask: WaterCellType[]): THREE.BufferGeometry {
-  const pos: number[] = [];
+  const pos: number[] = [], interior: number[] = [], indices: number[] = [];
+  // Half-tile spacing leaves a centre line even in a one-tile ditch. Fan from
+  // the centre so no corner triangle can consist solely of bank vertices.
+  const ring = [[-1, -1], [-1, 0], [-1, 1], [0, 1], [1, 1], [1, 0], [1, -1], [0, -1]];
+  const isBank = (x: number, z: number, y: number) => solidTopY(cellInfo(levelMask, waterMask, x, z)) > y;
   for (let gz = 0; gz < GRID_SIZE_LOCAL; gz++) {
     for (let gx = 0; gx < GRID_SIZE_LOCAL; gx++) {
       const c = cellInfo(levelMask, waterMask, gx, gz);
       if (!c.water || c.level <= 0) continue;
       const y = waterSurfaceY(c.level) - 0.015;
-      const x0 = gx - HALF_GRID, z0 = gz - HALF_GRID, x1 = x0 + 1, z1 = z0 + 1;
-      pos.push(x0, y, z1, x1, y, z1, x1, y, z0, x0, y, z1, x1, y, z0, x0, y, z0);
+      const centre = interior.length;
+      const { x, z } = gridToWorldCenter(gx, gz);
+      pos.push(x, y, z);
+      interior.push(1);
+      for (let i = 0; i < ring.length; i++) {
+        const [dx, dz] = ring[i];
+        // Check every neighbour touching a corner so both sides of a bend agree.
+        const bank = isBank(gx + dx, gz + dz, y)
+          || (dx !== 0 && dz !== 0 && (isBank(gx + dx, gz, y) || isBank(gx, gz + dz, y)));
+        pos.push(x + dx * 0.5, y, z + dz * 0.5);
+        interior.push(bank ? 0 : 1);
+        indices.push(centre, centre + 1 + i, centre + 1 + (i + 1) % ring.length);
+      }
     }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.computeVertexNormals();
+  geo.setAttribute('aInterior', new THREE.Float32BufferAttribute(interior, 1));
+  geo.setIndex(indices);
   geo.computeBoundingSphere();
   return geo;
 }

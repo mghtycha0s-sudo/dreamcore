@@ -1,13 +1,16 @@
 import * as THREE from 'three';
+import { addWaterLight, waterLightFx } from './waterLight';
 
 /**
  * Slow cloud shadows drifting across the island. Shared by the meadow, water
  * and every pastel building material; strength follows the mood (0 at night).
- * The SceneManager updates both values every frame.
+ * The wandering light shares the cloud clock but keeps its own five mood colours.
  */
 export const cloudFx = {
   uCloudTime: { value: 0 },
   uCloudShadow: { value: 0 },
+  uWanderLight: { value: false },
+  uWanderTint: { value: new THREE.Color() },
   uColorDrift: { value: false },
   uColorDriftTime: { value: 0 }
 };
@@ -15,6 +18,8 @@ export const cloudFx = {
 export const CLOUD_SHADOW_GLSL = /* glsl */ `
   uniform float uCloudTime;
   uniform float uCloudShadow;
+  uniform bool uWanderLight;
+  uniform vec3 uWanderTint;
   uniform bool uColorDrift;
   uniform float uColorDriftTime;
   float csHash(vec2 p) { p = fract(p * vec2(233.34, 851.73)); p += dot(p, p + 23.45); return fract(p.x * p.y); }
@@ -27,6 +32,22 @@ export const CLOUD_SHADOW_GLSL = /* glsl */ `
     vec2 p = wp.xz * 0.075 + vec2(uCloudTime * 0.02, uCloudTime * 0.011);
     float n = csNoise(p) * 0.6 + csNoise(p * 2.1 + 3.7) * 0.28 + csNoise(p * 4.6 - 1.3) * 0.12;
     return smoothstep(0.44, 0.6, n) * uCloudShadow;
+  }
+
+  // Two overlapping cloud openings. Their slightly different speeds reshape
+  // the pools of light without sliding the pattern across the screen.
+  vec3 wanderingLight(vec3 lit, vec3 wp) {
+    if (!uWanderLight) return lit;
+    vec2 p = wp.xz * vec2(0.094, 0.122);
+    vec2 drift = uCloudTime * vec2(0.015, 0.009);
+    float veil = csNoise(p + drift + vec2(6.7, -3.4));
+    vec2 q = mat2(1.48, 0.91, -0.91, 1.48) * (p + drift * 0.74);
+    float opening = csNoise(q + vec2(2.1, 7.6) + 0.45 * veil);
+    float light = smoothstep(0.42, 0.79, 0.68 * veil + 0.32 * opening);
+    // Lift dark colours gently and roll off before pale stone reaches bloom.
+    float peak = max(lit.r, max(lit.g, lit.b));
+    vec3 gain = (lit * 0.62 + 0.009) / (1.0 + 2.8 * peak);
+    return lit + light * uWanderTint * gain;
   }
 
   vec3 driftingLightTint(vec2 xz, vec3 direct, vec3 indirect) {
@@ -46,11 +67,14 @@ export const CLOUD_SHADOW_GLSL = /* glsl */ `
   }
 `;
 
-export function withDriftingLight(fragmentShader: string, worldPosition: string): string {
-  return fragmentShader.replace('#include <transmission_fragment>', /* glsl */ `
+export function withDriftingLight(fragmentShader: string, worldPosition: string, colorDrift = true): string {
+  const tint = colorDrift ? /* glsl */ `
     if (uColorDrift) {
       totalDiffuse *= driftingLightTint(${worldPosition}.xz, reflectedLight.directDiffuse, reflectedLight.indirectDiffuse);
-    }
+    }` : '';
+  return fragmentShader.replace('#include <transmission_fragment>', /* glsl */ `
+    ${tint}
+    totalDiffuse = wanderingLight(totalDiffuse, ${worldPosition});
     #include <transmission_fragment>`);
 }
 
@@ -75,6 +99,19 @@ export const colourFreeShaderHooks = new WeakSet<THREE.Material>();
 
 /** Adds drifting cloud shadows to a standard material (chains any existing hook). */
 export function withCloudShadow<T extends THREE.MeshStandardMaterial>(material: T): T {
+  return withWorldLight(material, 'cloud');
+}
+
+/** Reuse the same world coordinates on tiles and rocks without changing their base lighting. */
+export function withWaterLight<T extends THREE.MeshStandardMaterial>(material: T): T {
+  return withWorldLight(material, 'shore');
+}
+
+export function withWanderLight<T extends THREE.MeshStandardMaterial>(material: T): T {
+  return withWorldLight(material, 'vegetation');
+}
+
+function withWorldLight<T extends THREE.MeshStandardMaterial>(material: T, mode: 'cloud' | 'shore' | 'vegetation'): T {
   const previous = material.onBeforeCompile;
   const colourFree = previous === THREE.Material.prototype.onBeforeCompile || colourFreeShaderHooks.has(material);
   material.onBeforeCompile = (shader, renderer) => {
@@ -83,13 +120,20 @@ export function withCloudShadow<T extends THREE.MeshStandardMaterial>(material: 
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vCloudWorld;')
       .replace('#include <worldpos_vertex>', `#include <worldpos_vertex>\n${WORLD_POS_VERTEX}\nvCloudWorld = csWorld.xyz;`);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vCloudWorld;\n${CLOUD_SHADOW_GLSL}`)
-      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= 1.0 - cloudShadowAt(vCloudWorld);');
-    shader.fragmentShader = withDriftingLight(shader.fragmentShader, 'vCloudWorld');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>',
+      '#include <common>\nvarying vec3 vCloudWorld;\n' + CLOUD_SHADOW_GLSL);
+    if (mode === 'cloud') {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>',
+        '#include <color_fragment>\ndiffuseColor.rgb *= 1.0 - cloudShadowAt(vCloudWorld);');
+    }
+    shader.fragmentShader = withDriftingLight(shader.fragmentShader, 'vCloudWorld', mode === 'cloud');
+    if (mode !== 'vegetation') {
+      Object.assign(shader.uniforms, waterLightFx);
+      shader.fragmentShader = addWaterLight(shader.fragmentShader, 'vCloudWorld');
+    }
   };
   const previousKey = material.customProgramCacheKey.bind(material);
-  material.customProgramCacheKey = () => `${previousKey()}|cloud-shadow`;
+  material.customProgramCacheKey = () => `${previousKey()}|world-light:${mode}`;
   if (colourFree) colourFreeShaderHooks.add(material);
   return material;
 }

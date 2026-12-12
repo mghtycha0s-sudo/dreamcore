@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { HALF_GRID } from '../../state/worldState';
 import { getDreamTexture } from '../textures/pixelTextureFactory';
 import { CLOUD_SHADOW_GLSL, cloudFx, withDriftingLight } from './cloudShadow';
+import { addWaterLight, waterLightFx } from './waterLight';
 
 export interface DreamTerrainUniforms {
   uMoistureMap: { value: THREE.DataTexture };
@@ -73,7 +74,7 @@ export function createDreamTerrainMaterial(
   const material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0 });
 
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, uniforms, cloudFx);
+    Object.assign(shader.uniforms, uniforms, cloudFx, waterLightFx);
     shader.uniforms.uRockMap = { value: getDreamTexture('mossRock') };
 
     shader.vertexShader = shader.vertexShader
@@ -179,8 +180,13 @@ export function createDreamTerrainMaterial(
         vec4 rData = texture2D(uMoistureMap, rUv);
         float wetEdge = clamp((1.0 - smoothstep(-0.05, 0.10, vWorldPos.y)) + rData.g * 0.55, 0.0, 1.0);
         roughnessFactor = mix(roughnessFactor, 0.45, wetEdge);
+        if (uWaterLight) {
+          float damp = smoothstep(0.35, 0.93, rData.r) * smoothstep(0.04, 0.48, rData.g);
+          roughnessFactor = mix(roughnessFactor, 0.24, damp);
+        }
         `);
     shader.fragmentShader = withDriftingLight(shader.fragmentShader, 'vWorldPos');
+    shader.fragmentShader = addWaterLight(shader.fragmentShader, 'vWorldPos', true);
   };
 
   material.customProgramCacheKey = () => 'dreamcore-meadow-terrain-v3';

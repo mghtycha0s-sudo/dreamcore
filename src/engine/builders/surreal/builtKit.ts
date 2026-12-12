@@ -17,7 +17,13 @@ export const BUILT_STYLES = [
   { wall: PASTEL.peach, deep: 0xe99c78, accent: 0xecbcc3 },       // peach, terracotta-peach, blush
   { wall: PASTEL.pink, deep: PASTEL.rose, accent: 0xf2cb9f }      // pink, rose, apricot
 ] as const;
-export type BuiltStyle = (typeof BUILT_STYLES)[number];
+export type BuiltStyle = { readonly wall: number; readonly deep: number; readonly accent: number };
+
+/**
+ * A pale pearl / silk look for rides that may stand out as a light piece:
+ * warm pearl walls, a champagne deeper tone and a blush accent.
+ */
+export const PEARL_STYLE: BuiltStyle = { wall: 0xf8eee4, deep: 0xe6d3bd, accent: 0xf1d2cc };
 
 export const CREAM = PASTEL.cream;
 
@@ -57,7 +63,9 @@ export function annulus(inner: number, outer: number, depth: number, segments = 
  * Sweeps a solid rectangular section (`width` across, `height` up) along a
  * closed path, kept level (no twist): a track that reads as a built beam.
  */
-export function sweepBox(path: THREE.Curve<THREE.Vector3>, width: number, height: number, steps: number): THREE.BufferGeometry {
+export function sweepBox(
+  path: THREE.Curve<THREE.Vector3>, width: number, height: number, steps: number, closed = true
+): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
   const indices: number[] = [];
@@ -70,8 +78,9 @@ export function sweepBox(path: THREE.Curve<THREE.Vector3>, width: number, height
     const base = positions.length / 3;
     for (let i = 0; i <= steps; i++) {
       const u = i / steps;
-      path.getPointAt(u % 1, p);
-      path.getTangentAt(u % 1, t);
+      const at = closed ? u % 1 : Math.min(u, 1);
+      path.getPointAt(at, p);
+      path.getTangentAt(at, t);
       right.crossVectors(t, UP).normalize();
       up.crossVectors(right, t).normalize();
       for (const c of [a, b]) {
@@ -137,14 +146,15 @@ export function disc(batch: StaticGeometryBatcher, mat: THREE.Material, radius: 
  * `rTop` at `y + h`.
  */
 export function stripedCone(
-  batch: StaticGeometryBatcher, a: THREE.Material, b: THREE.Material, r: number, rTop: number, h: number, y: number, stripes = 12
+  batch: StaticGeometryBatcher, a: THREE.Material, b: THREE.Material, r: number, rTop: number, h: number, y: number, stripes = 12,
+  x = 0, z = 0
 ): void {
   const step = Math.PI * 2 / stripes;
   for (let i = 0; i < stripes; i++) {
-    batch.add(i % 2 ? b : a, new THREE.CylinderGeometry(rTop, r, h, 4, 1, true, i * step, step), { pos: [0, y + h / 2, 0] });
+    batch.add(i % 2 ? b : a, new THREE.CylinderGeometry(rTop, r, h, 4, 1, true, i * step, step), { pos: [x, y + h / 2, z] });
   }
   // Undersides: the cone is open, so a flat cream ceiling closes it from below
-  batch.add(stucco(CREAM), new THREE.CircleGeometry(r * 0.98, 48), { pos: [0, y + 0.004, 0], rot: [Math.PI / 2, 0, 0] });
+  batch.add(stucco(CREAM), new THREE.CircleGeometry(r * 0.98, 48), { pos: [x, y + 0.004, z], rot: [Math.PI / 2, 0, 0] });
 }
 
 /** A scalloped valance band under a canopy rim: small half-discs alternating two tones. */
@@ -159,4 +169,12 @@ export function valance(
       pos: [Math.cos(ang) * r, y, Math.sin(ang) * r], rot: [0, -ang + Math.PI / 2, 0]
     });
   }
+}
+
+/** Matte ivory with a faint mother-of-pearl play of colour, for the pearl ring. */
+export function nacreMaterial(color: number): THREE.MeshPhysicalMaterial {
+  return new THREE.MeshPhysicalMaterial({
+    color, roughness: 0.55, iridescence: 0.75, iridescenceIOR: 1.35, iridescenceThicknessRange: [200, 520],
+    sheen: 0.8, sheenRoughness: 0.5, sheenColor: new THREE.Color(0xf4dcef)
+  });
 }

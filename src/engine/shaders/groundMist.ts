@@ -121,7 +121,9 @@ export class GroundMistPass extends ShaderPass {
             vec2 ribbons = vec2(flow.x * 0.72 + flow.y * 0.36, flow.y - flow.x * 0.46);
             float strands = noise(ribbons * vec2(0.45, 0.92) + vec2(drift * 0.11, -drift * 0.68));
             float gaps = smoothstep(0.42, 0.73, 0.68 * bankShape + 0.32 * strands);
-            cloud += rim * max(bank, hollow) * profile * gaps;
+            // Let the mist gather on the banks without veiling the whole channel.
+            float openWater = surface.g * mix(0.65, 1.0, deepWater);
+            cloud += rim * max(bank, hollow) * profile * gaps * (1.0 - 0.78 * openWater);
           }
           float opacity = 1.0 - exp(-cloud * uDensity * (exit - entry) * length(ray) * 0.85);
           vec3 silver = mix(uMistColor, vec3(0.49, 0.57, 0.66), 0.22);

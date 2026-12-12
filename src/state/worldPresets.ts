@@ -74,6 +74,14 @@ function inBasin(x: number, z: number, cx: number, cz: number, rx: number, rz: n
   return u * u + v * v <= 1 + 0.08 * Math.sin(Math.atan2(v, u) * 3 + phase);
 }
 
+export function basinChannelZ(x: number): number {
+  return 12.6 + 0.7 * Math.sin(x * 0.45);
+}
+
+export function isBasinChannelAt(x: number, z: number): boolean {
+  return x > -6 && x < getRiverCenterWorldX(z) && Math.abs(z - basinChannelZ(x)) <= 0.62;
+}
+
 export function isNaturalWaterAt(x: number, z: number, preset: WorldPresetId = DEFAULT_WORLD_PRESET): boolean {
   if (preset === 'custom') return false;
   if (preset === 'lakes') {
@@ -83,7 +91,7 @@ export function isNaturalWaterAt(x: number, z: number, preset: WorldPresetId = D
   if (Math.abs(x - river) <= getRiverHalfWidth(z, preset)) return true;
   if (preset === 'mountains') return inBasin(x, z, 15.8, -13.1, 3.1, 2.3, 2.4);
   if (inBasin(x, z, -10.5, 10.0, 5.6, 4.3)) return true;
-  return x > -6 && x < river && Math.abs(z - (12.6 + 0.7 * Math.sin(x * 0.45))) <= 0.62;
+  return isBasinChannelAt(x, z);
 }
 
 export function presetTerraceAt(x: number, z: number, preset: WorldPresetId): number {

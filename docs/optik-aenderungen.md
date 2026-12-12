@@ -656,7 +656,7 @@ Rückgängig:
 
 ## 24. Fremde Farben an die warme Pastellpalette angeglichen (nur Surreal-Test)
 
-Einzelne Elemente in Mint, Teal, Navy, Dunkelbraun und Signalrot haben im Surreal-Test jetzt Pfirsich, Rosé, Creme und helles Gold. Die Builder fragen dafür `surrealMode()` ab; beim Umschalten wird alles neu gebaut. „Original“ benutzt weiter genau die alten Werte. Geändert sind nur Farben, keine Formen, Animationen, Sitzplätze, Rutschbahnen oder Gleisverläufe. Alle alten Farben bleiben in benannten `ORIGINAL_…`-Konstanten neben den `SURREAL_…`-Werten (Liste am Ende), damit die Originale später sauber in eigene Dateien umziehen können.
+Einzelne Elemente in Mint, Teal, Navy, Dunkelbraun und Signalrot haben im Surreal-Test jetzt Pfirsich, Rosé, Creme und helles Gold. Die Builder fragen dafür `surrealMode()` ab; beim Umschalten wird alles neu gebaut. „Original“ benutzt weiter genau die alten Werte. Geändert sind nur Farben, keine Formen, Animationen, Sitzplätze, Rutschbahnen oder Gleisverläufe (einzige Ausnahme: Dach und Sitzhöhe der offenen Zugwagen, siehe „Zug“). Alle alten Farben bleiben in benannten `ORIGINAL_…`-Konstanten neben den `SURREAL_…`-Werten (Liste am Ende), damit die Originale später sauber in eigene Dateien umziehen können.
 
 Die Listen sind alt → neu in derselben Reihenfolge, damit jedes Bauwerk seine Variante behält.
 
@@ -685,6 +685,8 @@ Die Listen sind alt → neu in derselben Reihenfolge, damit jedes Bauwerk seine 
 | Zierstreifen | `0xb69b72` | `0xe2a78f` |
 
 Die warmen Fenster und die kleinen Zuglichter bleiben. Die Träumer bleiben in den offenen Wagen sichtbar.
+
+Köpfe durchs Dach (nur Surreal-Test): Bisher ragten die Köpfe der Fahrgäste durch das Dach der beiden offenen Wagen. Das Dach liegt dort jetzt bei `0.315` statt `0.281`, die Sitze bei `0.086` statt `0.096`. Höher darf das Dach nicht, sonst stößt es an den Zackenrand des kleinen Bahnhofsdachs. Aus dem üblichen Blickwinkel verdeckt die Dachkante jetzt den oberen Teil der Köpfe. Der Triebwagen bleibt gleich. „Original“ ist unverändert (dort ragen die Köpfe weiter durch).
 
 **Parkzaun** (`parkGateBuilders.ts`; die cremefarbenen Pfosten `0xffe6bc` bleiben):
 - Sockel und Pfostenkugeln: `0xb7a6eb` (Flieder) → `0xe9cb92` (helles Gold).
@@ -738,6 +740,8 @@ Die warmen Fenster und die kleinen Zuglichter bleiben. Die Träumer bleiben in d
 | | `ORIGINAL_TRAIN_METAL_COLOR` | `SURREAL_TRAIN_METAL_COLOR` |
 | | `ORIGINAL_TRAIN_WOOD_COLOR` | `SURREAL_TRAIN_WOOD_COLOR` |
 | | `ORIGINAL_TRAIN_TRIM_COLOR` | `SURREAL_TRAIN_TRIM_COLOR` |
+| | `ORIGINAL_TRAIN_ROOF_Y` | `SURREAL_TRAIN_ROOF_Y` |
+| | `ORIGINAL_TRAIN_SEAT_Y` | `SURREAL_TRAIN_SEAT_Y` |
 | `parkGateBuilders.ts` | `ORIGINAL_FENCE_TRIM_COLOR` | `SURREAL_FENCE_TRIM_COLOR` |
 | | `ORIGINAL_FENCE_RAIL_COLOR` | `SURREAL_FENCE_RAIL_COLOR` |
 | | `ORIGINAL_FENCE_KNOB_COLOR` | `SURREAL_FENCE_KNOB_COLOR` |
@@ -1006,3 +1010,252 @@ Alle drei behalten Größe, Bewegung, Fahrzyklus, Sitzplätze und Einsteigen der
 **Geändert:** `src/engine/redesigns.ts`: `park_teacups` → `buildBuiltTeacups`, `park_carousel` → `buildBuiltCarousel`, `park_swing_ride` → `buildBuiltSwingRide`.
 
 Rückgängig: In `redesigns.ts` wieder `buildSurrealTeacups`, `buildSurrealCarousel` und `buildSurrealSwingRide` aus den jeweiligen `surreal…`-Dateien eintragen.
+
+## 30. Perlmutt-Variante für beide Riesenräder (Surreal-Test)
+
+Das Bogenrad hat eine vierte, helle Variante im Variantenwechsel: Perlmutt / Seide.
+
+- `builtKit.ts`: neues `PEARL_STYLE` = Wand `0xf8eee4` (warmes Perlweiß), tiefer Ton `0xe6d3bd` (Champagner), Akzent `0xf1d2cc` (Rosé). `BuiltStyle` ist jetzt ein eigener Typ statt aus `BUILT_STYLES` abgeleitet.
+- `builtFerrisWheel.ts`: Die Varianten sind `[...BUILT_STYLES, PEARL_STYLE]` und werden nach `seed % 4` gewählt, vorher `seed % 3`. Die Reihenfolge im Variantenwechsel ist Lachs, Pfirsich, Rosa, Perlmutt. In der Perlmutt-Variante sind die Kabinen Rosé, Champagner und Creme statt Wand, Akzent und Creme.
+- Durch `% 4` statt `% 3` kann ein schon gebautes Riesenrad eine andere Farbe zeigen als vorher. Ein Klick auf Variante wechselt weiter.
+- Getestet und wieder verworfen: dunklere Stützen in Taupe-Rosé (`0xd6b6a3`, Spitze `0xc99d8b`) nur für die Perlmutt-Variante. Türme und Spitzen bleiben in der Variantenfarbe.
+
+Rückgängig: in `builtFerrisWheel.ts` wieder `const style = BUILT_STYLES[seed % BUILT_STYLES.length];` und die Kabinenfarben `[style.wall, style.accent, CREAM]`.
+
+## 31. Neues Bauwerk: Traum-Spielplatz (beide Ansichten)
+
+Ein neues Bauwerk im Vergnügungspark und keine Umgestaltung. Es erscheint deshalb in Original und Surreal-Test gleich. Alte Spielstände sind nicht betroffen.
+
+- **Neue Datei** `src/engine/builders/playgroundBuilder.ts` (`buildPlayground`), 2×2. Gebaut im Putz-Stil der Fahrgeschäfte (`builtKit.ts`, Varianten Lachs/Pfirsich/Rosa nach Seed):
+  - salbeigrüner Boden (`0xc6d0b6`) mit niedriger Putzeinfassung und Cremekante, nach Süden offen
+  - Kletterturm im Nordwesten: vier Pfeiler, Deck, Brüstung mit Rundfenster, gestreiftes Zeltdach, Leiter im Westen, geschwungene Rutsche nach Süden
+  - Schaukel im Nordosten: zwei A-Gestelle und ein Querbalken, zwei Sitze an Cremeketten, die leicht schwingen
+  - Wippe im Südwesten, wippt langsam
+  - Sandkasten im Südosten mit Sandhügel, Eimer und Schaufel
+  - zwei Bänke an Ost- und Westseite, eine Laterne mit ruhigem Nachtlicht
+- **Träumer:** Sitzplätze auf beiden Schaukeln (`ride`), an beiden Enden der Wippe (`ride`) und vier Plätze auf den Bänken (`sit`). Da der Spielplatz zur Kategorie `park` gehört, steuern ihn Träumer als Parkziel an.
+- **Registrierung:** `buildingRegistry.ts` mit Eintrag `park_playground` „Traum-Spielplatz“ (Variantenwechsel an, keine Bodendeko). `AdjacencyResolver.ts`: Eingang Süd.
+- **`builtKit.ts`:**
+  - `stripedCone()` hat optionale Parameter `x`, `z` für die Position (vorher immer mittig).
+  - `sweepBox()` hat einen Parameter `closed` für offene Kurven wie die Rutsche.
+
+Rückgängig: Eintrag `park_playground` aus `buildingRegistry.ts` und `AdjacencyResolver.ts` entfernen und die Datei löschen. Gebaute Spielplätze verschwinden dann beim Laden.
+
+## 32. Riesenrad: „Lichterrad“ als Zwischending aus Original und Bogenrad (Surreal-Test)
+
+Rückmeldung: Das Original war leichter und schöner, das Bogenrad zu schwer, „fast wie ein Maschinenrad“. Das Lichterrad nimmt die Form des Originals und das Material der neuen Fahrgeschäfte. Das Bogenrad (`builtFerrisWheel.ts`) und das Mondrad (`surrealFerrisWheel.ts`) bleiben als Dateien erhalten.
+
+**Neue Datei** `src/engine/builders/surreal/lightFerrisWheel.ts` (`buildLightFerrisWheel`, `buildLightGrandFerrisWheel`):
+- **Form wie das Original:** schräge A-Stützen mit zwei Querstreben je Seite, schlanker Doppelring (Wulst 0.042 groß / 0.034 klein), Innenring bei 86 %, feine Speichen (0.012), Zickzack-Fachwerk, Querstege, Lichterkette am Außenrand, frei schaukelnde Gondeln. Größe, Achse, Kabinenzahl und Drehzahl (0.1 / 0.14) wie im Original.
+- **Material wie die neuen Fahrgeschäfte:**
+  - matter Putz (`builtKit.ts`); eckige Stützen in Wandfarbe (0.048 / 0.04)
+  - cremefarbene Fußkappen, Querstreben und Achskappen
+  - hausartiger Sockel mit Cremekante, Bühne, Treppe und Kassenhäuschen mit gestreiftem Dach
+  - Laternen an der Bühne
+- **Gondeln:** Form wie im Original, aber mit gestreiftem Markisendach statt Lackkuppel, Cremepfosten und warmem Bauchband.
+- **Mondkugel** an der Nabe (aus dem Mondrad), nachts heller.
+- **Farbkontrast** (nach Rückmeldung „zu wenig Farbkontraste“):
+  - Außenring im tiefen Ton der Variante (Koralle, Terrakotta-Pfirsich, Rose; bei Perlmutt Champagner)
+  - Innenring und Fachwerk im Akzent (Salbei, Rosé, Aprikose)
+  - Speichen und Querstege Creme
+  - Gondeln kräftiger: `0xee9c8c`, `0xf2b48e`, `0xeca5b8`, `0xa9b996`, `0xf0c27e`, `0xf6e6d4`; bei Perlmutt `0xeab9b2`, `0xdcc2a6`, `0xf3dcd0`, `0xe8c6c2`
+  - Erster Versuch mit Creme-Ring war zu blass.
+- **Varianten:** vier wie beim Bogenrad (Lachs, Pfirsich, Rosa, Perlmutt; `seed % 4`).
+
+**Geändert:** `redesigns.ts`: `park_ferris_wheel` und `park_ferris_wheel_large` → Lichterrad.
+
+Rückgängig: in `redesigns.ts` wieder `buildBuiltFerrisWheel` / `buildBuiltGrandFerrisWheel` (Bogenrad) oder `buildSurrealFerrisWheel` / `buildSurrealGrandFerrisWheel` (Mondrad) eintragen.
+
+**Nachtrag zu 32 (Feinschliff Lichterrad):**
+- **Kein großer Sockel mehr.** Der 4×3- bzw. 3×2-Sockel wirkte wie ein helles Tablett. Er ist ersetzt durch:
+  - eine kompakte Einstiegsbühne unter dem Rad (Breite 1.2 / 0.9, von z = −(gap+0.16) bis halfD−0.3, Höhe 0.14) mit Cremekanten, Belagstreifen, zwei Stufen und zwei Laternen
+  - das Kassenhäuschen auf eigener Platte neben der Bühne
+  - kleine Fundamente (Dachton, Cremekappe, 0.07 hoch) unter den vier Stützenfüßen
+  - Der Rest ist Rasen.
+- **Gondeln größer:** Radius ×1.18, Höhe ×1.15. Das Markisendach ist auf `gap − tube − 0.008` begrenzt, damit es beim Vorbeidrehen nicht in die Ringe ragt.
+- **Speichen aufgeräumt** (Rückmeldung „die Speichen gefallen mir noch nicht“):
+  - Zickzack-Fachwerk zwischen Innenring und Außenring entfernt
+  - eine klare Speiche pro Gondel von der Nabe (r 0.16) bis zum Ring, etwas kräftiger (0.017 / 0.015 statt 0.012)
+  - Querstege nur noch an den Gondelstiften (halb so viele)
+  - Der Innenring bleibt als Farblinie.
+
+## 33. Riesenrad-Vorschau und Original-Rad mit anderen Speichen
+
+Damit du dich entscheiden kannst, gibt es eine eigene Vorschauseite: `riesenrad-vorschau.html` (im Dev-Server unter `/riesenrad-vorschau.html`). Code: `src/preview/wheelPreview.ts`.
+- Sie zeigt alle sechs Riesenräder nebeneinander:
+  - Original
+  - Original mit Wirbel-Speichen
+  - Original mit Paar-Speichen
+  - Lichterrad
+  - Bogenrad
+  - Mondrad
+- Für jedes Rad gibt es einen Knopf für die Farbvariante (◀ ▶) und einen Knopf „Ansehen“.
+- Man kann zwischen groß und klein und zwischen Tag und Nacht umschalten.
+- Die Kamera dreht man mit der Maus.
+- Die Seite liest und schreibt keinen Spielstand.
+
+**Geändert, nur für die Vorschau:** In `parkBuilders.ts` hat `buildWheel` einen optionalen Parameter `spokes` (Standard `'classic'`). Neu exportiert ist `buildWheelWithSpokes(seed, big, spokes)`.
+- `'classic'`: unverändert das Original mit geraden Speichen und Zickzack-Fachwerk. Das Spiel nutzt nur diese Form, die Original-Ansicht sieht also exakt gleich aus.
+- `'swirl'` (Wirbel): eine sanft geschwungene Speiche pro Gondel. Sie ist eine Bézier-Kurve von der Nabe (r 0.17, eine Gondel-Teilung zurück) zum Ring, Rohr 0.012. Kein Zickzack.
+- `'pairs'` (Paar): zwei gerade Speichen pro Gondel von beiden Seiten der Nabe (±0.55 Teilung, r 0.16), die sich am Gondelpunkt des Rings treffen, Stärke 0.01. Kein Zickzack.
+
+Rückgängig: `riesenrad-vorschau.html` und `src/preview/` löschen; in `parkBuilders.ts` den Parameter `spokes`, den Typ `WheelSpokes` und `buildWheelWithSpokes` entfernen und die zwei Original-Zeilen der Speichenschleife wiederherstellen.
+
+**Nachtrag zu 33 (vierte Speichenform):** `'bold'` (Kräftige Speichen), angelehnt an das Bogenrad:
+- halb so viele Speichen, nur eine an jeder zweiten Gondel (8 groß, 5 klein)
+- Lackrohr 0.03 groß / 0.025 klein statt 0.011, von der Nabe (r 0.15) zum Ring
+- ein kleiner Innenring im Akzentton bei 36 % des Radius (Wulst = Ring × 0.9), der die Speichen zusammenhält
+- kein Zickzack
+
+In der Vorschau als „Original · Kräftige Speichen“. Die Räder stehen jetzt in 4 Spalten (Abstand 5.6 × 7.5), damit sie sich beim Heranfahren nicht verdecken.
+
+**Nachtrag zu 33 (Lichterrad mit kräftigen Speichen):** In `lightFerrisWheel.ts` hat `buildLightWheel` einen optionalen Parameter `spokes` (`'fine'` = Standard, so wie im Spiel; `'bold'`). Neu exportiert ist `buildLightWheelWithSpokes(seed, big, spokes)`.
+
+`'bold'`:
+- eine Cremespeiche an jeder zweiten Gondel (8 groß, 5 klein)
+- eckig, 0.036 groß / 0.03 klein statt 0.017 / 0.015, von der Nabe (r 0.15) zum Ring
+- ein kleiner Innenring im Akzentton bei 36 % des Radius (Wulst = Ring × 0.85)
+
+In der Vorschau als „Lichterrad · Kräftige Speichen“. Das Spiel nutzt weiter `'fine'`.
+
+## 34. Blütenrad: Farbpalette in Hausfarben
+
+`src/engine/builders/surreal/blossomWheel.ts` (Blütenrad, nicht von mir gebaut, nur in der Riesenrad-Vorschau zu sehen). Nur die Palette ist geändert, Form und Material bleiben gleich.
+
+Die alte Palette (Koralle, Petrol, Violett, Champagner) bleibt als `ORIGINAL_BLOSSOM_PALETTES` erhalten.
+
+Neue Palette `palettes` (Ring / Bögen und Sockel / Kabinen / Glas):
+| Variante | Ring | Bögen und Sockel | Kabinen | Glas |
+|---|---|---|---|---|
+| Lachs | `0xf0a090` | `0xf6cbbb` | `0xbccfb0` (Salbei) | `0xfff1e2` |
+| Pfirsich | `0xf4b890` | `0xf8dcc4` | `0xf2b8c0` (Rosé) | `0xfff3e4` |
+| Rosa | `0xe8a4b4` | `0xf5d0d4` | `0xf6d09e` (Honig) | `0xffeef0` |
+| Perlmutt | `0xe6d0bc` | `0xfaf2ea` | `0xefc6be` | `0xf6eef6` |
+
+- Petrol und Violett sind entfernt, weil sie im Park sonst nirgends vorkommen.
+- Der Ring ist eine Stufe kräftiger als die Bögen.
+- Die Kabinen haben je eine sanfte Gegenfarbe.
+- Das Glas ist warm und hell getönt, damit die Kabinen nicht dunkel wirken.
+- Ein erster Versuch mit tieferen Ringtönen wirkte durch den Satinglanz bräunlich.
+
+In der Vorschau heißen die Farben jetzt Lachs, Pfirsich, Rosa und Perlmutt.
+
+Rückgängig: in `blossomWheel.ts` die Werte aus `ORIGINAL_BLOSSOM_PALETTES` wieder in `palettes` eintragen, in `wheelPreview.ts` die Farbnamen auf „Koralle, Salbei, Flieder, Perlmutt“ zurücksetzen.
+
+## 35. Neues Riesenrad „Laternenrad“ (beste Bogenrad-Version, nur Vorschau)
+
+Neue Datei `src/engine/builders/surreal/lanternWheel.ts` (`buildLanternFerrisWheel`, `buildLanternGrandFerrisWheel`, `LANTERN_STYLES`). Bogenrad und Ufer-Rad (`builtFerrisWheel.ts`) bleiben unverändert. Das Spiel nutzt das Laternenrad noch nicht; es ist in der Riesenrad-Vorschau zu sehen (`riesenrad-vorschau.html#laterne`).
+
+**Was vom Bogenrad bleibt:** Putzring mit runden Fenstern, wenige kräftige Speichen, zwei Rippentürme an der Achse, kastenförmige Putzkabinen, gleiche Größe, Achse und Kabinenzahl.
+
+**Was besser ist:**
+- **Ring:**
+  - heller Ring mit Cremerand außen (0.026) und dünnem tiefen Rand innen (0.016), Band 0.12 / 0.095 statt 0.14 / 0.11
+  - Laternenfenster mit Cremerahmen, die nachts warm leuchten (`calmGlow`, Radius band × 0.31)
+- **Speichen:** 8 / 5 Cremespeichen (0.034 / 0.028) und ein kleiner Innenring in der Gegenfarbe bei 34 % des Radius.
+- **Türme:**
+  - schlank und hell, mit Rippen in der Farbe (Radius 0.105 / 0.085 statt 0.14 / 0.115)
+  - enden kurz über der Achse mit Cremeplatte, kleinem Pyramidendach und Laternenkugel
+  - Fundament im Rippenton mit Cremekappe
+- **Mond** außen am Turm in einem farbigen Rahmen, mit Perlmuttglanz; nachts heller.
+- **Kein Sockel-Tablett:**
+  - nur eine kompakte Bühne zwischen den Türmen (1.3 / 0.96 breit, 0.12 hoch) mit Stufen links und rechts und zwei Laternen
+  - Kassenhäuschen vorn seitlich mit gestreiftem Dach
+- **Kabinen:**
+  - größer (0.26 / 0.21 breit, 0.25 / 0.2 hoch)
+  - Pyramidendach im tiefen Ton, Cremegesims, Brüstung 40 %
+  - vier Farben im Wechsel
+
+**Farben (`LANTERN_STYLES`):**
+| Variante | Turm | Rippen | Ring | Rand innen | Innenring | Kabinen |
+|---|---|---|---|---|---|---|
+| Lachs | `0xf7e1d4` | `0xeea896` | `0xf8dccf` | `0xe0857a` | `0xb7c8a8` | `0xee9c8c`, `0xb7c8a8`, `0xf6e6d4`, `0xf0c27e` |
+| Pfirsich | `0xf9e7d6` | `0xf0b48e` | `0xfae3cf` | `0xe39672` | `0xeeb0b8` | `0xf2b48e`, `0xeeb0b8`, `0xf6e6d4`, `0xa9c2a0` |
+| Rosa | `0xf8e2e2` | `0xeaa6b4` | `0xf8dade` | `0xd88a9c` | `0xf2c58f` | `0xeca5b8`, `0xf2c58f`, `0xf6e6d4`, `0xc9b8dc` |
+| Perlmutt | `0xfcf6f0` | `0xecc9c0` | `0xfdf6f0` (Perlmuttschimmer) | `0xe6b4ae` | `0xd8c6ea` | `0xf2c2bd`, `0xd9c8ec`, `0xcfe4d8`, `0xf6d5ba` |
+
+- Perlmutt hat als einzige Variante einen Ring mit Perlmuttschimmer (`nacreMaterial`: matt, Irisieren 0.75, rosa Sheen) und einen stärker irisierenden Mond.
+- Ein erster Perlmutt-Versuch in reinem Elfenbein/Champagner wirkte grau.
+- Die Ringe waren im ersten Versuch eine Stufe dunkler und mit tiefem Außenrand; das wirkte zu schwer.
+
+Rückgängig: `lanternWheel.ts` löschen und den Eintrag „Laternenrad“ (Import, Modell, `#laterne`) aus `src/preview/wheelPreview.ts` entfernen.
+
+## 36. Riesenräder im Spiel: Original, Blütenrad und Ufer-Rad (beide Ansichten)
+
+Entscheidung: Im Spiel gibt es drei Riesenrad-Designs, jedes groß und klein.
+
+- **Riesenrad / Großes Riesenrad** (`park_ferris_wheel`, `park_ferris_wheel_large`): jetzt auch im Surreal-Test wieder das Original. In `redesigns.ts` sind die Einträge für die Riesenräder entfernt (vorher Lichterrad). Bestehende Riesenräder im Spielstand zeigen damit in beiden Ansichten das Original.
+- **Neu: Blütenrad / Großes Blütenrad** (`park_blossom_wheel` 3×2, `park_blossom_wheel_large` 4×3):
+  - Builder `buildBlossomFerrisWheel` / `buildBlossomGrandFerrisWheel` in `blossomWheel.ts`
+  - Farben wie in Abschnitt 34
+- **Neu: Ufer-Rad / Großes Ufer-Rad** (`park_waterside_wheel` 3×2, `park_waterside_wheel_large` 4×3):
+  - Builder `buildWatersideFerrisWheel` / `buildWatersideGrandFerrisWheel` in `builtFerrisWheel.ts`
+  - Neue fünfte Farbvariante **Perlmutt** in `watersideStyles`:
+    - Türme und Sockel Elfenbein `0xf7eee6`
+    - Ring `0xfdf6f0` mit Perlmuttschimmer (`nacreMaterial`)
+    - Innenring und Turmspitzen Flieder `0xc9b6de`
+    - Kassenhäuschen und Kabinen Rosé `0xeeb6b0` / Flieder
+    - Bullaugen leuchten blassrosé `0xffe8e4`
+  - Klick-Wechsel: Seeglas → Aprikose → Lavendel → Muschel → Perlmutt.
+- Alle vier neuen Typen:
+  - Kategorie Vergnügungspark, Land, Farbwechsel per Klick, eigenes Symbol
+  - Eingang Süden (`AdjacencyResolver`)
+  - gleicher Bau-Klang wie das Riesenrad (`AudioManager`)
+  - gleich in Original und Surreal-Test
+- `nacreMaterial` ist von `lanternWheel.ts` nach `builtKit.ts` umgezogen (gemeinsam genutzt).
+- Studien bleiben als Dateien und in der Vorschau:
+  - Lichterrad (`lightFerrisWheel.ts`)
+  - Laternenrad (`lanternWheel.ts`, laut Rückmeldung zu viele Ringe und Speichen)
+  - Bogenrad
+  - Mondrad
+
+Rückgängig:
+- In `buildingRegistry.ts` die vier Einträge `park_blossom_wheel*` / `park_waterside_wheel*` und ihre Imports entfernen, ebenso die Typen in `AdjacencyResolver.ts` und `AudioManager.ts`.
+- Für das Lichterrad im Surreal-Test in `redesigns.ts` wieder `park_ferris_wheel: buildLightFerrisWheel, park_ferris_wheel_large: buildLightGrandFerrisWheel` eintragen.
+- Achtung: Gesetzte Blüten- oder Ufer-Räder verschwinden aus dem Spielstand, wenn ihre Typen entfernt werden.
+
+## 37. Bauform-Auswahl im Baumenü (Riesenrad, Achterbahn) und Bogenrad statt Ufer-Rad
+
+Abschnitt 36 ist damit überholt: Blütenrad und Ufer-Rad sind keine eigenen Bauwerke mehr, sondern Bauformen von Riesenrad und Achterbahn.
+
+**Neu: Bauformen pro Bauwerk.**
+- `BuildingDefinition.designs` (in `buildingRegistry.ts`): Liste `{ id, label, buildMesh }`; die erste Bauform ist der Standard.
+- `PlacedBuilding.design` (in `worldState.ts`) speichert die gewählte Bauform. Sie gilt in Original und Surreal-Test gleich.
+- Ein Klick auf ein gebautes Bauwerk ändert nur die Farbe (`seed`), die Bauform bleibt.
+- Bauwerke ohne `design` (ältere Spielstände) sehen aus wie bisher.
+- `meshBuilder(def, design)` (in `redesigns.ts`) nimmt die Bauform vor dem Surreal-Test-Ersatz.
+
+Die Bauformen:
+- **Riesenrad und Großes Riesenrad:** `original` (Riesenrad), `blossom` (Blütenrad), `arch` (Bogenrad: `buildBuiltFerrisWheel`, alte Hausfarben Lachs, Pfirsich, Rosa, Perlmutt)
+- **Achterbahn:** `tower` (Turmbahn, `buildBuiltCoaster`), `portal` (Portalbahn, `buildSurrealCoaster`)
+
+**Spielstand:**
+- Die kurzzeitigen eigenen Typen `park_blossom_wheel*` und `park_waterside_wheel*` werden beim Laden zu Riesenrad mit Bauform `blossom` / `arch`.
+- Die Bauform `waterside` wird zu `arch`.
+- Die vier Typen sind aus Registry, `AdjacencyResolver` und `AudioManager` wieder entfernt.
+
+**Baumenü (`HudOverlay.vue`, `style.css`):**
+- Karten mit Bauformen zeigen unter dem Namen die gewählte Bauform und rechts einen kleinen Pfeil.
+- Ein Klick auf die Karte (oder den Pfeil) klappt darüber ein kleines Menü „Bauform · …“ auf, mit Vorschaubild und Namen je Bauform.
+- Die Wahl schließt das Menü, gilt für neue Bauwerke und wird pro Browser gemerkt (`localStorage` `dreamcore_design_choices_v1`, in `App.vue`).
+- Die Vorschau beim Platzieren und der Hinweistext zeigen die Bauform.
+- Die Vorschaubilder rendert `src/engine/designThumbnails.ts` einmal pro Bauform mit einem kleinen eigenen Renderer (168×124, doppelte Auflösung, Blick wie im Spiel) und gibt ihn danach wieder frei.
+
+**Riesenrad-Vorschau:**
+- „Ufer-Rad · Leicht“ (helleres Seeglas und Muschel, kleine Bühne statt Sockel) und „Bogenrad · Leicht“ (Hausfarben, kleine Bühne statt Sockel, `buildArchLightWheel`) sind neu als Studien dazugekommen. In `buildArchWheel` gibt es dafür den Schalter `compact`.
+- Die Räder stehen jetzt in einem Raster mit 5 pro Reihe, das mitwächst (vorher fest 2×5, dadurch Überlappungen).
+
+Rückgängig:
+- Die `designs` aus den drei Registry-Einträgen entfernen.
+- Den Parameter `design` in `meshBuilder` und `placeOrUpgradeBuilding` sowie das Feld `PlacedBuilding.design` entfernen.
+- Das Menü in `HudOverlay.vue` / `style.css` und `designThumbnails.ts` entfernen.
+
+**Nachtrag zu 37:**
+- **Mondrad als vierte Bauform** für Riesenrad und Großes Riesenrad (`moon`, `buildSurrealFerrisWheel` / `buildSurrealGrandFerrisWheel`).
+- **Aus der Riesenrad-Vorschau entfernt:**
+  - „Original · Wirbel-Speichen“
+  - „Original · Paar-Speichen“
+  - „Original · Kräftige Speichen“
+  - „Laternenrad“
+- Der Code bleibt: Die Speichenformen sind weiter in `parkBuilders.ts` (`buildWheelWithSpokes`), das Laternenrad in `lanternWheel.ts`.
+- In der Vorschau steht bei den Rädern, die im Spiel wählbar sind, „Im Spiel: …“.

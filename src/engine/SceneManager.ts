@@ -3,6 +3,9 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { DreamBloomPass } from './shaders/dreamBloomPass';
+import { WaterReflection, type ReflectionQuality } from './WaterReflection';
+import { WaterLightField } from './WaterLightField';
+import { waterLightFx } from './shaders/waterLight';
 import { POOL_WATER_Y } from './builders/poolBuilders';
 import { meshBuilder, setSurrealRedesign, surrealMode } from './redesigns';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
@@ -50,6 +53,7 @@ import {
   groundHeightAt,
   waterSurfaceY,
   createMoistureDataTexture,
+  updateWaterFlow,
   updateTerrainAndMoisture
 } from './builders/terrainBuilder';
 import { createDreamTerrainMaterial, DreamTerrainUniforms } from './shaders/dreamTerrainShader';
@@ -151,6 +155,8 @@ const HOLD_TO_GRAB_MS = 220;
 /** Pixels the pointer may wander during the hold before it counts as panning. */
 const HOLD_MOVE_TOLERANCE = 6;
 export const DEFAULT_GRAPHICS_OPTIONS = {
+  waterLight: true,
+  wanderLight: true,
   dayGlow: false,
   antialias: true,
   contactShadows: true,
@@ -177,6 +183,7 @@ export interface FloatingTooltipData {
 export interface RenderStats {
   fps: number | null;
   calls: number;
+  reflectionCalls: number;
   triangles: number;
   bloomActive: boolean;
   dreamers?: DreamerStats;
@@ -239,7 +246,7 @@ export class SceneManager {
   private bloomStrength = 0.5;
   private dayGlowStrength = 0;
   private graphicsOptions = { ...DEFAULT_GRAPHICS_OPTIONS };
-  private lastRenderStats: RenderStats = { fps: null, calls: 0, triangles: 0, bloomActive: false };
+  private lastRenderStats: RenderStats = { fps: null, calls: 0, reflectionCalls: 0, triangles: 0, bloomActive: false };
   private perfSampleStart: number | null = null;
   private perfFrameCount = 0;
   private loggedInitialPerf = false;
@@ -273,6 +280,10 @@ export class SceneManager {
 
   private terrainUniforms: DreamTerrainUniforms;
   private waterUniforms: DreamWaterUniforms;
+  private reflection: WaterReflection;
+  private readonly waterLight = new WaterLightField();
+  private readonly reflectionExcluded: THREE.Object3D[] = [];
+  private readonly buildingWater: THREE.Object3D[] = [];
   private skyUniforms: DreamSkyUniforms;
   private skyMesh: THREE.Mesh;
   private islandSkirt: THREE.Mesh | null = null;
@@ -339,6 +350,8 @@ export class SceneManager {
   /** Press on a building that turns into a grab if the pointer holds still for a moment. */
   private holdGrab: { building: PlacedBuilding; timer: number } | null = null;
   private shopVariant: ShopVariant = DEFAULT_SHOP_VARIANT;
+  /** Design picked in the build menu, per building type (see `BuildingDefinition.designs`). */
+  private designChoices = new Map<string, string>();
   private draggingBuilding: {
     id: string;
     type: string;
@@ -640,6 +653,7 @@ export class SceneManager {
     this.burstColAttr = burstSetup.colAttr;
     this.burstSizeAttr = burstSetup.sizeAttr;
     this.scene.add(this.burstPoints);
+    this.reflection = new WaterReflection(this.waterUniforms, this.terrainUniforms.uGridOpacity, this.reflectionExcluded);
 
     // HDR scene effects followed by optional screen-space antialiasing.
     const composerTarget = new THREE.WebGLRenderTarget(width, height, {
@@ -671,7 +685,7 @@ export class SceneManager {
     });
     this.gtaoPass.blendIntensity = 0.85;
 
-    // High threshold: only orbs, portals, lamps and lit windows halate.
+    // High threshold keeps the glow local to light sources and water glints.
     this.bloomPass = new DreamBloomPass(
       new THREE.Vector2(Math.max(1, width >> 1), Math.max(1, height >> 1)),
       0.5,
@@ -749,6 +763,10 @@ export class SceneManager {
     this.updateMistSurface();
   }
 
+  public setReflectionQuality(quality: ReflectionQuality): void {
+    this.reflection.setQuality(quality);
+  }
+
   public isBloomEnabled(): boolean {
     return this.bloomEnabled;
   }
@@ -784,6 +802,14 @@ export class SceneManager {
   public setGraphicsOption(option: GraphicsOption, enabled: boolean): void {
     this.graphicsOptions[option] = enabled;
     switch (option) {
+      case 'wanderLight':
+        cloudFx.uWanderLight.value = enabled;
+        this.reflection.invalidate();
+        break;
+      case 'waterLight':
+        waterLightFx.uWaterLight.value = enabled;
+        this.reflection.invalidate();
+        break;
       case 'dayGlow':
         this.updateBloomActivation();
         break;
@@ -825,6 +851,7 @@ export class SceneManager {
     this.bloomPass.enabled = this.bloomEnabled || day > 0.01;
     this.bloomPass.strength = THREE.MathUtils.lerp(normal, 0.31, day);
     this.bloomPass.threshold = THREE.MathUtils.lerp(1.05, 0.43, day);
+    this.waterUniforms.uBloomThreshold.value = this.bloomPass.enabled ? this.bloomPass.threshold : 0;
     this.bloomPass.radius = THREE.MathUtils.lerp(0.65, 0.85, day);
     const highPass = this.bloomPass.highPassUniforms as { smoothWidth: THREE.IUniform<number> };
     highPass.smoothWidth.value = THREE.MathUtils.lerp(0.01, 0.39, day);
@@ -865,10 +892,24 @@ export class SceneManager {
     if (this.activeTool === SHOP_TYPE) this.updateHoverAndPreview();
   }
 
+  /** Pick the look new buildings of this type get (build menu design picker). */
+  public setDesign(type: string, design: string): void {
+    if (this.designChoices.get(type) === design) return;
+    this.designChoices.set(type, design);
+    if (this.activeTool === type) this.updateHoverAndPreview();
+  }
+
+  private designFor(type: string): string | undefined {
+    const designs = getBuildingDefinition(type)?.designs;
+    if (!designs) return undefined;
+    const chosen = this.designChoices.get(type);
+    return designs.some(d => d.id === chosen) ? chosen : designs[0].id;
+  }
+
   private buildToolPreview(def: BuildingDefinition, seed: number, level: number, upperSection = false): THREE.Group {
     return def.id === SHOP_TYPE
       ? buildShopModule(seed, level, { shopVariants: [this.shopVariant], upperSection })
-      : meshBuilder(def)(seed, level);
+      : meshBuilder(def, this.designFor(def.id))(seed, level);
   }
 
   public getActiveTool(): ToolId | null {
@@ -907,6 +948,7 @@ export class SceneManager {
     try {
       this.updateBuildingDrawMatrices();
       this.renderer.shadowMap.needsUpdate = true; // exact shadows for the picture
+      this.reflection.render(this.renderer, this.scene, this.camera, this.clock.elapsedTime, true);
       this.composer.render();
       return this.renderer.domElement.toDataURL('image/png');
     } finally {
@@ -2075,8 +2117,10 @@ export class SceneManager {
     }
 
     const fp = getEffectiveFootprint(def, this.previewRotation);
-    const toolLabel = def.id === SHOP_TYPE ? shopVariantLabel(this.shopVariant) : def.label;
-    const variantKey = def.id === SHOP_TYPE ? this.shopVariant : '';
+    const design = this.designFor(def.id);
+    const toolLabel = def.id === SHOP_TYPE ? shopVariantLabel(this.shopVariant)
+      : def.designs?.find(d => d.id === design)?.label ?? def.label;
+    const variantKey = def.id === SHOP_TYPE ? this.shopVariant : design ?? '';
     const slideTool = isSlideTrack(def.id);
     const picked = def.stackable || (slideTool && !this.stroke) ? this.pickPlacedBuildingUnderCursor() : undefined;
     const targetModule = picked && (slideTool ? isSlideTrack(picked.type) : getBuildingDefinition(picked.type)?.stackable)
@@ -2104,7 +2148,7 @@ export class SceneManager {
       const target = this.world.getBuildingAt(gx, gz)!;
       const ctx = this.lastResolver?.contexts.get(target.id);
       const center = gridToWorldCenter(gx, gz);
-      this.ensureGhostModel(`${def.id}_replace_${target.id}_${JSON.stringify(ctx)}`, () => meshBuilder(def)(target.seed, 1, ctx));
+      this.ensureGhostModel(`${def.id}_replace_${target.id}_${JSON.stringify(ctx)}`, () => meshBuilder(def, target.design)(target.seed, 1, ctx));
       this.setGhostColors(true, true);
       this.ghostPadMesh.scale.set(0.98, 1, 0.98);
       this.ghostRoot.position.set(center.x, planeY, center.z);
@@ -2211,7 +2255,8 @@ export class SceneManager {
       gz,
       this.previewRotation,
       true,
-      this.activeTool === SHOP_TYPE ? this.shopVariant : undefined
+      this.activeTool === SHOP_TYPE ? this.shopVariant : undefined,
+      this.designFor(this.activeTool)
     );
 
     if (res) {
@@ -2234,9 +2279,11 @@ export class SceneManager {
   }
 
   private rebuildTerrain(): void {
+    this.waterLight.dirty = true;
     this.shadowStale = true;
     const data = this.world.getData();
     const preset = this.world.getPreset();
+    updateWaterFlow(this.waterUniforms.uFlowMap.value, data.levelMask, data.waterMask, preset);
     updateTerrainAndMoisture(
       this.terrainMesh.geometry,
       this.moistureTexture,
@@ -2245,6 +2292,7 @@ export class SceneManager {
       data.buildings,
       preset
     );
+    this.reflection.updateBounds(this.moistureBuffer, this.moistureTexture.image.width, TERRAIN_SPAN);
     if (this.terrainPreset !== preset) {
       this.terrainPreset = preset;
       this.mistPass.setLandscape(preset);
@@ -2253,6 +2301,7 @@ export class SceneManager {
       this.islandSkirt = buildIslandSkirt(this.terrainMesh.geometry, this.frameTime, preset);
       this.waterfalls = buildWaterfallSheets(this.frameTime, preset);
       this.scene.add(this.islandSkirt, ...this.waterfalls);
+      this.updateReflectionExclusions();
     }
     this.terraceMesh.geometry.dispose();
     this.terraceMesh.geometry = buildTerraceGeometry(data.levelMask, data.waterMask);
@@ -2322,17 +2371,31 @@ export class SceneManager {
     return p;
   }
 
+  private updateReflectionExclusions(): void {
+    const list = this.reflectionExcluded;
+    list.length = 0;
+    list.push(this.skyMesh, this.waterMesh, this.raisedWaterMesh, this.fallSheets, this.fallFoam, this.fallSpray,
+      this.ghostRoot, this.selectionBoxGroup, this.burstPoints, this.atmosphere.root, this.ambient.root,
+      this.dreamers.root, ...this.waterfalls, ...this.buildingWater);
+    if (this.islandSkirt) list.push(this.islandSkirt);
+    this.reflection.invalidate();
+  }
+
   private collectAnimatedSceneNodes(): void {
+    this.waterLight.dirty = true;
     this.windCrowns = [];
     this.floatingOrbs = [];
     this.hoverers = [];
     this.rideAnimations = [];
+    this.buildingWater.length = 0;
     this.buildingsGroup.traverse((obj) => {
+      if (obj.userData.waterSurface) this.buildingWater.push(obj);
       if (obj.userData.isHovering) this.hoverers.push(obj);
       if (obj.userData.isWindCrown) this.windCrowns.push(obj);
       if (obj.userData.isFloatingOrb) this.floatingOrbs.push(obj);
       if (typeof obj.userData.animateRide === 'function') this.rideAnimations.push(obj.userData.animateRide);
     });
+    this.updateReflectionExclusions();
   }
 
   /**
@@ -2398,7 +2461,7 @@ export class SceneManager {
     for (const b of data.buildings) {
       const ctx = resolver.contexts.get(b.id)!;
       const key = JSON.stringify([b.type, b.gridX, b.gridZ, this.world.getLevelAt(b.gridX, b.gridZ),
-        b.level, b.storeys, b.shopVariants, b.seed, ctx, surrealMode()]);
+        b.level, b.storeys, b.shopVariants, b.seed, b.design, ctx, surrealMode()]);
       if (key === this.renderKeys.get(b.id)) continue;
       const old = this.buildingMeshes.get(b.id);
       if (old) this.removeBuildingMesh(b.id, old);
@@ -2480,7 +2543,7 @@ export class SceneManager {
 
     const fp = getEffectiveFootprint(def, b.rotation);
     const center = gridToWorldCenter(b.gridX, b.gridZ, fp.w, fp.d);
-    const group = adjacency.sections ? new THREE.Group() : meshBuilder(def)(b.seed, b.level, adjacency);
+    const group = adjacency.sections ? new THREE.Group() : meshBuilder(def, b.design)(b.seed, b.level, adjacency);
     for (const section of adjacency.sections ?? []) {
       const sectionDef = getBuildingDefinition(section.type)!;
       const mesh = sectionDef.buildMesh(b.seed, section.level, section.context);
@@ -2540,6 +2603,7 @@ export class SceneManager {
     dreamFxUniforms.uMood.value = timeOfDay;
     // Cloud shadows only read where there is a sun to cast them
     cloudFx.uCloudShadow.value = 0.5 * (1 - look.night) * Math.min(1, look.sunIntensity / 2.2);
+    cloudFx.uWanderTint.value.copy(look.wanderTint);
 
     this.skyUniforms.uTop.value.copy(look.skyTop);
     this.skyUniforms.uBottom.value.copy(look.skyBottom);
@@ -2548,8 +2612,14 @@ export class SceneManager {
 
     this.waterUniforms.uSunDir.value.copy(look.sunDir);
     this.waterUniforms.uSunColor.value.copy(look.sunColor);
+    this.waterUniforms.uSunIntensity.value = look.sunIntensity;
     this.waterUniforms.uWindStrength.value = windStrength;
     this.waterUniforms.uNightFactor.value = look.night;
+    // Warm-hour aqua turns periwinkle in moonlight, well below the bloom threshold.
+    const bounce = (0.52 + 0.48 * Math.min(1, look.sunIntensity / 2.4)) * (1 - 0.42 * look.night);
+    waterLightFx.uWaterLightTint.value.setRGB(
+      0.10 + 0.13 * look.sunColor.r, 0.93 - 0.30 * look.night, 1.0 + 0.16 * look.night
+    ).multiplyScalar(bounce);
     // The water mirrors the real sky. Only the moon refuses: its reflection stays
     // in the water by day too, a pale ghost with a few stars around it.
     this.waterUniforms.uMirrorZenith.value.copy(look.skyTop);
@@ -2746,6 +2816,13 @@ export class SceneManager {
 
     this.terrainUniforms.uTime.value = elapsed;
     this.waterUniforms.uTime.value = elapsed;
+    if (waterLightFx.uWaterLight.value) {
+      waterLightFx.uWaterLightTime.value = this.cloudClock * 0.55;
+      if (this.waterLight.dirty && this.lastResolver) {
+        this.waterLight.update(this.world.getData(), this.moistureBuffer, this.buildingWater, this.buildingsGroup,
+          this.lastResolver.occupancy);
+      }
+    }
     this.mistPass.setTime(elapsed);
     this.skyUniforms.uTime.value = elapsed;
     this.frameTime.value = elapsed;
@@ -2811,6 +2888,8 @@ export class SceneManager {
     this.updateBuildingDrawMatrices();
     this.updateSunShadowMap(elapsed);
     this.renderer.info.reset();
+    this.reflection.render(this.renderer, this.scene, this.camera, elapsed);
+    this.lastRenderStats.reflectionCalls = this.renderer.info.render.calls;
     this.composer.render();
     this.lastRenderStats.calls = this.renderer.info.render.calls;
     this.lastRenderStats.triangles = this.renderer.info.render.triangles;
@@ -2856,6 +2935,7 @@ export class SceneManager {
     }
     this.renderer.setSize(w, h);
     this.composer.setSize(w, h);
+    this.reflection.invalidate();
 
     this.skyUniforms.uResolution.value.set(w, h);
     this.gradeUniforms.uAspect.value = aspect;
@@ -2892,6 +2972,9 @@ export class SceneManager {
     this.dreamers.dispose();
     this.controls.dispose();
     this.fxaaPass.dispose();
+    this.reflection.dispose();
+    this.waterLight.dispose();
+    this.waterUniforms.uFlowMap.value.dispose();
     this.mistPass.dispose();
     this.composer.dispose();
     this.renderer.dispose();

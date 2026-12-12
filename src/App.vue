@@ -3,6 +3,7 @@ import { onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import { ToolId, WorldStateManager } from './state/worldState';
 import { DEFAULT_GENERATOR_SETTINGS, DEFAULT_WORLD_PRESET, WORLD_PRESETS, type WorldPresetId } from './state/worldPresets';
 import { DEFAULT_GRAPHICS_OPTIONS, type GraphicsOption, type GridMode, HoverInfo, SceneManager } from './engine/SceneManager';
+import { reflectionLabels, type ReflectionQuality } from './engine/WaterReflection';
 import { AudioManager } from './engine/AudioManager';
 import type { DreamerInfo } from './engine/Dreamers';
 import { DEFAULT_SHOP_VARIANT, type ShopVariant } from './engine/shopVariants';
@@ -30,12 +31,24 @@ let toastTimer: number | null = null;
 
 const activeTool = ref<ToolId | null>(null);
 const shopVariant = ref<ShopVariant>(DEFAULT_SHOP_VARIANT);
+// Design picked per building type in the build menu (Riesenrad, Achterbahn), remembered per browser
+const DESIGN_KEY = 'dreamcore_design_choices_v1';
+function loadDesignChoices(): Record<string, string> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DESIGN_KEY) ?? '{}');
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+const designChoices = ref<Record<string, string>>(loadDesignChoices());
 const timeOfDay = ref(0.5);
 const windStrength = ref(0.4);
 // Graphics settings are remembered per browser
 const GRAPHICS_KEY = 'dreamcore_graphics_v1';
 interface StoredGraphics {
   gridMode?: GridMode;
+  reflections?: ReflectionQuality;
   bloom?: boolean;
   mist?: boolean;
   mistMode?: 'off' | 'original' | 'banks';
@@ -53,15 +66,20 @@ const gridMode = ref<GridMode>(
   storedGraphics.gridMode && ['auto', 'on', 'off'].includes(storedGraphics.gridMode) ? storedGraphics.gridMode : 'auto'
 );
 const bloomEnabled = ref(storedGraphics.bloom ?? true);
+const reflections = ref<ReflectionQuality>(
+  storedGraphics.reflections && Object.hasOwn(reflectionLabels, storedGraphics.reflections)
+    ? storedGraphics.reflections : 'medium'
+);
 const graphicsOptions = ref({ ...DEFAULT_GRAPHICS_OPTIONS });
 for (const key of Object.keys(DEFAULT_GRAPHICS_OPTIONS) as GraphicsOption[]) {
   const v = storedGraphics.options?.[key];
   if (typeof v === 'boolean') graphicsOptions.value[key] = v;
 }
 const mistEnabled = ref(storedGraphics.mistMode === undefined ? storedGraphics.mist ?? true : storedGraphics.mistMode !== 'off');
-watch([gridMode, bloomEnabled, mistEnabled, graphicsOptions], () => {
+watch([gridMode, bloomEnabled, mistEnabled, graphicsOptions, reflections], () => {
   const data: StoredGraphics = {
     gridMode: gridMode.value,
+    reflections: reflections.value,
     bloom: bloomEnabled.value,
     mist: mistEnabled.value,
     options: { ...graphicsOptions.value }
@@ -71,7 +89,33 @@ watch([gridMode, bloomEnabled, mistEnabled, graphicsOptions], () => {
 const moodCycle = ref(false);
 const canUndo = ref(false);
 const canRedo = ref(false);
-const isMuted = ref(false);
+const AUDIO_PREFS_KEY = 'dreamcore_audio_prefs_v1';
+const MAX_AUDIO_WATER_FRACTION = 0.45;
+interface AudioPreferences {
+  muted: boolean;
+  musicVolume: number;
+  sfxVolume: number;
+}
+function loadAudioPreferences(): Partial<AudioPreferences> {
+  try {
+    return JSON.parse(localStorage.getItem(AUDIO_PREFS_KEY) ?? '{}') ?? {};
+  } catch {
+    return {};
+  }
+}
+function storedVolume(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 1;
+}
+const storedAudio = loadAudioPreferences();
+const isMuted = ref(storedAudio.muted === true);
+const musicVolume = ref(storedVolume(storedAudio.musicVolume));
+const sfxVolume = ref(storedVolume(storedAudio.sfxVolume));
+watch([isMuted, musicVolume, sfxVolume], ([muted, musicVolume, sfxVolume]) => {
+  const prefs: AudioPreferences = { muted, musicVolume, sfxVolume };
+  try {
+    localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify(prefs));
+  } catch { /* Audio stays usable when storage is unavailable. */ }
+}, { flush: 'sync' });
 const drawCalls = ref(0);
 const dreamers = ref<{ residents: number; outside: number } | null>(null);
 const dreamerInfo = ref<DreamerInfo | null>(null);
@@ -116,6 +160,12 @@ function handleSelectTool(tool: ToolId | null) {
 function handleShopVariant(variant: ShopVariant) {
   shopVariant.value = variant;
   sceneManager?.setShopVariant(variant);
+}
+
+function handleDesign(type: string, design: string) {
+  designChoices.value = { ...designChoices.value, [type]: design };
+  localStorage.setItem(DESIGN_KEY, JSON.stringify(designChoices.value));
+  sceneManager?.setDesign(type, design);
 }
 
 function handleRotate() {
@@ -238,6 +288,24 @@ function handleToggleMute() {
   isMuted.value = audioManager.toggleMute();
 }
 
+function handleMusicVolume(value: number) {
+  musicVolume.value = value;
+  audioManager?.setMusicVolume(value);
+}
+
+function handleSfxVolume(value: number) {
+  sfxVolume.value = value;
+  audioManager?.setSfxVolume(value);
+}
+
+function syncAudioEnvironment() {
+  if (!audioManager || !worldState) return;
+  const { waterMask, buildings } = worldState.getData();
+  const water = waterMask.reduce<number>((total, cell) => total + Number(cell > 0), 0);
+  audioManager.setWaterAmount(Math.min(water / waterMask.length, MAX_AUDIO_WATER_FRACTION));
+  audioManager.setSanctuaryPresent(buildings.some(({ type }) => type === 'oculus_sanctuary'));
+}
+
 function handleUpdateTime(val: number) {
   timeOfDay.value = val;
   worldState?.setAtmosphere({ timeOfDay: val });
@@ -299,6 +367,11 @@ function handleUpdateBloom(val: boolean) {
   audioManager?.playAction('rotate');
 }
 
+function handleReflections(quality: ReflectionQuality) {
+  reflections.value = quality;
+  sceneManager?.setReflectionQuality(quality);
+}
+
 function handleGraphicsOption(option: GraphicsOption, enabled: boolean) {
   graphicsOptions.value[option] = enabled;
   sceneManager?.setGraphicsOption(option, enabled);
@@ -312,6 +385,9 @@ onMounted(() => {
   if (!canvasContainer.value) return;
 
   audioManager = new AudioManager();
+  audioManager.setMuted(isMuted.value);
+  audioManager.setMusicVolume(musicVolume.value);
+  audioManager.setSfxVolume(sfxVolume.value);
   worldState = new WorldStateManager();
   const atmo = worldState.getData().atmosphere;
   activePreset.value = worldState.getPreset();
@@ -319,6 +395,7 @@ onMounted(() => {
   timeOfDay.value = atmo.timeOfDay;
   windStrength.value = atmo.windStrength;
   audioManager.setMood(atmo.timeOfDay);
+  syncAudioEnvironment();
   syncHistoryFlags();
 
   sceneManager = new SceneManager(canvasContainer.value, worldState, {
@@ -350,9 +427,11 @@ onMounted(() => {
     }
   });
 
+  for (const [type, design] of Object.entries(designChoices.value)) sceneManager.setDesign(type, design);
   // Restore the remembered graphics settings
   sceneManager.setGridMode(gridMode.value);
   sceneManager.setBloomEnabled(bloomEnabled.value);
+  sceneManager.setReflectionQuality(reflections.value);
   sceneManager.setMistEnabled(mistEnabled.value);
   for (const [key, enabled] of Object.entries(graphicsOptions.value) as [GraphicsOption, boolean][]) {
     sceneManager.setGraphicsOption(key, enabled);
@@ -369,6 +448,7 @@ onMounted(() => {
       const settings = worldState.getData().generator;
       if (settings) generatorSettings.value = { ...settings };
     }
+    if (event.terrainChanged || event.buildingsChanged) syncAudioEnvironment();
     syncHistoryFlags();
   });
   window.addEventListener('pointerup', startAudio);
@@ -402,16 +482,20 @@ onBeforeUnmount(() => {
     <HudOverlay
       :active-tool="activeTool"
       :shop-variant="shopVariant"
+      :design-choices="designChoices"
       :time-of-day="timeOfDay"
       :wind-strength="windStrength"
       :grid-mode="gridMode"
       :bloom-enabled="bloomEnabled"
+      :reflections="reflections"
       :graphics-options="graphicsOptions"
       :mist-enabled="mistEnabled"
       :mood-cycle="moodCycle"
       :can-undo="canUndo"
       :can-redo="canRedo"
       :is-muted="isMuted"
+      :music-volume="musicVolume"
+      :sfx-volume="sfxVolume"
       :draw-calls="drawCalls"
       :dreamers="dreamers"
       :dreamer-info="dreamerInfo"
@@ -420,6 +504,7 @@ onBeforeUnmount(() => {
       :floating-tooltip="floatingTooltip"
       @select-tool="handleSelectTool"
       @update-shop-variant="handleShopVariant"
+      @update-design="handleDesign"
       @rotate="handleRotate"
       @cam-rotate="handleCamRotate"
       @undo="handleUndo"
@@ -428,10 +513,13 @@ onBeforeUnmount(() => {
       @open-worlds="openWorlds"
       @screenshot="handleScreenshot"
       @toggle-mute="handleToggleMute"
+      @update-music-volume="handleMusicVolume"
+      @update-sfx-volume="handleSfxVolume"
       @update-time="handleUpdateTime"
       @update-wind="handleUpdateWind"
       @update-grid-mode="handleGridMode"
       @update-bloom="handleUpdateBloom"
+      @update-reflections="handleReflections"
       @update-graphics="handleGraphicsOption"
       @update-mist="handleUpdateMist"
       @update-mood-cycle="handleUpdateMoodCycle"

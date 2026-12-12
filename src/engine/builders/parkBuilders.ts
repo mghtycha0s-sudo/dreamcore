@@ -89,6 +89,7 @@ function basin(root: THREE.Group, batch: StaticGeometryBatcher, x: number, z: nu
     pos: [x, 0.148, z], rot: [-Math.PI / 2, 0, 0]
   });
   const water = new THREE.Mesh(new THREE.CircleGeometry(1, 56).scale(w * 0.975, d * 0.975, 1), poolWaterMaterial(true));
+  water.userData.waterSurface = true;
   water.rotation.x = -Math.PI / 2;
   water.position.set(x, 0.134, z);
   water.userData.noAO = true;
@@ -185,6 +186,7 @@ function slideChannel(root: THREE.Group, batch: StaticGeometryBatcher, path: THR
   }
   if (flowing) {
     const water = new THREE.Mesh(curve(width, 0.009, 0.65), flowingWater());
+    water.userData.waterSurface = true;
     water.userData.noAO = true;
     root.add(water);
   }
@@ -505,7 +507,16 @@ const WHEEL_STYLES = [
 ];
 const GONDOLA_COLORS = [0xf3a7bb, 0xa9dcc0, 0xc9b6e4, 0xf2d27a, 0x9fc6e8, 0xf5b38c];
 
-function buildWheel(seed: number, big: boolean): THREE.Group {
+/**
+ * Spoke patterns: `classic` is the original (straight spokes plus a zigzag
+ * truss), `swirl` gently curved spokes like a flower, `pairs` two spokes per
+ * gondola meeting at the rim like a bicycle wheel, `bold` half as many but
+ * much thicker spokes with a small inner ring, after the Bogenrad. Only `classic` is used by
+ * the game; the others are for the Riesenrad preview page.
+ */
+export type WheelSpokes = 'classic' | 'swirl' | 'pairs' | 'bold';
+
+function buildWheel(seed: number, big: boolean, spokes: WheelSpokes = 'classic'): THREE.Group {
   const root = new THREE.Group();
   const style = WHEEL_STYLES[seed % WHEEL_STYLES.length];
   const rimMat = lacquer(style.rim), accent = lacquer(style.accent), frame = lacquer(style.frame);
@@ -573,10 +584,24 @@ function buildWheel(seed: number, big: boolean): THREE.Group {
   for (const z of [-gap, gap]) {
     wheel.add(rimMat, new THREE.TorusGeometry(radius, tube, 8, 96), { pos: [0, 0, z] });
     wheel.add(accent, new THREE.TorusGeometry(radius * 0.86, tube * 0.75, 6, 80), { pos: [0, 0, z] });
+    // The bold spokes are tied together by a small ring near the hub
+    if (spokes === 'bold') wheel.add(accent, new THREE.TorusGeometry(radius * 0.36, tube * 0.9, 8, 48), { pos: [0, 0, z * 0.78] });
     for (let i = 0; i < segments; i++) {
       // Spokes from the hub out to the rim, and a zigzag between inner ring and rim
-      if (i % 2 === 0) beam(wheel, rimMat, new THREE.Vector3(0, 0, z * 0.35), at(i, radius, z), 0.011);
-      beam(wheel, accent, at(i, radius * 0.86, z), at(i + 1, radius, z), 0.011);
+      if (spokes === 'classic') {
+        if (i % 2 === 0) beam(wheel, rimMat, new THREE.Vector3(0, 0, z * 0.35), at(i, radius, z), 0.011);
+        beam(wheel, accent, at(i, radius * 0.86, z), at(i + 1, radius, z), 0.011);
+      } else if (i % 2 === 0 && spokes === 'swirl') {
+        // A soft curve from the hub, swinging ahead before it meets the rim
+        const curve = new THREE.QuadraticBezierCurve3(at(i - 1.1, 0.17, z * 0.4), at(i - 0.15, radius * 0.55, z * 0.8), at(i, radius, z));
+        wheel.add(rimMat, new THREE.TubeGeometry(curve, 18, 0.012, 5, false), {});
+      } else if (spokes === 'bold') {
+        // Few strong spokes, one for every other gondola, like the Bogenrad
+        if (i % 4 === 0) beam(wheel, rimMat, at(i, 0.15, z * 0.5), at(i, radius, z), big ? 0.03 : 0.025);
+      } else if (i % 2 === 0) {
+        // Two spokes from either side of the hub meet at each gondola's rim point
+        for (const off of [-0.55, 0.55]) beam(wheel, rimMat, at(i + off, 0.16, z * 0.4), at(i, radius, z), 0.01);
+      }
       glow(wheel, big ? 0.034 : 0.028, at(i + 0.5, radius + tube * 0.6, z * 1.08).toArray());
     }
   }
@@ -658,6 +683,11 @@ export function buildFerrisWheel(seed: number): THREE.Group {
 
 export function buildGrandFerrisWheel(seed: number): THREE.Group {
   return buildWheel(seed, true);
+}
+
+/** The original wheel with another spoke pattern (preview page only). */
+export function buildWheelWithSpokes(seed: number, big: boolean, spokes: WheelSpokes): THREE.Group {
+  return buildWheel(seed, big, spokes);
 }
 
 // Karussell: striped pastel canopy with a scalloped, lit valance, galloping horses

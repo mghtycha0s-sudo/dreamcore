@@ -13,7 +13,6 @@ import {
   buildLargeSlidePool,
   buildParkCarousel,
   buildParkGate,
-  buildRollerCoaster,
   buildSlidePool,
   buildSlideTower,
   buildSlideTrack,
@@ -21,6 +20,7 @@ import {
   buildSpiralSlide,
   buildWaveSlides
 } from './builders/parkBuilders';
+import { buildBuiltCoaster } from './builders/surreal/builtCoaster';
 import { buildParkEntrance, buildParkFence } from './builders/parkGateBuilders';
 import { buildSwingRide, buildTeacups } from './builders/flatRideBuilders';
 import {
@@ -34,6 +34,11 @@ import { buildMirrorLighthouse } from './builders/lighthouseBuilder';
 import { COASTER_LOOP, COASTER_STATION, COASTER_TRACK } from './coasterNetwork';
 import { buildCoasterLoop, buildCoasterStation, buildCoasterTrack } from './builders/coasterBuilders';
 import { RAIL_STATION, RAIL_TRACK } from './railNetwork';
+import { buildPlayground } from './builders/playgroundBuilder';
+import { buildBlossomFerrisWheel, buildBlossomGrandFerrisWheel } from './builders/surreal/blossomWheel';
+import { buildBuiltFerrisWheel, buildBuiltGrandFerrisWheel } from './builders/surreal/builtFerrisWheel';
+import { buildSurrealCoaster } from './builders/surreal/surrealCoaster';
+import { buildSurrealFerrisWheel, buildSurrealGrandFerrisWheel } from './builders/surreal/surrealFerrisWheel';
 import { buildRailStation, buildRailTrack } from './builders/railBuilders';
 import {
   buildDreamBridgeMesh,
@@ -83,6 +88,18 @@ export interface BuildingDefinition {
   stackable?: boolean;
   /** Height of the dashed preview box while placing. */
   previewHeight?: number;
+  /**
+   * Alternative looks the player picks in the build menu (small preview menu).
+   * The choice is stored on the building and drawn the same in both views; a
+   * click on a placed one then only changes its colour. The first is the default.
+   */
+  designs?: readonly BuildingDesign[];
+  buildMesh: (seed: number, level: number, adjacency?: AdjacencyContext) => THREE.Group;
+}
+
+export interface BuildingDesign {
+  id: string;
+  label: string;
   buildMesh: (seed: number, level: number, adjacency?: AdjacencyContext) => THREE.Group;
 }
 
@@ -578,7 +595,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   park_coaster: {
     id: 'park_coaster',
     label: 'Achterbahn',
-    description: 'Eine geschlossene Rundstrecke mit zwei Hügeln. Leere Wagen kraxeln hinauf und beschleunigen in der Abfahrt.',
+    description: 'Eine Rundstrecke mit drei Wagen für Träumer. Als Turmbahn fährt sie als Acht durch einen Torturm, als Portalbahn durch leuchtende Ringe.',
     iconSvg: ICON('M3 17c5 0 4-10 8-10s3 9 10 9M3 20h18M7 20v-6m4 6V7m4 13v-7m4 7v-4'),
     category: 'park',
     footprint: { w: 4, d: 3 },
@@ -586,7 +603,11 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     maxLevel: 1,
     supportsVariantCycle: true,
     previewHeight: 2.85,
-    buildMesh: buildRollerCoaster
+    designs: [
+      { id: 'tower', label: 'Turmbahn', buildMesh: buildBuiltCoaster },
+      { id: 'portal', label: 'Portalbahn', buildMesh: buildSurrealCoaster }
+    ],
+    buildMesh: buildBuiltCoaster
   },
   [COASTER_STATION]: {
     id: COASTER_STATION,
@@ -659,6 +680,12 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     maxLevel: 1,
     supportsVariantCycle: true,
     previewHeight: 2.8,
+    designs: [
+      { id: 'original', label: 'Riesenrad', buildMesh: buildFerrisWheel },
+      { id: 'blossom', label: 'Blütenrad', buildMesh: buildBlossomFerrisWheel },
+      { id: 'arch', label: 'Bogenrad', buildMesh: buildBuiltFerrisWheel },
+      { id: 'moon', label: 'Mondrad', buildMesh: buildSurrealFerrisWheel }
+    ],
     buildMesh: buildFerrisWheel
   },
   park_ferris_wheel_large: {
@@ -672,6 +699,12 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     maxLevel: 1,
     supportsVariantCycle: true,
     previewHeight: 4.2,
+    designs: [
+      { id: 'original', label: 'Riesenrad', buildMesh: buildGrandFerrisWheel },
+      { id: 'blossom', label: 'Blütenrad', buildMesh: buildBlossomGrandFerrisWheel },
+      { id: 'arch', label: 'Bogenrad', buildMesh: buildBuiltGrandFerrisWheel },
+      { id: 'moon', label: 'Mondrad', buildMesh: buildSurrealGrandFerrisWheel }
+    ],
     buildMesh: buildGrandFerrisWheel
   },
   park_carousel: {
@@ -797,6 +830,20 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     previewHeight: 0.3,
     buildMesh: buildQueueRail
   },
+  park_playground: {
+    id: 'park_playground',
+    label: 'Traum-Spielplatz',
+    description: 'Kletterturm mit Rutsche, Schaukel, Wippe und Sandkasten in Pastellputz. Träumer schaukeln, wippen und ruhen auf den Bänken.',
+    iconSvg: ICON('M4 21L7 6h7l3 15M8.5 6v8m4-8v8M7.5 14h2m2.5 0h2M3 21h18M17 21c0-3 2-4 4-4'),
+    category: 'park',
+    footprint: { w: 2, d: 2 },
+    placementRule: 'land',
+    maxLevel: 1,
+    supportsVariantCycle: true,
+    noGroundDecor: true,
+    previewHeight: 0.85,
+    buildMesh: buildPlayground
+  },
   park_bench: {
     id: 'park_bench',
     label: 'Parkbank',
@@ -847,6 +894,12 @@ export function getBuildingDefinition(id: string): BuildingDefinition | undefine
 
 export function getAllBuildingDefinitions(): BuildingDefinition[] {
   return Object.values(BUILDING_REGISTRY);
+}
+
+/** A design id that this type offers, or undefined (then its default look). */
+export function validDesign(type: string, design: unknown): string | undefined {
+  const designs = getBuildingDefinition(type)?.designs;
+  return typeof design === 'string' && designs?.some(d => d.id === design) ? design : undefined;
 }
 
 export function isKnownBuildingType(id: string): boolean {

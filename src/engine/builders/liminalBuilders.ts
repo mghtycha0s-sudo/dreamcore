@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { withWaterLight } from '../shaders/cloudShadow';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { AdjacencyContext } from '../AdjacencyResolver';
 import { createRng } from '../../utils/prng';
@@ -112,7 +113,7 @@ export function poolTileMaterial(): THREE.MeshStandardMaterial {
   tex.generateMipmaps = true;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
-  return tileMat = new THREE.MeshStandardMaterial({ map: tex, color: 0xdff4f2, roughness: 0.35 });
+  return tileMat = withWaterLight(new THREE.MeshStandardMaterial({ map: tex, color: 0xdff4f2, roughness: 0.35 }));
 }
 
 export function buildDreamPoolMesh(seed: number): THREE.Group {
@@ -174,6 +175,7 @@ export function buildDreamPoolMesh(seed: number): THREE.Group {
     group.add(grate);
   } else {
     const water = shaderMesh(new THREE.PlaneGeometry(inner, inner), poolWaterMaterial());
+    water.userData.waterSurface = true;
     water.rotation.x = -Math.PI / 2;
     water.position.y = rimH - 0.04;
     group.add(water);

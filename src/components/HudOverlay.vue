@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import type { DreamerInfo } from '../engine/Dreamers';
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   BuildingCategory,
   PlacementRule,
   getAllBuildingDefinitions
 } from '../engine/buildingRegistry';
 import type { GraphicsOption, GridMode, HoverInfo } from '../engine/SceneManager';
+import { reflectionLabels, type ReflectionQuality } from '../engine/WaterReflection';
 import type { ToolId } from '../state/worldState';
 import { MOOD_PRESETS, describeMood } from '../engine/dreamMoods';
 import { SHOP_TYPE, SHOP_VARIANTS, type ShopVariant } from '../engine/shopVariants';
+import { designThumbnail } from '../engine/designThumbnails';
 
 export interface BuildingUiMeta {
   id: string;
@@ -20,6 +22,7 @@ export interface BuildingUiMeta {
   footprintText: string;
   placementBadge: string;
   maxLevel: number;
+  designs?: { id: string; label: string }[];
 }
 
 export interface FloatingTooltipState {
@@ -34,16 +37,20 @@ export interface FloatingTooltipState {
 const props = defineProps<{
   activeTool: ToolId | null;
   shopVariant: ShopVariant;
+  designChoices: Record<string, string>;
   timeOfDay: number;
   windStrength: number;
   gridMode: GridMode;
   bloomEnabled: boolean;
+  reflections: ReflectionQuality;
   graphicsOptions: Record<GraphicsOption, boolean>;
   mistEnabled: boolean;
   moodCycle: boolean;
   canUndo: boolean;
   canRedo: boolean;
   isMuted: boolean;
+  musicVolume: number;
+  sfxVolume: number;
   drawCalls?: number;
   dreamers?: { residents: number; outside: number } | null;
   dreamerInfo?: DreamerInfo | null;
@@ -55,6 +62,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'select-tool', tool: ToolId | null): void;
   (e: 'update-shop-variant', variant: ShopVariant): void;
+  (e: 'update-design', type: string, design: string): void;
   (e: 'rotate'): void;
   (e: 'cam-rotate', dir: 1 | -1): void;
   (e: 'undo'): void;
@@ -63,10 +71,13 @@ const emit = defineEmits<{
   (e: 'open-worlds'): void;
   (e: 'screenshot'): void;
   (e: 'toggle-mute'): void;
+  (e: 'update-music-volume', value: number): void;
+  (e: 'update-sfx-volume', value: number): void;
   (e: 'update-time', val: number): void;
   (e: 'update-wind', val: number): void;
   (e: 'update-grid-mode', mode: GridMode): void;
   (e: 'update-bloom', val: boolean): void;
+  (e: 'update-reflections', val: ReflectionQuality): void;
   (e: 'update-graphics', option: GraphicsOption, enabled: boolean): void;
   (e: 'update-mist', enabled: boolean): void;
   (e: 'update-mood-cycle', val: boolean): void;
@@ -75,15 +86,20 @@ const emit = defineEmits<{
 }>();
 
 const gridModes = { auto: 'Auto', on: 'An', off: 'Aus' } as const;
-const graphicsControls: { id: GraphicsOption; label: string; hint: string }[] = [
+type GraphicsControl = { id: GraphicsOption; label: string; hint: string };
+const effectControls: GraphicsControl[] = [
+  { id: 'waterLight', label: 'Wasserlicht', hint: 'Sanfte Lichtmuster im Flachwasser, an Ufern, Brücken und Poolwänden' },
+  { id: 'wanderLight', label: 'Wanderlicht', hint: 'Weiche Lichtinseln ziehen mit der Traumdrift über die Insel' },
   { id: 'dayGlow', label: 'Tagesglühen', hint: 'Warmes, weiches Glühen auf hellen Flächen bei Tag' },
-  { id: 'antialias', label: 'Kantenglättung', hint: 'Glättet gezackte Bildkanten mit FXAA' },
-  { id: 'contactShadows', label: 'Kontaktschatten', hint: 'Weiche Schatten an Gebäudefüßen und in Ecken' },
-  { id: 'vignette', label: 'Vignette', hint: 'Dunkelt die Bildränder sanft ab' },
-  { id: 'dreamGrade', label: 'Traumfarben', hint: 'Schatten leicht violett, Lichter leicht rosé' },
   { id: 'lightRays', label: 'Lichtstrahlen', hint: 'Weiche Lichtbahnen aus Richtung der Stimmungs-Sonne' },
   { id: 'colorDrift', label: 'Farbdrift', hint: 'Fassaden, Pflaster und Schatten wechseln sanft ihren Farbton' },
   { id: 'prismLight', label: 'Prismenlicht', hint: 'Helle Flächen schimmern dezent in mehreren Farben' },
+  { id: 'dreamGrade', label: 'Traumfarben', hint: 'Schatten leicht violett, Lichter leicht rosé' },
+  { id: 'vignette', label: 'Vignette', hint: 'Dunkelt die Bildränder sanft ab' },
+];
+const qualityControls: GraphicsControl[] = [
+  { id: 'antialias', label: 'Kantenglättung', hint: 'Glättet gezackte Bildkanten mit FXAA' },
+  { id: 'contactShadows', label: 'Kontaktschatten', hint: 'Weiche Schatten an Gebäudefüßen und in Ecken' },
 ];
 
 const ruleLabels: Record<PlacementRule, string> = {
@@ -103,13 +119,106 @@ const registryItems = computed<BuildingUiMeta[]>(() =>
     category: d.category,
     footprintText: `${d.footprint.w}×${d.footprint.d}`,
     placementBadge: ruleLabels[d.placementRule],
-    maxLevel: d.maxLevel
+    maxLevel: d.maxLevel,
+    designs: d.designs?.map(({ id, label }) => ({ id, label }))
   }))
 );
 
-const moodLabel = computed(() => describeMood(props.timeOfDay));
+// Design picker: buildings with several looks open a small menu with preview
+// pictures; the pick applies to new buildings, a click on a placed one then
+// only changes its colour.
+const designMenuFor = ref<string | null>(null);
+const designMenu = ref<HTMLElement | null>(null);
+const buildingCards = ref<HTMLElement | null>(null);
+const categoryTabs = ref<HTMLElement | null>(null);
+const thumbnails = ref<Record<string, string>>({});
+const designMenuItem = computed(() => registryItems.value.find(i => i.id === designMenuFor.value && i.designs));
+function chosenDesign(item: BuildingUiMeta): string | undefined {
+  const chosen = props.designChoices[item.id];
+  return item.designs?.some(d => d.id === chosen) ? chosen : item.designs?.[0]?.id;
+}
+function chosenDesignLabel(item: BuildingUiMeta): string | undefined {
+  const id = chosenDesign(item);
+  return item.designs?.find(d => d.id === id)?.label;
+}
+function thumbnailKey(item: BuildingUiMeta, design = chosenDesign(item)): string {
+  const shop = item.id === SHOP_TYPE ? props.shopVariant : '';
+  return `${item.id}:${design ?? ''}:${shop}:${props.graphicsOptions.surrealRedesign}`;
+}
+function requestThumbnail(item: BuildingUiMeta, design = chosenDesign(item)) {
+  const key = thumbnailKey(item, design);
+  if (thumbnails.value[key]) return;
+  const shop = item.id === SHOP_TYPE ? props.shopVariant : undefined;
+  designThumbnail(item.id, props.graphicsOptions.surrealRedesign, design, shop).then(url => {
+    if (url) thumbnails.value[key] = url;
+  });
+}
+function openDesignMenu(item: BuildingUiMeta) {
+  designMenuFor.value = item.id;
+  for (const design of item.designs ?? []) {
+    requestThumbnail(item, design.id);
+  }
+}
+function toggleDesignMenu(item: BuildingUiMeta, event: MouseEvent) {
+  if (designMenuFor.value === item.id) {
+    designMenuFor.value = null;
+    return;
+  }
+  openDesignMenu(item);
+  if (event.detail === 0) {
+    nextTick(() => designMenu.value?.querySelector<HTMLButtonElement>('.design-option.on')?.focus());
+  }
+}
+function pickDesign(item: BuildingUiMeta, design: string) {
+  emit('update-design', item.id, design);
+  if (props.activeTool !== item.id) emit('select-tool', item.id);
+  closeDesignMenu();
+}
+function closeDesignMenu() {
+  const id = designMenuFor.value;
+  designMenuFor.value = null;
+  if (id) buildingCards.value?.querySelector<HTMLButtonElement>(`[data-tool="${CSS.escape(id)}"] .design-toggle`)?.focus();
+}
+function dismissDesignMenuOnEscape(event: KeyboardEvent) {
+  if (!designMenuFor.value) return;
+  event.stopPropagation();
+  closeDesignMenu();
+}
+function dismissDesignMenuOnOutsidePress(event: PointerEvent) {
+  if (!designMenuFor.value) return;
+  const target = event.target as Node;
+  if (designMenu.value?.contains(target)) return;
+  if ((target as HTMLElement).closest?.('.design-toggle')) return;
+  designMenuFor.value = null;
+}
+onMounted(() => document.addEventListener('pointerdown', dismissDesignMenuOnOutsidePress));
+onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissDesignMenuOnOutsidePress));
+watch(() => props.activeTool, tool => {
+  if (designMenuFor.value && designMenuFor.value !== tool) designMenuFor.value = null;
+});
 
-// Building dock: one category at a time, so the toolbar never needs to scroll.
+const moodLabel = computed(() => describeMood(props.timeOfDay));
+const audioOpen = ref(false);
+const audioControls = ref<HTMLElement | null>(null);
+const audioButton = ref<HTMLButtonElement | null>(null);
+
+function dismissAudioOnOutsidePress(event: PointerEvent) {
+  if (audioOpen.value && event.target instanceof Node && !audioControls.value?.contains(event.target)) {
+    audioOpen.value = false;
+  }
+}
+
+function dismissAudioOnEscape(event: KeyboardEvent) {
+  if (!audioOpen.value) return;
+  event.stopPropagation();
+  audioOpen.value = false;
+  audioButton.value?.focus();
+}
+
+onMounted(() => document.addEventListener('pointerdown', dismissAudioOnOutsidePress));
+onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissAudioOnOutsidePress));
+
+// One category at a time. Narrow layouts scroll within the dock.
 const CATEGORY_TABS: { id: BuildingCategory; label: string }[] = [
   { id: 'city', label: 'Wohnen & Wege' },
   { id: 'decor', label: 'Dekorationen' },
@@ -119,14 +228,24 @@ const CATEGORY_TABS: { id: BuildingCategory; label: string }[] = [
   { id: 'pool', label: 'Schwimmbad' }
 ];
 const activeCategory = ref<BuildingCategory>('city');
-// On narrow screens the tab row scrolls: keep the chosen tab in view
-watch(activeCategory, () => nextTick(() => {
-  const row = document.querySelector<HTMLElement>('.category-tabs');
+// When the category or the available width changes, bring the active tab into view.
+function revealActiveCategory() {
+  const row = categoryTabs.value;
   const tab = row?.querySelector<HTMLElement>('.category-tab.active');
   if (!row || !tab || row.scrollWidth <= row.clientWidth) return;
-  const offset = tab.getBoundingClientRect().left - row.getBoundingClientRect().left;
+  const bounds = row.getBoundingClientRect();
+  const tabBounds = tab.getBoundingClientRect();
+  if (tabBounds.left >= bounds.left && tabBounds.right <= bounds.right) return;
+  const offset = tabBounds.left - bounds.left;
   row.scrollLeft += offset - (row.clientWidth - tab.offsetWidth) / 2;
-}));
+}
+watch(activeCategory, revealActiveCategory, { flush: 'post' });
+watch(categoryTabs, (row, _, onCleanup) => {
+  if (!row) return;
+  const observer = new ResizeObserver(revealActiveCategory);
+  observer.observe(row);
+  onCleanup(() => observer.disconnect());
+}, { flush: 'post' });
 
 // Both panels fold away so the diorama keeps the screen; the choice is remembered.
 function storedFlag(key: string, fallback: boolean): boolean {
@@ -134,10 +253,27 @@ function storedFlag(key: string, fallback: boolean): boolean {
   return v === null ? fallback : v === '1';
 }
 const atmoOpen = ref(storedFlag('dreamcore_hud_atmo_open', false));
+const atmoSections = [
+  { id: 'effects', label: 'Licht & Effekte', defaultOpen: true },
+  { id: 'quality', label: 'Grafikqualität', defaultOpen: false },
+  { id: 'display', label: 'Darstellung', defaultOpen: false }
+] as const;
+type AtmoSection = typeof atmoSections[number]['id'];
+const sectionStorageKey = (id: AtmoSection) => `dreamcore_hud_atmo_${id}_open`;
+const sectionOpen = ref(Object.fromEntries(atmoSections.map(section => [
+  section.id, storedFlag(sectionStorageKey(section.id), section.defaultOpen)
+])));
+function toggleAtmoSection(id: AtmoSection) {
+  sectionOpen.value[id] = !sectionOpen.value[id];
+  localStorage.setItem(sectionStorageKey(id), sectionOpen.value[id] ? '1' : '0');
+}
+const showPerformance = ref(storedFlag('dreamcore_hud_show_performance', true));
 const dockOpen = ref(storedFlag('dreamcore_hud_dock_open', true));
 watch(atmoOpen, v => localStorage.setItem('dreamcore_hud_atmo_open', v ? '1' : '0'));
+watch(showPerformance, v => localStorage.setItem('dreamcore_hud_show_performance', v ? '1' : '0'));
 watch(dockOpen, v => localStorage.setItem('dreamcore_hud_dock_open', v ? '1' : '0'));
 function pickCategory(id: BuildingCategory) {
+  designMenuFor.value = null;
   if (activeCategory.value === id && dockOpen.value) {
     dockOpen.value = false;
     return;
@@ -150,7 +286,43 @@ const LANDMARKS = new Set(['pink_spire', 'moon_observatory']);
 const visibleItems = computed(() => registryItems.value
   .filter(i => i.category === activeCategory.value)
   .sort((a, b) => Number(LANDMARKS.has(a.id)) - Number(LANDMARKS.has(b.id))));
-const categoryCount = (c: BuildingCategory) => registryItems.value.filter(i => i.category === c).length;
+watch(() => dockOpen.value ? visibleItems.value.map(item => thumbnailKey(item)) : [], () => {
+  if (dockOpen.value) visibleItems.value.forEach(item => requestThumbnail(item));
+  const item = designMenuItem.value;
+  if (item) item.designs?.forEach(design => requestThumbnail(item, design.id));
+}, { immediate: true, flush: 'post' });
+
+const canScrollBack = ref(false);
+const canScrollForward = ref(false);
+function updateGalleryArrows() {
+  const strip = buildingCards.value;
+  if (!strip) return;
+  canScrollBack.value = strip.scrollLeft > 1;
+  canScrollForward.value = strip.scrollWidth - strip.clientWidth - strip.scrollLeft > 1;
+}
+
+function scrollGallery(direction: -1 | 1) {
+  const strip = buildingCards.value;
+  const first = strip?.firstElementChild;
+  if (!strip || !first) return;
+  const gap = Number.parseFloat(getComputedStyle(strip).columnGap);
+  const stride = first.getBoundingClientRect().width + gap;
+  const page = Math.max(1, Math.floor((strip.clientWidth + gap) / stride)) * stride;
+  const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  strip.scrollBy({ left: page * direction, behavior: smooth ? 'smooth' : 'auto' });
+}
+
+watch(buildingCards, (strip, _, onCleanup) => {
+  if (!strip) return;
+  const observer = new ResizeObserver(updateGalleryArrows);
+  observer.observe(strip);
+  onCleanup(() => observer.disconnect());
+}, { flush: 'post' });
+
+watch(activeCategory, () => {
+  if (buildingCards.value) buildingCards.value.scrollLeft = 0;
+  updateGalleryArrows();
+}, { flush: 'post' });
 // Selecting a building elsewhere (shortcut, eyedropper) opens its tab.
 watch(() => props.activeTool, (tool) => {
   const item = registryItems.value.find(i => i.id === tool);
@@ -178,6 +350,14 @@ function selectOrToggle(id: ToolId) {
   } else {
     emit('select-tool', id);
   }
+}
+
+// A building with several looks opens its design menu when chosen
+function pickBuilding(item: BuildingUiMeta) {
+  const wasActive = props.activeTool === item.id;
+  selectOrToggle(item.id as ToolId);
+  if (item.designs?.length && !wasActive) openDesignMenu(item);
+  else if (wasActive) designMenuFor.value = null;
 }
 </script>
 
@@ -278,8 +458,10 @@ function selectOrToggle(id: ToolId) {
           <span class="key-glyph">E</span>
         </button>
         <button
+          type="button"
           class="icon-btn"
           :title="isMuted ? 'Audio aktivieren' : 'Audio stummschalten'"
+          :aria-label="isMuted ? 'Audio aktivieren' : 'Audio stummschalten'"
           @click="emit('toggle-mute')"
         >
           <svg v-if="!isMuted" viewBox="0 0 24 24" width="17" height="17">
@@ -303,6 +485,29 @@ function selectOrToggle(id: ToolId) {
             />
           </svg>
         </button>
+        <div ref="audioControls" class="audio-controls" @keydown.esc="dismissAudioOnEscape">
+          <button ref="audioButton" type="button" class="icon-btn" :class="{ 'is-selected': audioOpen }"
+            title="Lautstärke" aria-label="Lautstärke" :aria-expanded="audioOpen"
+            aria-controls="audio-popover" @click="audioOpen = !audioOpen">
+            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+              <path d="M4 6h7m4 0h5M4 12h3m4 0h9M4 18h10m4 0h2M11 4v4M7 10v4m7 2v4"
+                stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" />
+            </svg>
+          </button>
+          <div v-show="audioOpen" id="audio-popover" class="atmo-panel audio-popover"
+            role="group" aria-label="Lautstärke">
+            <label class="slider-row">
+              <span>Musik</span>
+              <input type="range" min="0" max="1" step="0.01" :value="musicVolume"
+                @input="emit('update-music-volume', ($event.target as HTMLInputElement).valueAsNumber)" />
+            </label>
+            <label class="slider-row">
+              <span>Effekte</span>
+              <input type="range" min="0" max="1" step="0.01" :value="sfxVolume"
+                @input="emit('update-sfx-volume', ($event.target as HTMLInputElement).valueAsNumber)" />
+            </label>
+          </div>
+        </div>
         <button class="icon-btn" title="Postkarten-Screenshot speichern" @click="emit('screenshot')">
           <svg viewBox="0 0 24 24" width="17" height="17">
             <path
@@ -350,127 +555,122 @@ function selectOrToggle(id: ToolId) {
     </div>
 
     <!-- Top Right Atmosphere Panel -->
-    <div class="atmo-panel" :class="{ collapsed: !atmoOpen }">
-      <button type="button" class="atmo-header" :aria-expanded="atmoOpen"
-        :title="atmoOpen ? 'Atmosphäre & Grafik einklappen' : 'Atmosphäre & Grafik ausklappen'"
+    <div class="atmo-panel atmosphere-controls">
+      <button type="button" class="atmo-header" :aria-expanded="atmoOpen" aria-controls="atmo-options"
         @click="atmoOpen = !atmoOpen">
         <span class="panel-section-label">Atmosphäre</span>
-        <span class="atmo-badge">{{ moodLabel }}</span>
+        <span class="atmo-mood">{{ moodLabel }}</span>
         <svg class="fold-chevron" :class="{ open: atmoOpen }" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
       </button>
 
-      <label class="slider-row">
-        <span>Stimmung</span>
-        <input
-          type="range"
-          min="0"
-          max="1"
-          step="0.005"
-          :value="timeOfDay"
-          @input="emit('update-time', parseFloat(($event.target as HTMLInputElement).value))"
-        />
-      </label>
-
-      <template v-if="atmoOpen">
-
-      <div class="mood-presets" role="group" aria-label="Stimmungs-Voreinstellungen">
-        <button v-for="preset in MOOD_PRESETS" :key="preset.value" type="button"
-          class="pill-toggle" :class="{ on: moodLabel === preset.label }"
-          :title="preset.label"
-          @click="emit('update-time', preset.value)">{{ preset.short }}</button>
-      </div>
-
-      <div class="toggle-row">
-        <span>Traumzeit läuft</span>
-        <button
-          type="button"
-          class="pill-toggle"
-          :class="{ on: moodCycle }"
-          title="Die Stimmung wandert langsam von selbst durch Morgen, Tag, Goldene Stunde, Dämmerung und Nacht"
-          @click="emit('update-mood-cycle', !moodCycle)"
-        >
-          {{ moodCycle ? 'An' : 'Aus' }}
-        </button>
-      </div>
-
-      <label class="slider-row">
-        <span>Traumdrift</span>
-        <input
-          type="range"
-          min="0"
-          max="1"
-          step="0.01"
-          :value="windStrength"
-          @input="emit('update-wind', parseFloat(($event.target as HTMLInputElement).value))"
-        />
-      </label>
-
-      <div class="panel-divider"></div>
-
-      <div class="toggle-row">
-        <span id="grid-label">Bauraster</span>
-        <div class="grid-options" role="group" aria-labelledby="grid-label">
-          <button v-for="(label, mode) in gridModes" :key="mode" type="button"
-            class="pill-toggle" :class="{ on: gridMode === mode }" :aria-pressed="gridMode === mode"
-            @click="emit('update-grid-mode', mode)">{{ label }}</button>
+      <div class="atmo-time-row">
+        <svg class="atmo-time-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2" />
+        </svg>
+        <div class="atmo-time-scale">
+          <input type="range" min="0" max="1" step="0.005" :value="timeOfDay"
+            aria-label="Tageszeit" :aria-valuetext="moodLabel"
+            @input="emit('update-time', ($event.target as HTMLInputElement).valueAsNumber)"
+            @keydown.left.stop @keydown.right.stop @keydown.up.stop @keydown.down.stop />
+          <div class="atmo-time-ticks" aria-hidden="true">
+            <span v-for="preset in MOOD_PRESETS" :key="preset.value"></span>
+          </div>
         </div>
-      </div>
-
-      <div class="toggle-row">
-        <span>Bodennebel</span>
-        <button type="button" class="pill-toggle" :class="{ on: mistEnabled }"
-          aria-label="Bodennebel" :aria-pressed="mistEnabled" @click="emit('update-mist', !mistEnabled)">
-          {{ mistEnabled ? 'An' : 'Aus' }}
+        <svg class="atmo-time-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M20.5 15A9 9 0 0 1 9 3.5 9 9 0 1 0 20.5 15Z" />
+        </svg>
+        <button type="button" class="atmo-cycle"
+          aria-label="Automatische Traumzeit" :aria-pressed="moodCycle"
+          :title="moodCycle ? 'Traumzeit pausieren' : 'Traumzeit starten'"
+          @click="emit('update-mood-cycle', !moodCycle)">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path v-if="moodCycle" d="M7 5h3v14H7zm7 0h3v14h-3z" />
+            <path v-else d="M8 5l11 7-11 7z" />
+          </svg>
         </button>
       </div>
 
-      <div class="toggle-row">
-        <span>Traum-Bloom</span>
-        <button
-          type="button"
-          class="pill-toggle"
-          :class="{ on: bloomEnabled }"
-          @click="emit('update-bloom', !bloomEnabled)"
-        >
-          {{ bloomEnabled ? 'An' : 'Aus' }}
-        </button>
-      </div>
+      <Transition name="atmo-fold">
+        <div v-show="atmoOpen" id="atmo-options" class="atmo-options" :inert="!atmoOpen">
+          <label class="slider-row atmo-drift">
+            <span>Traumdrift</span>
+            <input type="range" min="0" max="1" step="0.01" :value="windStrength"
+              @input="emit('update-wind', ($event.target as HTMLInputElement).valueAsNumber)"
+              @keydown.left.stop @keydown.right.stop @keydown.up.stop @keydown.down.stop />
+          </label>
 
-      <div class="toggle-row" title="Vorschau: neue Fahrgeschäfte im surrealen Stil und eine ruhigere, harmonischere Stadt (Hausfarben, Dächer, Farben und Lichter). Nur die Darstellung wechselt, dein Spielstand bleibt gleich.">
-        <span>Gebäude-Redesign</span>
-        <button
-          type="button"
-          class="pill-toggle"
-          :class="{ on: graphicsOptions.surrealRedesign }"
-          :aria-pressed="graphicsOptions.surrealRedesign"
-          @click="emit('update-graphics', 'surrealRedesign', !graphicsOptions.surrealRedesign)"
-        >
-          {{ graphicsOptions.surrealRedesign ? 'Surreal-Test' : 'Original' }}
-        </button>
-      </div>
+          <div v-for="section in atmoSections" :key="section.id" class="atmo-section">
+            <button type="button" class="atmo-section-header" :aria-expanded="sectionOpen[section.id]"
+              :aria-controls="`atmo-${section.id}`" @click="toggleAtmoSection(section.id)">
+              {{ section.label }}
+              <svg class="fold-chevron" :class="{ open: sectionOpen[section.id] }" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+            <Transition name="atmo-fold">
+              <div v-show="sectionOpen[section.id]" :id="`atmo-${section.id}`" :inert="!sectionOpen[section.id]">
+                <div v-if="section.id === 'display'" class="atmo-display">
+                  <div class="toggle-row">
+                    <span id="grid-label">Bauraster</span>
+                    <div class="grid-options" role="group" aria-labelledby="grid-label">
+                      <button v-for="(label, mode) in gridModes" :key="mode" type="button"
+                        class="pill-toggle" :class="{ on: gridMode === mode }" :aria-pressed="gridMode === mode"
+                        @click="emit('update-grid-mode', mode)">{{ label }}</button>
+                    </div>
+                  </div>
+                  <div class="toggle-row">
+                    <span>Gebäude-Redesign</span>
+                    <button type="button" class="pill-toggle" :class="{ on: graphicsOptions.surrealRedesign }"
+                      aria-label="Gebäude-Redesign" :aria-pressed="graphicsOptions.surrealRedesign"
+                      @click="emit('update-graphics', 'surrealRedesign', !graphicsOptions.surrealRedesign)">
+                      {{ graphicsOptions.surrealRedesign ? 'Surreal-Test' : 'Original' }}
+                    </button>
+                  </div>
+                  <button type="button" class="atmo-effect" :aria-pressed="showPerformance"
+                    title="FPS und Draw-Calls anzeigen" @click="showPerformance = !showPerformance">
+                    Leistungsdaten
+                  </button>
+                </div>
+                <div v-else class="atmo-effect-grid" role="group" :aria-label="section.label">
+                  <template v-if="section.id === 'effects'">
+                    <button type="button" class="atmo-effect" :aria-pressed="mistEnabled"
+                      @click="emit('update-mist', !mistEnabled)">Bodennebel</button>
+                    <button type="button" class="atmo-effect" :aria-pressed="bloomEnabled"
+                      @click="emit('update-bloom', !bloomEnabled)">Traum-Bloom</button>
+                  </template>
+                  <button v-for="effect in section.id === 'effects' ? effectControls : qualityControls"
+                    :key="effect.id" type="button" class="atmo-effect"
+                    :aria-pressed="graphicsOptions[effect.id]" :title="effect.hint"
+                    @click="emit('update-graphics', effect.id, !graphicsOptions[effect.id])">{{ effect.label }}</button>
+                  <div v-if="section.id === 'quality'" class="reflection-quality" role="group" aria-labelledby="reflection-label">
+                    <span id="reflection-label">Wasserspiegelungen</span>
+                    <div class="grid-options">
+                      <button v-for="(label, quality) in reflectionLabels" :key="quality" type="button"
+                        class="pill-toggle" :class="{ on: reflections === quality }" :aria-pressed="reflections === quality"
+                        @click="emit('update-reflections', quality)">{{ label }}</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </Transition>
+          </div>
+        </div>
+      </Transition>
 
-      <div class="graphics-options" role="group" aria-label="Grafikeffekte">
-        <button v-for="effect in graphicsControls" :key="effect.id" type="button"
-          class="pill-toggle" :class="{ on: graphicsOptions[effect.id] }"
-          :aria-pressed="graphicsOptions[effect.id]" :title="effect.hint"
-          @click="emit('update-graphics', effect.id, !graphicsOptions[effect.id])">{{ effect.label }}</button>
-      </div>
-
-      </template>
-
-      <div class="perf-meta-row">
+      <div v-if="dreamers?.residents || showPerformance" class="perf-meta-row">
         <span v-if="dreamers && dreamers.residents > 0"
-          title="Träumer: wie viele gerade unterwegs sind und wie viele insgesamt in den Häusern wohnen">
-          Träumer <strong>{{ dreamers.outside }} / {{ dreamers.residents }}</strong>
+          title="Träumer unterwegs / Träumer insgesamt">
+          Träumer <strong>{{ dreamers.outside }}/{{ dreamers.residents }}</strong>
         </span>
-        <span v-else></span>
-        <span>FPS <strong>{{ fps ?? '–' }}</strong></span>
-      </div>
-      <div v-if="atmoOpen && drawCalls !== undefined && drawCalls > 0" class="perf-meta-row">
-        <span>Draw-Calls</span>
-        <strong>{{ drawCalls }}</strong>
+        <span v-if="showPerformance" class="atmo-perf">
+          <span v-if="atmoOpen && drawCalls !== undefined && drawCalls > 0" title="Draw-Calls">
+            Draw-Calls <strong>{{ drawCalls }}</strong>
+          </span>
+          <span>FPS <strong>{{ fps ?? '–' }}</strong></span>
+        </span>
       </div>
     </div>
 
@@ -492,64 +692,89 @@ function selectOrToggle(id: ToolId) {
         </div>
       </transition>
 
-      <div class="toolbar-glass" :class="{ collapsed: !dockOpen }">
-        <!-- Terrain tools: compact 2×2 icon grid, names in the tooltip -->
-        <div v-if="dockOpen" class="terrain-tools">
-          <button
-            v-for="t in TERRAIN_TOOLS"
-            :key="t.id"
-            class="tool-chip"
-            :class="[t.kind, { active: activeTool === t.id }]"
-            :title="`${t.label}: ${t.title}`"
-            :aria-label="t.label"
-            @click="selectOrToggle(t.id)"
-          >
-            <svg viewBox="0 0 24 24" class="tool-icon">
-              <path :d="t.path" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+      <div class="toolbar-glass" :class="{ collapsed: !dockOpen }" @keydown.esc="dismissDesignMenuOnEscape">
+        <div class="building-header">
+          <div ref="categoryTabs" class="category-tabs" role="group" aria-label="Baukategorien">
+            <button v-for="c in CATEGORY_TABS" :key="c.id" type="button" class="category-tab"
+              :class="{ active: activeCategory === c.id }" :aria-pressed="activeCategory === c.id"
+              @click="pickCategory(c.id)">{{ c.label }}</button>
+          </div>
+          <button type="button" class="dock-fold" :aria-expanded="dockOpen" aria-controls="building-dock"
+            :aria-label="dockOpen ? 'Bauleiste einklappen' : 'Bauleiste ausklappen'"
+            :title="dockOpen ? 'Bauleiste einklappen' : 'Bauleiste ausklappen'"
+            @click="dockOpen = !dockOpen; designMenuFor = null">
+            <svg class="fold-chevron" :class="{ open: !dockOpen }" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
           </button>
         </div>
 
-        <div v-if="dockOpen" class="toolbar-divider"></div>
+        <div v-if="dockOpen" id="building-dock" class="building-dock">
+          <div class="building-tools">
+            <div class="terrain-tools" role="group" aria-label="Geländewerkzeuge">
+              <button v-for="t in TERRAIN_TOOLS" :key="t.id" type="button" class="tool-chip"
+                :class="[t.kind, { active: activeTool === t.id }]"
+                :title="`${t.label} · ${t.title}`" :aria-label="t.label" :aria-pressed="activeTool === t.id"
+                @click="selectOrToggle(t.id)">
+                <svg viewBox="0 0 24 24" class="tool-icon" aria-hidden="true">
+                  <path :d="t.path" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+            </div>
 
-        <!-- Buildings, one category at a time (generated from BUILDING_REGISTRY) -->
-        <div class="building-dock">
-          <div class="category-tabs" role="tablist">
-            <button
-              v-for="c in CATEGORY_TABS"
-              :key="c.id"
-              type="button"
-              role="tab"
-              class="category-tab"
-              :class="{ active: activeCategory === c.id }"
-              :aria-selected="activeCategory === c.id"
-              @click="pickCategory(c.id)"
-            >
-              {{ c.label }} <span class="count">{{ categoryCount(c.id) }}</span>
+            <button type="button" class="gallery-arrow" :disabled="!canScrollBack"
+              :class="{ 'gallery-arrow-hidden': !canScrollBack && !canScrollForward }"
+              title="Vorherige Bauwerke" aria-label="Vorherige Bauwerke" aria-controls="building-cards"
+              @click="scrollGallery(-1)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg>
             </button>
-            <button type="button" class="dock-fold" :aria-expanded="dockOpen"
-              :title="dockOpen ? 'Bauleiste einklappen' : 'Bauleiste ausklappen'"
-              @click="dockOpen = !dockOpen">
-              <svg class="fold-chevron" :class="{ open: !dockOpen }" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-            </button>
-          </div>
-          <div v-if="dockOpen" class="building-cards">
-            <button
-              v-for="item in visibleItems"
-              :key="item.id"
-              class="tool-card"
-              :class="{ active: activeTool === item.id }"
-              :title="`${item.placementBadge} · ${item.footprintText} — ${item.description}`"
-              @click="selectOrToggle(item.id)"
-            >
-              <svg viewBox="0 0 24 24" class="tool-icon" v-html="item.iconSvg"></svg>
-              <span class="tool-label">{{ item.label }}</span>
+            <div id="building-cards" ref="buildingCards" class="building-cards" role="group" aria-label="Bauwerke"
+              @scroll.passive="updateGalleryArrows">
+              <div v-for="item in visibleItems" :key="item.id" class="building-tile" :data-tool="item.id">
+                <button type="button" class="tool-card" :class="{ active: activeTool === item.id }"
+                  :aria-pressed="activeTool === item.id"
+                  :title="[chosenDesignLabel(item), item.placementBadge, item.footprintText, item.description].filter(Boolean).join(' · ')"
+                  @click="pickBuilding(item)">
+                  <span class="tool-preview">
+                    <img v-if="thumbnails[thumbnailKey(item)]" :src="thumbnails[thumbnailKey(item)]" alt="" draggable="false" />
+                    <svg v-else viewBox="0 0 24 24" class="tool-icon" aria-hidden="true" v-html="item.iconSvg"></svg>
+                  </span>
+                  <span class="tool-label">{{ item.label }}</span>
+                </button>
+                <button v-if="item.designs?.length" type="button" class="design-toggle"
+                  :aria-expanded="designMenuFor === item.id" :aria-label="`Bauform für ${item.label} wählen`"
+                  aria-controls="build-design-menu" title="Bauform wählen" @click="toggleDesignMenu(item, $event)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6" /></svg>
+                </button>
+              </div>
+            </div>
+            <button type="button" class="gallery-arrow" :disabled="!canScrollForward"
+              :class="{ 'gallery-arrow-hidden': !canScrollBack && !canScrollForward }"
+              title="Weitere Bauwerke" aria-label="Weitere Bauwerke" aria-controls="building-cards"
+              @click="scrollGallery(1)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
             </button>
           </div>
-          <div v-if="dockOpen && activeCategory === 'city' && activeTool === SHOP_TYPE"
-            class="shop-variants" role="group" aria-labelledby="shop-variants-label">
+
+          <div v-if="designMenuItem" id="build-design-menu" ref="designMenu" class="design-menu" role="group"
+            aria-labelledby="build-design-title">
+            <div id="build-design-title" class="design-menu-title">Bauform · {{ designMenuItem.label }}</div>
+            <div class="design-options">
+              <button v-for="design in designMenuItem.designs" :key="design.id" type="button" class="design-option"
+                :class="{ on: chosenDesign(designMenuItem) === design.id }" :aria-pressed="chosenDesign(designMenuItem) === design.id"
+                @click="pickDesign(designMenuItem, design.id)">
+                <span class="design-thumb">
+                  <img v-if="thumbnails[thumbnailKey(designMenuItem, design.id)]"
+                    :src="thumbnails[thumbnailKey(designMenuItem, design.id)]" alt="" draggable="false" />
+                  <svg v-else class="tool-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="designMenuItem.iconSvg"></svg>
+                </span>
+                <span class="design-name">{{ design.label }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div v-if="activeCategory === 'city' && activeTool === SHOP_TYPE" class="shop-variants"
+            role="group" aria-labelledby="shop-variants-label">
             <span id="shop-variants-label">Ladenart</span>
             <button v-for="variant in SHOP_VARIANTS" :key="variant.id" type="button"
               class="pill-toggle" :class="{ on: shopVariant === variant.id }" :aria-pressed="shopVariant === variant.id"
@@ -560,3 +785,21 @@ function selectOrToggle(id: ToolId) {
     </div>
   </div>
 </template>
+
+<style scoped>
+.utility-bar {
+  position: relative;
+}
+
+.audio-controls {
+  display: flex;
+}
+
+.audio-popover {
+  top: calc(100% + 8px);
+  right: auto;
+  left: 0;
+  width: 220px;
+  z-index: 1;
+}
+</style>

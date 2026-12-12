@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Riesenrad-Vorschau – Dreamcore Haven</title>
+  <link rel="icon" href="data:," />
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #d9cbe6; font-family: system-ui, sans-serif; }
+    #stage { position: fixed; inset: 0; }
+    #panel {
+      position: fixed; top: 12px; left: 12px; width: 300px; max-height: calc(100% - 48px); overflow: auto;
+      scrollbar-width: thin; scrollbar-color: #9c8da8 transparent;
+      background: rgba(52, 44, 74, 0.82); color: #f6ecf4; border-radius: 14px; padding: 12px 14px;
+      box-shadow: 0 6px 24px rgba(40, 20, 60, 0.25); backdrop-filter: blur(6px);
+    }
+    #panel h1 { font-size: 15px; letter-spacing: 0.08em; margin: 0 0 4px; color: #ffd9cf; }
+    #panel p.hint { font-size: 12px; margin: 0 0 10px; opacity: 0.8; }
+    .row { display: flex; gap: 6px; margin-bottom: 10px; }
+    button {
+      border: 1px solid rgba(255, 220, 230, 0.35); background: rgba(255, 255, 255, 0.08); color: inherit;
+      border-radius: 9px; padding: 5px 9px; font-size: 12px; cursor: pointer;
+    }
+    button:hover { background: rgba(255, 255, 255, 0.18); }
+    button.on { background: #e9a8a0; color: #3a2a3c; border-color: #e9a8a0; font-weight: 600; }
+    .card { border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; background: rgba(255, 255, 255, 0.06); }
+    .card.focus { outline: 2px solid #f2b8ae; }
+    .card .name { font-weight: 600; font-size: 13px; }
+    .card .note { font-size: 11px; opacity: 0.75; margin: 2px 0 6px; }
+    .card .controls { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+    .card .controls span { min-width: 70px; text-align: center; }
+    .label {
+      position: fixed; transform: translate(-50%, -100%); pointer-events: none; text-align: center;
+      width: max-content; max-width: calc((100vw - 352px) / 5.9 - 18px); text-wrap: balance;
+      background: rgba(52, 44, 74, 0.75); color: #fff3ee; font-size: 12px; padding: 3px 8px; border-radius: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage"></div>
+  <div id="panel"></div>
+  <script type="module" src="/src/preview/wheelPreview.ts"></script>
+</body>
+</html>

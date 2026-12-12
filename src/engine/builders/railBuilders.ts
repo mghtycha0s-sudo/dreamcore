@@ -206,6 +206,12 @@ const ORIGINAL_TRAIN_WOOD_COLOR = 0xa68569;
 const SURREAL_TRAIN_WOOD_COLOR = 0xe8c6ab;
 const ORIGINAL_TRAIN_TRIM_COLOR = 0xb69b72;
 const SURREAL_TRAIN_TRIM_COLOR = 0xe2a78f;
+// Roof of the open cars and height of their seats. Surreal-Test clears the riders' heads
+// (top at seat + 0.23); a higher roof would hit the valance of the small station canopy.
+const ORIGINAL_TRAIN_ROOF_Y = 0.281;
+const SURREAL_TRAIN_ROOF_Y = 0.315;
+const ORIGINAL_TRAIN_SEAT_Y = 0.096;
+const SURREAL_TRAIN_SEAT_Y = 0.086;
 
 const DWELL = 8;
 /** Climbing in stops this long before departure. */
@@ -418,7 +424,7 @@ export function buildRailStation(seed: number, _level: number, ctx?: AdjacencyCo
     const box = (material: THREE.Material, size: [number, number, number], pos: [number, number, number]) =>
       parts.add(material, new THREE.BoxGeometry(...size), { pos });
     const motor = i === 1;
-    const roofY = motor ? 0.258 : 0.281;
+    const roofY = motor ? 0.258 : surreal ? SURREAL_TRAIN_ROOF_Y : ORIGINAL_TRAIN_ROOF_Y;
     box(metal, [0.151, 0.026, 0.294], [0, 0.038, 0]);
     box(wood, [0.172, 0.016, 0.284], [0, 0.058, 0]);
     for (const side of [-1, 1]) {
@@ -468,7 +474,7 @@ export function buildRailStation(seed: number, _level: number, ctx?: AdjacencyCo
   });
   const seats: SeatAnchor[] = [cars[0], cars[2]].flatMap(car => [-1, 1].flatMap(side => [-1, 1].map(row => ({
     object: car,
-    local: new THREE.Vector3(side * 0.04, 0.096, row * 0.075),
+    local: new THREE.Vector3(side * 0.04, surreal ? SURREAL_TRAIN_SEAT_Y : ORIGINAL_TRAIN_SEAT_Y, row * 0.075),
     face: new THREE.Vector3(0, 0, 1),
     pose: 'ride' as const
   }))));

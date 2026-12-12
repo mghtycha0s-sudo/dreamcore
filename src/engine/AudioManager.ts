@@ -19,10 +19,35 @@ interface Voice {
   drift?: number;
 }
 
+interface MixBus {
+  dry: GainNode;
+  wet: GainNode;
+}
+
+interface PadVoice {
+  frequency: AudioParam;
+  pitch: AudioParam;
+  wobble: AudioParam;
+  volume: AudioParam;
+}
+
 const PAD_NOTES = [38, 57, 64, 66];
+// D Lydian: Dadd9, Amaj9/C#, Bm9, F#m9, E6/9.
+const PAD_CHORDS = [PAD_NOTES, [37, 57, 68, 71], [35, 57, 61, 62], [42, 57, 64, 68], [40, 56, 61, 66]];
 const PAD_PAN = [-0.12, 0.44, -0.5, 0.3];
 const PAD_LEVEL = [0.047, 0.027, 0.021, 0.019];
 const NIGHT_DETUNE = [-2, 5, -24, -77];
+const CHORD_INTERVAL = 34;
+const CHORD_FADE = 10;
+const PAD_FILTER_RATE = 0.063;
+const PAD_FILTER_DEPTH = 130;
+const TAPE_DELAY = [0.010, 0.013];
+const TAPE_RATE = 0.15;
+const TAPE_DEPTH = 0.00055;
+const AMBIENCE_LEVEL = 0.022;
+const WATER_LEVEL = 0.064;
+const AMBIENCE_FILTER_RATE = 0.054;
+const LOWPASS_Q = -3;
 const MOTIFS = [[69, 73, 66], [69, 76, 73]];
 const MASTER_LEVEL = 0.72;
 const FLOOR = 0.0001;
@@ -31,18 +56,34 @@ function hz(note: number): number {
   return 440 * 2 ** ((note - 69) / 12);
 }
 
+function unit(value: number): number {
+  return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
+}
+
 export class AudioManager {
   private ctx: AudioContext | null = null;
   private master!: GainNode;
   private room!: ConvolverNode;
+  private music!: MixBus;
+  private sfx!: MixBus;
   private noise!: AudioBuffer;
   private keys!: PeriodicWave;
   private reed!: PeriodicWave;
-  private readonly pad: { pitch: AudioParam; wobble: AudioParam; volume: AudioParam }[] = [];
+  private readonly padBanks: { gain: GainNode; voices: PadVoice[] }[] = [];
+  private padFilter!: BiquadFilterNode;
+  private ambienceGain!: GainNode;
+  private ambienceFilter!: BiquadFilterNode;
   private machineGain!: GainNode;
   private machinePan!: StereoPannerNode;
   private muted = false;
+  private musicVolume = 1;
+  private sfxVolume = 1;
   private mood = 0.5;
+  private waterAmount = 0;
+  private sanctuary = false;
+  private chord = 0;
+  private activeBank = 0;
+  private nextChord = 0;
   private scoreTimer: number | null = null;
   private nextPhrase = 0;
   private phrase = 0;
@@ -53,6 +94,7 @@ export class AudioManager {
   public start(): void {
     if (this.muted) return;
     if (!this.ctx) {
+      if (navigator.userActivation?.hasBeenActive === false) return;
       const Context = window.AudioContext ||
         (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!Context) return;
@@ -87,6 +129,8 @@ export class AudioManager {
       }
       this.room.buffer = impulse;
       this.room.connect(this.master);
+      this.music = this.createBus(this.createTapeDelay(ctx), this.musicVolume);
+      this.sfx = this.createBus(this.master, this.sfxVolume);
       this.keys = ctx.createPeriodicWave(new Float32Array(6), Float32Array.of(0, 1, 0.27, 0.24, 0.04, 0.13));
       this.reed = ctx.createPeriodicWave(new Float32Array(5), Float32Array.of(0, 1, 0.23, 0.17, 0.04));
       this.startBeds(ctx);
@@ -97,12 +141,25 @@ export class AudioManager {
     if (ctx.state === 'running') {
       this.runScore();
     } else {
-      ctx.resume().then(() => this.runScore()).catch(() => {});
+      ctx.resume().then(() => {
+        if (this.ctx === ctx) this.runScore();
+      }).catch(() => {});
     }
   }
 
-  public toggleMute(): boolean {
-    this.muted = !this.muted;
+  public setMusicVolume(value: number): void {
+    this.musicVolume = unit(value);
+    if (this.ctx) this.setBusVolume(this.music, this.musicVolume);
+  }
+
+  public setSfxVolume(value: number): void {
+    this.sfxVolume = unit(value);
+    if (this.ctx) this.setBusVolume(this.sfx, this.sfxVolume);
+  }
+
+  public setMuted(muted: boolean): void {
+    if (this.muted === muted) return;
+    this.muted = muted;
     const ctx = this.ctx;
     if (ctx) {
       this.master.gain.setTargetAtTime(this.muted ? 0 : MASTER_LEVEL, ctx.currentTime, 0.06);
@@ -110,27 +167,118 @@ export class AudioManager {
     if (this.muted) {
       this.stopScoreTimer();
       this.nearMachineSince = null;
-    } else {
-      this.start();
-      this.playAction('rotate');
+    } else if (ctx?.state === 'running') {
+      this.runScore();
     }
+  }
+
+  public toggleMute(): boolean {
+    this.setMuted(!this.muted);
+    if (!this.muted) this.playAction('rotate');
     return this.muted;
   }
 
   public setMood(mood: number): void {
-    this.mood = mood;
+    this.mood = unit(mood);
     const ctx = this.ctx;
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.pad.forEach(({ pitch, wobble, volume }, i) => {
-      pitch.setTargetAtTime(NIGHT_DETUNE[i] * mood ** 2, now, 0.7);
-      wobble.setTargetAtTime(1.6 + 8 * mood ** 2, now, 0.9);
-      volume.setTargetAtTime(PAD_LEVEL[i] * (1 + (i === 0 ? 0.55 : -0.18) * mood), now, 1);
+    const darkness = this.mood ** 2;
+    this.padFilter.frequency.setTargetAtTime(2450 - 1650 * darkness, now, 1.25);
+    for (const { voices } of this.padBanks) {
+      voices.forEach(({ pitch, wobble, volume }, i) => {
+        pitch.setTargetAtTime(NIGHT_DETUNE[i] * darkness, now, 0.7);
+        wobble.setTargetAtTime(1.6 + 8 * darkness, now, 0.9);
+        volume.setTargetAtTime(PAD_LEVEL[i] * (1 + (i === 0 ? 0.55 : -0.18) * this.mood), now, 1);
+      });
+    }
+    this.updateAmbience();
+  }
+
+  public setWaterAmount(amount: number): void {
+    const water = unit(amount);
+    if (water === this.waterAmount) return;
+    this.waterAmount = water;
+    this.updateAmbience();
+  }
+
+  public setSanctuaryPresent(present: boolean): void {
+    if (present === this.sanctuary) return;
+    this.sanctuary = present;
+    this.updateAmbience();
+  }
+
+  private createBus(dryOutput: AudioNode, volume: number): MixBus {
+    const ctx = this.ctx!;
+    const dry = ctx.createGain();
+    const wet = ctx.createGain();
+    dry.gain.value = wet.gain.value = volume;
+    dry.connect(dryOutput);
+    wet.connect(this.room);
+    return { dry, wet };
+  }
+
+  private setBusVolume(bus: MixBus, volume: number): void {
+    const now = this.ctx!.currentTime;
+    // Keep the dry signal and its reverb send at the same relative level.
+    bus.dry.gain.setTargetAtTime(volume, now, 0.035);
+    bus.wet.gain.setTargetAtTime(volume, now, 0.035);
+  }
+
+  private createTapeDelay(ctx: AudioContext): ChannelSplitterNode {
+    const splitter = ctx.createChannelSplitter(2);
+    const merger = ctx.createChannelMerger(2);
+    const flutter = ctx.createOscillator();
+    flutter.frequency.value = TAPE_RATE;
+    TAPE_DELAY.forEach((time, side) => {
+      const delay = ctx.createDelay(0.03);
+      delay.delayTime.value = time;
+      const depth = ctx.createGain();
+      depth.gain.value = side === 0 ? TAPE_DEPTH : -TAPE_DEPTH;
+      flutter.connect(depth).connect(delay.delayTime);
+      splitter.connect(delay, side);
+      delay.connect(merger, 0, side);
     });
+    flutter.start();
+    merger.connect(this.master);
+    return splitter;
   }
 
   private startBeds(ctx: AudioContext): void {
-    PAD_NOTES.forEach((note, i) => {
+    this.padFilter = ctx.createBiquadFilter();
+    this.padFilter.type = 'lowpass';
+    this.padFilter.Q.value = LOWPASS_Q;
+    this.padFilter.frequency.value = 2450 - 1650 * this.mood ** 2;
+    this.modulate(ctx, this.padFilter.frequency, PAD_FILTER_RATE, PAD_FILTER_DEPTH);
+    this.connect(this.padFilter, null, 0.32, this.music);
+    this.padBanks.push(this.createPadBank(ctx, 1), this.createPadBank(ctx, 0));
+    this.chord = this.activeBank = 0;
+    this.nextChord = ctx.currentTime + CHORD_INTERVAL;
+    this.startAmbience(ctx);
+    this.setMood(this.mood);
+
+    this.machineGain = ctx.createGain();
+    this.machineGain.gain.value = 0;
+    this.machinePan = ctx.createStereoPanner();
+    this.machineGain.connect(this.machinePan).connect(this.sfx.dry);
+    const hum = ctx.createOscillator();
+    hum.setPeriodicWave(this.reed);
+    hum.frequency.value = 50;
+    const flutter = ctx.createOscillator();
+    flutter.frequency.value = 2.6;
+    const depth = ctx.createGain();
+    depth.gain.value = 13;
+    flutter.connect(depth).connect(hum.detune);
+    hum.connect(this.machineGain);
+    hum.start();
+    flutter.start();
+  }
+
+  private createPadBank(ctx: AudioContext, level: number): { gain: GainNode; voices: PadVoice[] } {
+    const bank = ctx.createGain();
+    bank.gain.value = level;
+    bank.connect(this.padFilter);
+    const voices = PAD_NOTES.map((note, i) => {
       const oscillator = ctx.createOscillator();
       oscillator.setPeriodicWave(this.reed);
       oscillator.frequency.value = hz(note);
@@ -145,36 +293,75 @@ export class AudioManager {
       const breathDepth = ctx.createGain();
       breathDepth.gain.value = PAD_LEVEL[i] * 0.22;
       breath.connect(breathDepth).connect(gain.gain);
-      oscillator.connect(gain);
-      this.connect(gain, PAD_PAN[i], 0.32);
-      this.pad.push({ pitch: oscillator.detune, wobble: depth.gain, volume: gain.gain });
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = PAD_PAN[i];
+      oscillator.connect(gain).connect(panner).connect(bank);
       oscillator.start();
       drift.start();
       breath.start(ctx.currentTime + 0.5);
+      return { frequency: oscillator.frequency, pitch: oscillator.detune, wobble: depth.gain, volume: gain.gain };
     });
-    this.setMood(this.mood);
+    return { gain: bank, voices };
+  }
 
-    this.machineGain = ctx.createGain();
-    this.machineGain.gain.value = 0;
-    this.machinePan = ctx.createStereoPanner();
-    this.machineGain.connect(this.machinePan).connect(this.master);
-    const hum = ctx.createOscillator();
-    hum.setPeriodicWave(this.reed);
-    hum.frequency.value = 50;
-    const flutter = ctx.createOscillator();
-    flutter.frequency.value = 2.6;
+  private advanceChord(at: number): void {
+    const outgoing = this.padBanks[this.activeBank].gain.gain;
+    this.activeBank = 1 - this.activeBank;
+    this.chord = (this.chord + 1) % PAD_CHORDS.length;
+    const incoming = this.padBanks[this.activeBank];
+    incoming.voices.forEach(({ frequency }, i) => frequency.setValueAtTime(hz(PAD_CHORDS[this.chord][i]), at));
+    // Retune the silent bank before bringing it up to avoid pitch glides.
+    outgoing.setValueAtTime(1, at).linearRampToValueAtTime(0, at + CHORD_FADE);
+    incoming.gain.gain.setValueAtTime(0, at).linearRampToValueAtTime(1, at + CHORD_FADE);
+    this.nextChord = at + CHORD_INTERVAL;
+  }
+
+  private modulate(ctx: AudioContext, param: AudioParam, rate: number, amount: number): void {
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = rate;
     const depth = ctx.createGain();
-    depth.gain.value = 13;
-    flutter.connect(depth).connect(hum.detune);
-    hum.connect(this.machineGain);
-    hum.start();
-    flutter.start();
+    depth.gain.value = amount;
+    lfo.connect(depth).connect(param);
+    lfo.start();
+  }
+
+  private startAmbience(ctx: AudioContext): void {
+    const buffer = ctx.createBuffer(1, 7 * ctx.sampleRate, ctx.sampleRate);
+    const noise = buffer.getChannelData(0);
+    const fade = 0.035 * ctx.sampleRate;
+    let brown = 0;
+    for (let i = 0; i < noise.length; i++) {
+      brown = 0.985 * brown + 0.036 * (Math.random() * 2 - 1);
+      noise[i] = brown * Math.min(1, i / fade, (noise.length - 1 - i) / fade);
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    this.ambienceFilter = ctx.createBiquadFilter();
+    this.ambienceFilter.type = 'lowpass';
+    this.ambienceFilter.Q.value = LOWPASS_Q;
+    this.modulate(ctx, this.ambienceFilter.frequency, AMBIENCE_FILTER_RATE, 65);
+    this.ambienceGain = ctx.createGain();
+    this.ambienceGain.gain.value = 0;
+    source.connect(this.ambienceFilter).connect(this.ambienceGain);
+    this.connect(this.ambienceGain, 0, 0.18, this.music);
+    source.start();
+  }
+
+  private updateAmbience(): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const cutoff = 420 + 1060 * this.waterAmount + (this.sanctuary ? 150 : 0) - 110 * this.mood ** 2;
+    this.ambienceFilter.frequency.setTargetAtTime(cutoff, now, 1.2);
+    this.ambienceGain.gain.setTargetAtTime(AMBIENCE_LEVEL + WATER_LEVEL * this.waterAmount, now, 1.2);
   }
 
   private runScore(): void {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running' || this.muted || this.scoreTimer !== null) return;
     const now = ctx.currentTime;
+    if (now + 0.12 >= this.nextChord) this.advanceChord(Math.max(now + 0.018, this.nextChord));
     if (now + 0.12 >= this.nextPhrase) {
       const at = Math.max(now + 0.018, this.nextPhrase);
       const notes = MOTIFS[this.phrase++ % MOTIFS.length];
@@ -182,9 +369,9 @@ export class AudioManager {
       notes.forEach((note, i) => {
         const when = at + [0, 0.67, 1.64][i];
         const pan = [0.18, -0.38, 0.28][i];
-        this.key(when, note, 0.067 * (1 - dark), pan, 0.19 + dark);
-        this.key(when, note - 12, 0.073 * dark, -pan, 1.2);
-        this.key(when + 0.32, note - 12, 0.027 * (0.25 + 0.75 * this.mood), -pan, 0.85);
+        this.key(when, note, 0.067 * (1 - dark), pan, 0.19 + dark, this.music);
+        this.key(when, note - 12, 0.073 * dark, -pan, 1.2, this.music);
+        this.key(when + 0.32, note - 12, 0.027 * (0.25 + 0.75 * this.mood), -pan, 0.85, this.music);
       });
       this.nextPhrase = at + 14 + Math.random() * 5;
     }
@@ -314,6 +501,32 @@ export class AudioManager {
         this.grain(at, 3200, 440, 2.3, 0.24, 0.16, room);
         this.key(at + 0.055, 69, 0.09, -0.16, 0.9);
         break;
+      case 'park_carousel':
+        [69, 73, 78].forEach((note, i) => {
+          this.tone(at + 0.087 * i, {
+            frequency: hz(note), level: 0.078 - 0.012 * i, duration: 0.38,
+            wave: this.keys, pan: -0.22 + 0.22 * i, room
+          });
+        });
+        break;
+      case 'park_coaster':
+        for (let i = 0; i < 3; i++) {
+          this.grain(at + 0.039 * i, 950, 410, 1.5, 0.075 - 0.014 * i, 0.089, room);
+        }
+        this.tone(at, { frequency: hz(50), level: 0.045, duration: 0.21, wave: 'triangle', room });
+        break;
+      case 'park_ferris_wheel':
+      case 'park_ferris_wheel_large':
+        this.tone(at, { frequency: hz(type.endsWith('_large') ? 45 : 50), level: 0.11,
+          duration: 0.54, attack: 0.045, wave: 'triangle', room });
+        break;
+      case 'park_teacups':
+      case 'park_swing_ride': {
+        const note = type === 'park_teacups' ? 76 : 81;
+        this.tone(at, { frequency: hz(note), level: 0.077, duration: 0.47, wave: this.keys, room });
+        this.tone(at, { frequency: hz(note + 12), level: 0.029, duration: 0.16, room });
+        break;
+      }
       default:
         this.grain(at, 2320, 1200, 1.7, 0.24, 0.072, room * 0.66);
         this.tone(at, { frequency: 183 * pitch, level: 0.26, duration: 0.17, room });
@@ -333,15 +546,15 @@ export class AudioManager {
     });
   }
 
-  private key(at: number, note: number, level: number, pan: number, drift: number): void {
+  private key(at: number, note: number, level: number, pan: number, drift: number, bus = this.sfx): void {
     if (level <= FLOOR) return;
     this.tone(at, {
       frequency: hz(note), level, duration: 3.25, attack: 0.027,
       wave: this.keys, pan, room: 0.85, drift
-    });
+    }, bus);
   }
 
-  private tone(at: number, voice: Voice): void {
+  private tone(at: number, voice: Voice, bus = this.sfx): void {
     const ctx = this.ctx!;
     const end = at + voice.duration;
     const oscillator = ctx.createOscillator();
@@ -369,7 +582,7 @@ export class AudioManager {
       drift.start(at);
       drift.stop(end);
     }
-    oscillator.onended = this.connect(envelope, voice.pan ?? 0, voice.room ?? 0);
+    oscillator.onended = this.connect(envelope, voice.pan ?? 0, voice.room ?? 0, bus);
     oscillator.start(at);
     oscillator.stop(end);
   }
@@ -397,19 +610,24 @@ export class AudioManager {
     return envelope;
   }
 
-  private connect(source: AudioNode, pan: number, room: number): () => void {
+  private connect(source: AudioNode, pan: number | null, room: number, bus = this.sfx): () => void {
     const ctx = this.ctx!;
-    const position = ctx.createStereoPanner();
-    position.pan.value = pan;
-    source.connect(position).connect(this.master);
+    let position: StereoPannerNode | undefined;
+    if (pan !== null) {
+      position = ctx.createStereoPanner();
+      position.pan.value = pan;
+      source.connect(position);
+    }
+    const output = position ?? source;
+    output.connect(bus.dry);
     const send = room > 0 ? ctx.createGain() : null;
     if (send) {
       send.gain.value = room;
-      position.connect(send).connect(this.room);
+      output.connect(send).connect(bus.wet);
     }
     return () => {
       source.disconnect();
-      position.disconnect();
+      position?.disconnect();
       send?.disconnect();
     };
   }
@@ -425,7 +643,7 @@ export class AudioManager {
     this.stopScoreTimer();
     const ctx = this.ctx;
     this.ctx = null;
-    this.pad.length = 0;
+    this.padBanks.length = 0;
     ctx?.close().catch(() => {});
   }
 }

@@ -8,13 +8,12 @@ import {
 } from './builtKit';
 
 /*
- * Surreal-Test Achterbahn (`park_coaster`, 4×3), built like the city:
- * "Turmbahn". A figure eight around a gate tower in house style: the track
+ * The original "Turmbahn" (`park_coaster`, 4×3) is a figure eight around a
+ * gate tower in house style: the track
  * leaves a roofed station on the west side, dips through the tower's ground
  * arch, climbs the east loop to its summit and drops back through the open
  * upper storey of the same tower. A level stucco track beam in the house
  * colours with a cream cap rests on plain square pillars; little stucco cars.
- * Replaces the "Portalbahn" (surrealCoaster.ts, kept as it was).
  */
 
 export function buildBuiltCoaster(seed: number, _level = 1, _ctx?: AdjacencyContext): THREE.Group {

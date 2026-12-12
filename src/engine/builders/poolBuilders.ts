@@ -161,6 +161,7 @@ export function buildPoolBasin(seed: number, _level: number, ctx?: AdjacencyCont
   const x0 = exposed(3) ? -0.5 + WALL_T : -0.5, x1 = exposed(1) ? 0.5 - WALL_T : 0.5;
   const z0 = exposed(0) ? -0.5 + WALL_T : -0.5, z1 = exposed(2) ? 0.5 - WALL_T : 0.5;
   const water = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0), poolBasinWaterMaterial());
+  water.userData.waterSurface = true;
   water.rotation.x = -Math.PI / 2;
   water.position.set((x0 + x1) / 2, POOL_WATER_Y, (z0 + z1) / 2);
   water.userData.noAO = true;

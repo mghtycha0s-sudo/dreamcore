@@ -1,0 +1,529 @@
+{
+  "url": "http://localhost:5173/",
+  "viewport": {
+    "width": 1902,
+    "height": 852
+  },
+  "chrome": "158.0.8127.109",
+  "settings": {
+    "gridMode": "auto",
+    "bloom": false,
+    "mist": false,
+    "options": {
+      "colorDrift": true,
+      "prismLight": true,
+      "vignette": true,
+      "surrealRedesign": true,
+      "dayGlow": false,
+      "lightRays": false,
+      "dreamGrade": false,
+      "contactShadows": true,
+      "antialias": true
+    }
+  },
+  "warmupMs": 3000,
+  "sampleMs": 9000,
+  "tests": [
+    {
+      "name": "gold",
+      "preset": "river",
+      "camera": [
+        0.5,
+        0.2,
+        0.5,
+        1.35
+      ],
+      "atmosphere": {
+        "timeOfDay": 0.5,
+        "windStrength": 0.9
+      },
+      "buildings": 192,
+      "options": {
+        "dayGlow": false,
+        "antialias": true,
+        "contactShadows": true,
+        "vignette": true,
+        "dreamGrade": false,
+        "lightRays": false,
+        "colorDrift": true,
+        "prismLight": true,
+        "surrealRedesign": true
+      },
+      "bloom": false,
+      "mist": false,
+      "elapsedMs": 9011.300000000001,
+      "frames": 522,
+      "fps": 57.93,
+      "frameMs": {
+        "min": 16,
+        "median": 16.7,
+        "p95": 16.9,
+        "max": 333.1
+      },
+      "calls": {
+        "min": 127,
+        "median": 131,
+        "p95": 143,
+        "max": 143
+      },
+      "triangles": {
+        "min": 356537,
+        "median": 360089,
+        "p95": 500365,
+        "max": 500365
+      },
+      "cameraPosition": [
+        -38.75981830489455,
+        39.459818304894554,
+        39.75981830489456
+      ],
+      "target": [
+        0.5,
+        0.2,
+        0.5
+      ],
+      "zoom": 1.35
+    },
+    {
+      "name": "daemmerung",
+      "preset": "river",
+      "camera": [
+        0.5,
+        0.2,
+        0.5,
+        1.35
+      ],
+      "atmosphere": {
+        "timeOfDay": 0.75,
+        "windStrength": 0.9
+      },
+      "buildings": 192,
+      "options": {
+        "dayGlow": false,
+        "antialias": true,
+        "contactShadows": true,
+        "vignette": true,
+        "dreamGrade": false,
+        "lightRays": false,
+        "colorDrift": true,
+        "prismLight": true,
+        "surrealRedesign": true
+      },
+      "bloom": true,
+      "mist": true,
+      "elapsedMs": 9011.7,
+      "frames": 541,
+      "fps": 60.03,
+      "frameMs": {
+        "min": 16.299999999999272,
+        "median": 16.7,
+        "p95": 16.9,
+        "max": 17
+      },
+      "calls": {
+        "min": 145,
+        "median": 145,
+        "p95": 157,
+        "max": 157
+      },
+      "triangles": {
+        "min": 360103,
+        "median": 361287,
+        "p95": 500379,
+        "max": 502155
+      },
+      "cameraPosition": [
+        -38.75981830489455,
+        39.459818304894554,
+        39.75981830489456
+      ],
+      "target": [
+        0.5,
+        0.2,
+        0.5
+      ],
+      "zoom": 1.35
+    },
+    {
+      "name": "bruecke",
+      "preset": "river",
+      "camera": [
+        3,
+        0,
+        1,
+        3.55
+      ],
+      "atmosphere": {
+        "timeOfDay": 0.75,
+        "windStrength": 0.9
+      },
+      "buildings": 192,
+      "options": {
+        "dayGlow": false,
+        "antialias": true,
+        "contactShadows": true,
+        "vignette": true,
+        "dreamGrade": false,
+        "lightRays": false,
+        "colorDrift": true,
+        "prismLight": true,
+        "surrealRedesign": true
+      },
+      "bloom": true,
+      "mist": true,
+      "elapsedMs": 9011.599999999999,
+      "frames": 541,
+      "fps": 60.03,
+      "frameMs": {
+        "min": 15.799999999995634,
+        "median": 16.7,
+        "p95": 16.9,
+        "max": 17.1
+      },
+      "calls": {
+        "min": 107,
+        "median": 107,
+        "p95": 119,
+        "max": 119
+      },
+      "triangles": {
+        "min": 247361,
+        "median": 247457,
+        "p95": 388325,
+        "max": 388325
+      },
+      "cameraPosition": [
+        -36.25981830489455,
+        39.25981830489455,
+        40.25981830489456
+      ],
+      "target": [
+        3,
+        0,
+        1
+      ],
+      "zoom": 3.55
+    }
+  ],
+  "photos": [
+    {
+      "name": "morgen",
+      "preset": "river",
+      "camera": [
+        0.5,
+        0.2,
+        0.5,
+        1.35
+      ],
+      "atmosphere": {
+        "timeOfDay": 0,
+        "windStrength": 0.9
+      },
+      "buildings": 192,
+      "options": {
+        "dayGlow": false,
+        "antialias": true,
+        "contactShadows": true,
+        "vignette": true,
+        "dreamGrade": false,
+        "lightRays": false,
+        "colorDrift": true,
+        "prismLight": true,
+        "surrealRedesign": true
+      },
+      "bloom": false,
+      "mist": false
+    },
+    {
+      "name": "tag",
+      "preset": "river",
+      "camera": [
+        0.5,
+        0.2,
+        0.5,
+        1.35
+      ],
+      "atmosphere": {
+        "timeOfDay": 0.25,
+        "windStrength": 0.9
+      },
+      "buildings": 192,
+      "options": {
+        "dayGlow": false,
+        "antialias": true,
+        "contactShadows": true,
+        "vignette": true,
+        "dreamGrade": false,
+        "lightRays": false,
+        "colorDrift": true,
+        "prismLight": true,
+        "surrealRedesign": true
+      },
+      "bloom": false,
+      "mist": false
+    },
+    {
+      "name": "gold",
+      "preset": "river",
+      "camera": [
+        0.5,
+        0.2,
+        0.5,
+        1.35
+      ],
+      "atmosphere": {
+        "timeOfDay": 0.5,
+        "windStrength": 0.9
+      },
+      "buildings": 192,
+      "options": {
+        "dayGlow": false,
+        "antialias": true,
+        "contactShadows": true,
+        "vignette": true,
+        "dreamGrade": false,
+        "lightRays": false,
+        "colorDrift": true,
+        "prismLight": true,
+        "surrealRedesign": true
+      },
+      "bloom": false,
+      "mist": false
+    },
+    {
+      "name": "daemmerung",
+      "preset": "river",
+      "camera": [
+        0.5,
+        0.2,
+        0.5,
+        1.35
+      ],
+      "atmosphere": {
+        "timeOfDay": 0.75,
+        "windStrength": 0.9
+      },
+      "buildings": 192,
+      "options": {
+        "dayGlow": false,
+        "antialias": true,
+        "contactShadows": true,
+        "vignette": true,
+        "dreamGrade": false,
+        "lightRays": false,
+        "colorDrift": true,
+        "prismLight": true,
+        "surrealRedesign": true
+      },
+      "bloom": false,
+      "mist": false
+    },
+    {
+      "name": "nacht",
+      "preset": "river",
+      "camera": [
+        0.5,
+        0.2,
+        0.5,
+        1.35
+      ],
+      "atmosphere": {
+        "timeOfDay": 1,
+        "windStrength": 0.9
+      },
+      "buildings": 192,
+      "options": {
+        "dayGlow": false,
+        "antialias": true,
+        "contactShadows": true,
+        "vignette": true,
+        "dreamGrade": false,
+        "lightRays": false,
+        "colorDrift": true,
+        "prismLight": true,
+        "surrealRedesign": true
+      },
+      "bloom": false,
+      "mist": false
+    },
+    {
+      "name": "daemmerung-nebel-bloom",
+      "preset": "river",
+      "camera": [
+        0.5,
+        0.2,
+        0.5,
+        1.35
+      ],
+      "atmosphere": {
+        "timeOfDay": 0.75,
+        "windStrength": 0.9
+      },
+      "buildings": 192,
+      "options": {
+        "dayGlow": false,
+        "antialias": true,
+        "contactShadows": true,
+        "vignette": true,
+        "dreamGrade": false,
+        "lightRays": false,
+        "colorDrift": true,
+        "prismLight": true,
+        "surrealRedesign": true
+      },
+      "bloom": true,
+      "mist": true
+    },
+    {
+      "name": "bruecke",
+      "preset": "river",
+      "camera": [
+        3,
+        0,
+        1,
+        3.55
+      ],
+      "atmosphere": {
+        "timeOfDay": 0.75,
+        "windStrength": 0.9
+      },
+      "buildings": 192,
+      "options": {
+        "dayGlow": false,
+        "antialias": true,
+        "contactShadows": true,
+        "vignette": true,
+        "dreamGrade": false,
+        "lightRays": false,
+        "colorDrift": true,
+        "prismLight": true,
+        "surrealRedesign": true
+      },
+      "bloom": true,
+      "mist": true
+    },
+    {
+      "name": "becken",
+      "preset": "river",
+      "camera": [
+        -10.5,
+        0,
+        10,
+        3.55
+      ],
+      "atmosphere": {
+        "timeOfDay": 1,
+        "windStrength": 0.9
+      },
+      "buildings": 192,
+      "options": {
+        "dayGlow": false,
+        "antialias": true,
+        "contactShadows": true,
+        "vignette": true,
+        "dreamGrade": false,
+        "lightRays": false,
+        "colorDrift": true,
+        "prismLight": true,
+        "surrealRedesign": true
+      },
+      "bloom": true,
+      "mist": true
+    },
+    {
+      "name": "terrasse",
+      "preset": "river",
+      "camera": [
+        -10,
+        0,
+        -17,
+        3.5
+      ],
+      "atmosphere": {
+        "timeOfDay": 0.5,
+        "windStrength": 0.9
+      },
+      "buildings": 192,
+      "options": {
+        "dayGlow": false,
+        "antialias": true,
+        "contactShadows": true,
+        "vignette": true,
+        "dreamGrade": false,
+        "lightRays": false,
+        "colorDrift": true,
+        "prismLight": true,
+        "surrealRedesign": true
+      },
+      "bloom": false,
+      "mist": false
+    },
+    {
+      "name": "bergtal",
+      "preset": "mountains",
+      "camera": [
+        -10,
+        0,
+        0,
+        2.4
+      ],
+      "atmosphere": {
+        "timeOfDay": 0.25,
+        "windStrength": 0.9
+      },
+      "buildings": 0,
+      "options": {
+        "dayGlow": false,
+        "antialias": true,
+        "contactShadows": true,
+        "vignette": true,
+        "dreamGrade": false,
+        "lightRays": false,
+        "colorDrift": true,
+        "prismLight": true,
+        "surrealRedesign": true
+      },
+      "bloom": true,
+      "mist": true
+    },
+    {
+      "name": "seeufer",
+      "preset": "lakes",
+      "camera": [
+        8,
+        0,
+        -12,
+        2.1
+      ],
+      "atmosphere": {
+        "timeOfDay": 0.75,
+        "windStrength": 0.9
+      },
+      "buildings": 0,
+      "options": {
+        "dayGlow": false,
+        "antialias": true,
+        "contactShadows": true,
+        "vignette": true,
+        "dreamGrade": false,
+        "lightRays": false,
+        "colorDrift": true,
+        "prismLight": true,
+        "surrealRedesign": true
+      },
+      "bloom": true,
+      "mist": true
+    }
+  ],
+  "warnings": [
+    "THREE.WebGLProgram: Program Info Log: (198,12-86): warning X3595: gradient instruction used in a loop with varying iteration; partial derivatives may have undefined value\n(198,12-86): warning X3595: gradient instruction used in a loop with varying iteration; partial derivatives may have undefined value\n(419,1): warning X4000: use of potentially uninitialized variable (f_ApplyFXAA)",
+    "THREE.WebGLProgram: Program Info Log: (70,12-86): warning X3595: gradient instruction used in a loop with varying iteration; partial derivatives may have undefined value\n(70,12-86): warning X3595: gradient instruction used in a loop with varying iteration; partial derivatives may have undefined value\n(70,12-86): warning X3595: gradient instruction used in a loop with varying iteration; partial derivatives may have undefined value"
+  ],
+  "errors": [],
+  "device": {
+    "renderer": "ANGLE (NVIDIA, NVIDIA Quadro T1000 (0x00001FB9) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "dpr": 1,
+    "width": 1902,
+    "height": 852
+  }
+}

@@ -2,9 +2,8 @@ import type { BuildingDefinition } from './buildingRegistry';
 import { setSurrealFlag, surrealMode } from './surrealFlag';
 import { buildBuiltCarousel } from './builders/surreal/builtCarousel';
 import { buildSurrealChapel } from './builders/surreal/surrealChapel';
-import { buildBuiltCoaster } from './builders/surreal/builtCoaster';
+import { buildSurrealCoaster } from './builders/surreal/surrealCoaster';
 import { buildPlainWaterColumn } from './builders/liminalBuilders';
-import { buildBuiltFerrisWheel, buildBuiltGrandFerrisWheel } from './builders/surreal/builtFerrisWheel';
 import { buildBuiltTeacups } from './builders/surreal/builtTeacups';
 import { buildBuiltSwingRide } from './builders/surreal/builtSwingRide';
 
@@ -18,16 +17,15 @@ import { buildBuiltSwingRide } from './builders/surreal/builtSwingRide';
 type BuildMesh = BuildingDefinition['buildMesh'];
 
 const REDESIGNS: Record<string, BuildMesh> = {
-  // "Terrassenbahn", built like the houses (the mystical "Portalbahn" stays in surrealCoaster.ts)
-  park_coaster: buildBuiltCoaster,
+  park_coaster: buildSurrealCoaster,
   // Built like the houses; the mystical versions stay in surrealCarousel/-Teacups/-SwingRide.ts
   park_carousel: buildBuiltCarousel,
   dream_chapel: buildSurrealChapel,
   // The water column without its cloud (the lighthouse is its own building now)
   water_column: buildPlainWaterColumn,
-  // "Bogenrad", built like the houses (the mystical "Mondrad" stays in surrealFerrisWheel.ts)
-  park_ferris_wheel: buildBuiltFerrisWheel,
-  park_ferris_wheel_large: buildBuiltGrandFerrisWheel,
+  // Riesenrad: the original in both views (user's choice). Blütenrad and Ufer-Rad
+  // are their own buildings. Studies kept as files: "Lichterrad" (lightFerrisWheel.ts),
+  // "Laternenrad" (lanternWheel.ts), "Bogenrad" (builtFerrisWheel.ts), "Mondrad" (surrealFerrisWheel.ts)
   park_teacups: buildBuiltTeacups,
   park_swing_ride: buildBuiltSwingRide
 };
@@ -43,7 +41,13 @@ export function redesignActive(type: string): boolean {
   return surrealMode() && type in REDESIGNS;
 }
 
-/** The builder to use for a definition in the current mode. */
-export function meshBuilder(def: BuildingDefinition): BuildMesh {
+/**
+ * The builder to use for a definition in the current mode. A design picked in
+ * the build menu wins in both views; buildings without one keep the old A/B
+ * behaviour.
+ */
+export function meshBuilder(def: BuildingDefinition, design?: string): BuildMesh {
+  const chosen = design ? def.designs?.find(d => d.id === design) : undefined;
+  if (chosen) return chosen.buildMesh;
   return (surrealMode() && REDESIGNS[def.id]) || def.buildMesh;
 }

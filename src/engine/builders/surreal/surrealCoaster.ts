@@ -1,53 +1,43 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { AdjacencyContext } from '../../AdjacencyResolver';
 import { addSeat } from '../../seats';
 import { StaticGeometryBatcher } from '../buildingBuilders';
-import { MYSTIC_STYLES, calmGlow, mysticGold, pearlOrb, ribbedObelisk, satin, stoneOf, veilMaterial } from './mysticKit';
+import { annulus } from './builtKit';
+import { MYSTIC_STYLES, UP, box, calmGlow, cylinder, mysticGold, pearlOrb, satin, stoneOf } from './mysticKit';
 
 /*
- * Surreal-Test redesign of the Achterbahn (`park_coaster`, 4×3): "Portalbahn",
- * a floating monorail with a quiet, ritual air. One smooth dusk-rose rail with
- * a gold thread hangs in the air; slim ribbed pylons in the style of the
- * Spire-Turm stand beneath it but stop short, a small light floating in the
- * gap. Glass orbs carry the riders through stone-and-gold portals whose inner
- * veil shimmers softly. Same family as the Mondrad (mysticKit). The train
- * docks at a floating stone slab on the south edge, like the original, so
- * Träumer board the same way.
+ * Ringbahn: three open, floating gates mark the climb, descent and return.
+ * The track and its capsule cars share arc-length coordinates and banking.
  */
-
-const UP = new THREE.Vector3(0, 1, 0);
-function setMotion(group: THREE.Group, update: (elapsed: number) => void): void {
-  group.userData.animateRide = update;
-  update(0);
-}
 
 export function buildSurrealCoaster(seed: number, _level = 1, _ctx?: AdjacencyContext): THREE.Group {
   const root = new THREE.Group();
   const batch = new StaticGeometryBatcher();
   const style = MYSTIC_STYLES[seed % MYSTIC_STYLES.length];
-  const rail = satin(style.deep);
-  const stone = stoneOf(style.stone), rib = stoneOf(style.rib);
+  const rail = satin(0xab5f72);
+  const frame = satin(0xbd8790);
+  const stone = stoneOf(style.stone), ivory = stoneOf(0xf5dfcd);
   const gold = mysticGold();
-  const light = calmGlow(style.glow);
-  const summit = 2.05 + (seed % 3) * 0.18;
+  const light = calmGlow(0xffe6bc);
+  const summit = 1.91 + (seed % 3) * 0.09;
 
-  // Same footprint and docking side as the original: the train waits along
-  // the south edge (+z) heading west, then loops round two soft hills
+  // The straight along the south side straddles the loop seam at the station.
   const path = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.30, 0.36, 0.92),
-    new THREE.Vector3(-0.70, 0.38, 0.95),
-    new THREE.Vector3(-1.45, 0.57, 0.70),
-    new THREE.Vector3(-1.72, 0.94, 0.05),
-    new THREE.Vector3(-1.50, 1.48, -0.70),
-    new THREE.Vector3(-0.70, summit, -1.00),
-    new THREE.Vector3(0.25, 1.52, -1.05),
-    new THREE.Vector3(0.95, 0.82, -0.95),
-    new THREE.Vector3(1.55, 0.76, -0.52),
-    new THREE.Vector3(1.72, 1.18, 0.06),
-    new THREE.Vector3(1.50, 0.98, 0.72),
-    new THREE.Vector3(0.95, 0.44, 0.93)
+    new THREE.Vector3(0.27, 0.34, 0.78),
+    new THREE.Vector3(-0.48, 0.34, 0.78),
+    new THREE.Vector3(-1.13, 0.52, 0.72),
+    new THREE.Vector3(-1.58, 0.89, 0.24),
+    new THREE.Vector3(-1.63, 1.48, -0.40),
+    new THREE.Vector3(-1.16, summit, -0.90),
+    new THREE.Vector3(-0.33, summit - 0.11, -0.96),
+    new THREE.Vector3(0.40, 1.12, -0.75),
+    new THREE.Vector3(1.03, 0.68, -0.65),
+    new THREE.Vector3(1.53, 0.90, -0.50),
+    new THREE.Vector3(1.69, 1.27, -0.04),
+    new THREE.Vector3(1.50, 0.91, 0.53),
+    new THREE.Vector3(0.94, 0.34, 0.78)
   ], true, 'centripetal');
+  path.arcLengthDivisions = 480;
   const length = path.getLength();
 
   // Banking: lean into the curves by the horizontal turn rate, smoothed
@@ -79,90 +69,73 @@ export function buildSurrealCoaster(seed: number, _level = 1, _ctx?: AdjacencyCo
     up.applyAxisAngle(tangent, roll);
   };
   const basis = new THREE.Matrix4();
+  const railRadius = 0.072;
+
+  // A rose-coloured track spine with two pale running edges.
+  batch.add(rail, new THREE.TubeGeometry(path, 200, railRadius, 10, true));
+  for (const side of [-1, 1]) {
+    const edge = new THREE.CatmullRomCurve3(Array.from({ length: 120 }, (_, i) => {
+      const u = i / 120;
+      axesAt(u);
+      return path.getPointAt(u).addScaledVector(right, side * 0.056).addScaledVector(up, 0.046);
+    }), true);
+    batch.add(gold, new THREE.TubeGeometry(edge, 200, 0.016, 6, true));
+  }
+
+  // The tilted arches use the same local axes as the cars, with a clear opening
+  // around the whole train and a warm inset along both faces.
+  const orbHeight = 0.224;
   const euler = new THREE.Euler();
-  const RAIL_R = 0.062; // was 0.04: thicker so the rail reads from afar
-
-  // The rail: one smooth satin tube, a gold thread on its back and a faint
-  // line of light along its underside
-  batch.add(rail, new THREE.TubeGeometry(path, 260, RAIL_R, 12, true), {});
-  const threadAlong = (offset: number) => new THREE.CatmullRomCurve3(Array.from({ length: 200 }, (_, i) => {
-    const t = i / 200;
-    axesAt(t);
-    return path.getPointAt(t).addScaledVector(up, offset);
-  }), true);
-  batch.add(gold, new THREE.TubeGeometry(threadAlong(RAIL_R * 0.92), 260, 0.013, 6, true), {});
-  batch.add(light, new THREE.TubeGeometry(threadAlong(-RAIL_R * 0.9), 260, 0.011, 6, true), {});
-
-  // Portals the orbs glide through: a broad stone band with a gold rim, an
-  // inner ring of light and a shimmering veil (merged into one extra mesh)
-  const ORB_Y = 0.215; // was 0.188, lifted over the thicker rail
-  const veils: THREE.BufferGeometry[] = [];
-  const matrix = new THREE.Matrix4();
-  const portalAt = (t: number, radius: number) => {
-    const p = path.getPointAt(t);
-    axesAt(t);
-    p.addScaledVector(up, ORB_Y - 0.02);
+  for (const [u, opening] of [[0.18, 0.35], [0.46, 0.45], [0.79, 0.38]] as const) {
+    axesAt(u);
+    const center = path.getPointAt(u).addScaledVector(up, orbHeight);
     euler.setFromRotationMatrix(basis.makeBasis(right, up, tangent));
-    const at = { pos: p.toArray() as [number, number, number], rot: [euler.x, euler.y, euler.z] as [number, number, number] };
-    batch.add(rail, new THREE.TorusGeometry(radius, 0.058, 10, 44), { ...at, scale: [1, 1, 0.55] });
-    batch.add(gold, new THREE.TorusGeometry(radius + 0.056, 0.011, 5, 44), at);
-    batch.add(light, new THREE.TorusGeometry(radius - 0.052, 0.011, 6, 44), at);
-    // A small gold finial with a light at the crown of each portal
-    const crown = p.clone().addScaledVector(up, radius + 0.075);
-    batch.add(gold, new THREE.ConeGeometry(0.022, 0.06, 4), { pos: crown.toArray(), rot: at.rot });
-    batch.add(light, new THREE.SphereGeometry(0.018, 10, 8), { pos: crown.addScaledVector(up, 0.045).toArray() });
-    matrix.compose(p, new THREE.Quaternion().setFromEuler(euler), new THREE.Vector3(1, 1, 1));
-    veils.push(new THREE.CircleGeometry(radius - 0.058, 40).applyMatrix4(matrix));
-  };
-  [0.026, 0.16, 0.36, 0.53, 0.70, 0.86].forEach((t, i) => portalAt(t, i === 0 ? 0.3 : 0.28));
-
-  // Ribbed pylons beneath the rail that stop short of it: a light floats in
-  // the gap, so the rail seems held up by nothing but that glow
-  for (const t of [0.27, 0.45, 0.62, 0.78]) {
-    const p = path.getPointAt(t);
-    const height = p.y - RAIL_R - 0.36;
-    if (height < 0.3) continue;
-    batch.add(stone, new THREE.BoxGeometry(0.11, 0.05, 0.11), { pos: [p.x, 0.025, p.z], rot: [0, Math.PI / 4, 0] });
-    ribbedObelisk(batch, style, p.x, p.z, 0.05, height - 0.05, 0.05);
-    batch.add(light, new THREE.SphereGeometry(0.028, 12, 10), { pos: [p.x, p.y - RAIL_R - 0.11, p.z] });
-  }
-  // Small ribbed obelisks mark the four corners of the plot
-  for (const [x, z] of [[-1.86, -1.36], [1.86, -1.36], [-1.86, 1.36], [1.86, 1.36]] as const) {
-    batch.add(stone, new THREE.BoxGeometry(0.1, 0.04, 0.1), { pos: [x, 0.02, z], rot: [0, Math.PI / 4, 0] });
-    ribbedObelisk(batch, style, x, z, 0.04, 0.34, 0.03);
+    const rot: [number, number, number] = [euler.x, euler.y, euler.z];
+    const outer = opening + 0.093;
+    batch.add(frame, annulus(opening, outer, 0.09, 24), { pos: center.toArray(), rot });
+    batch.add(gold, new THREE.TorusGeometry(outer - 0.012, 0.015, 8, 48), { pos: center.toArray(), rot });
+    for (const face of [-1, 1]) {
+      const pos = center.clone().addScaledVector(tangent, face * 0.046).toArray();
+      batch.add(light, new THREE.TorusGeometry(opening + 0.014, 0.014, 8, 48), { pos, rot });
+    }
   }
 
-  // Floating stone slab on the south edge with a gold inlay, three lights
-  // beneath it and two small obelisks framing the waiting train
-  const padX = 0.6, padZ = 1.19, padY = 0.2;
-  batch.add(stone, new THREE.BoxGeometry(1.44, 0.09, 0.42), { pos: [padX, padY, padZ] });
-  batch.add(rib, new THREE.BoxGeometry(1.38, 0.025, 0.36), { pos: [padX, padY + 0.055, padZ] });
-  batch.add(gold, new THREE.BoxGeometry(1.28, 0.006, 0.02), { pos: [padX, padY + 0.07, padZ + 0.13] });
-  batch.add(stone, new THREE.BoxGeometry(1.2, 0.07, 0.3), { pos: [padX, padY - 0.07, padZ] });
-  for (const dx of [-0.45, 0, 0.45]) {
-    batch.add(light, new THREE.SphereGeometry(0.03, 10, 8), { pos: [padX + dx, padY - 0.15 - Math.abs(dx) * 0.05, padZ] });
+  // A few tapered piers leave a visible gap beneath the track.
+  for (const u of [0.12, 0.265, 0.39, 0.56, 0.69, 0.865]) {
+    const p = path.getPointAt(u);
+    const top = p.y - railRadius - 0.14;
+    cylinder(batch, frame, 0.029, 0.051, top - 0.055, [p.x, (top + 0.055) / 2, p.z], 10);
+    cylinder(batch, stone, 0.07, 0.085, 0.055, [p.x, 0.0275, p.z], 12);
+    cylinder(batch, gold, 0.041, 0.029, 0.028, [p.x, top, p.z], 10);
+    batch.add(light, new THREE.SphereGeometry(0.022, 10, 8), { pos: [p.x, top + 0.069, p.z] });
   }
-  for (const x of [padX - 0.6, padX + 0.6]) ribbedObelisk(batch, style, x, padZ + 0.08, padY + 0.068, 0.38, 0.036);
+
+  const padX = 0.60, padZ = 1.08, padY = 0.29;
+  box(batch, stone, [1.36, padY - 0.035, 0.40], [padX, (padY - 0.035) / 2, padZ]);
+  box(batch, ivory, [1.40, 0.035, 0.42], [padX, padY - 0.0175, padZ]);
+  box(batch, gold, [1.26, 0.01, 0.022], [padX, padY, padZ - 0.168]);
+  for (let step = 0; step < 3; step++) {
+    const h = padY * (3 - step) / 4;
+    box(batch, ivory, [0.68, h, 0.072], [padX, h / 2, 1.306 + step * 0.068]);
+  }
+  const roofY = 0.84;
+  for (const x of [padX - 0.56, padX + 0.56]) {
+    cylinder(batch, frame, 0.023, 0.029, roofY - padY, [x, (roofY + padY) / 2, padZ + 0.14], 10);
+    batch.add(light, new THREE.SphereGeometry(0.029, 10, 8), { pos: [x, roofY - 0.031, padZ + 0.02] });
+  }
+  box(batch, ivory, [1.31, 0.045, 0.34], [padX, roofY, padZ + 0.035]);
+  box(batch, frame, [1.25, 0.018, 0.29], [padX, roofY + 0.03, padZ + 0.035]);
   batch.flushInto(root);
 
-  const veil = new THREE.Mesh(mergeGeometries(veils, false)!, veilMaterial(style.glow));
-  veils.forEach(g => g.dispose());
-  veil.renderOrder = 3;
-  veil.userData.noAO = true;
-  root.add(veil);
-
-  // Glass orbs as cars: the rider sits inside, on a gold cradle that hovers
-  // over the rail with a small light beneath; the lead orb has a gold crown
-  const ORB_R = 0.14; // was 0.132, all glass; now a pearl shell with a glass cap
+  // Pearl capsules with a tinted glass upper half and a small running light.
+  const orbRadius = 0.138;
   const cars = Array.from({ length: 3 }, (_, i) => {
     const car = new THREE.Group();
     const parts = new StaticGeometryBatcher();
-    const cap = pearlOrb(parts, style.glass, ORB_R, ORB_Y);
-    parts.add(gold, new THREE.CylinderGeometry(0.06, 0.04, 0.026, 12), { pos: [0, ORB_Y - ORB_R + 0.005, 0] });
-    parts.add(light, new THREE.SphereGeometry(0.05, 14, 6), { pos: [0, ORB_Y - ORB_R - 0.004, 0], scale: [1, 0.2, 1.6] });
+    const cap = pearlOrb(parts, style.glass, orbRadius, orbHeight);
+    cylinder(parts, gold, 0.063, 0.05, 0.025, [0, orbHeight - orbRadius, 0], 12);
     if (i === 0) {
-      parts.add(gold, new THREE.ConeGeometry(0.018, 0.05, 4), { pos: [0, ORB_Y + ORB_R + 0.02, 0] });
-      parts.add(light, new THREE.SphereGeometry(0.015, 10, 8), { pos: [0, ORB_Y + ORB_R + 0.058, 0] });
+      parts.add(light, new THREE.SphereGeometry(0.029, 12, 8), { pos: [0, orbHeight - 0.047, orbRadius - 0.005] });
     }
     parts.flushInto(car);
     car.add(cap);
@@ -170,8 +143,8 @@ export function buildSurrealCoaster(seed: number, _level = 1, _ctx?: AdjacencyCo
     return car;
   });
 
-  root.userData.nightLightOffset = new THREE.Vector3(padX, padY + 0.4, padZ);
-  root.userData.nightLightColor = style.glow;
+  root.userData.nightLightOffset = new THREE.Vector3(padX, roofY - 0.09, padZ);
+  root.userData.nightLightColor = 0xffe6bc;
 
   // Glide timing: slower at the crests, a gentle rush on the way down
   const STEPS = 120;
@@ -194,7 +167,7 @@ export function buildSurrealCoaster(seed: number, _level = 1, _ctx?: AdjacencyCo
     docked: () => phase() < loadTime,
     lap: () => Math.floor((clock + offset) / cycle)
   };
-  setMotion(root, elapsed => {
+  root.userData.animateRide = (elapsed: number) => {
     clock = elapsed;
     const t = Math.max(0, phase() - loadTime);
     const i = Math.max(1, lapTimes.findIndex(time => time >= t));
@@ -207,9 +180,10 @@ export function buildSurrealCoaster(seed: number, _level = 1, _ctx?: AdjacencyCo
       car.position.addScaledVector(up, Math.sin(elapsed * 1.7 + index * 1.7) * 0.006);
       car.quaternion.setFromRotationMatrix(basis.makeBasis(right, up, tangent));
     });
-  });
+  };
+  root.userData.animateRide(0);
   for (const car of cars) {
-    addSeat(root, { object: car, local: new THREE.Vector3(0, ORB_Y - 0.09, 0), face: new THREE.Vector3(0, 0, 1), pose: 'ride', gate });
+    addSeat(root, { object: car, local: new THREE.Vector3(0, orbHeight - 0.09, 0), face: new THREE.Vector3(0, 0, 1), pose: 'ride', gate });
   }
   return root;
 }

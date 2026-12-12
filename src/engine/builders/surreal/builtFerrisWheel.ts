@@ -4,7 +4,7 @@ import { addSeat } from '../../seats';
 import { StaticGeometryBatcher, dreamFxUniforms, sharedWindowMaterial } from '../buildingBuilders';
 import { calmGlow } from './mysticKit';
 import {
-  BUILT_STYLES, CREAM, annulus, beam, box, plinth, ribbedTower, roofTone, stucco
+  BUILT_STYLES, CREAM, PEARL_STYLE, annulus, beam, box, nacreMaterial, plinth, ribbedTower, roofTone, stucco
 } from './builtKit';
 
 /*
@@ -17,36 +17,111 @@ import {
  * Replaces the "Mondrad" (surrealFerrisWheel.ts, kept as it was).
  */
 
-function buildArchWheel(seed: number, big: boolean): THREE.Group {
+// A pale tower and a cooler counter-colour separate the moving rings from the masonry.
+const watersideStyles: { wall: number; rim: number; deep: number; accent: number; pearl?: boolean }[] = [
+  { wall: 0xf1c3ab, rim: 0x87bcb4, deep: 0x57898b, accent: 0xd78174 },
+  { wall: 0xf3ddc2, rim: 0xe59a88, deep: 0xb56667, accent: 0x7ca7a1 },
+  { wall: 0xe9c5b7, rim: 0xafa3d0, deep: 0x8075a3, accent: 0xe5b373 },
+  { wall: 0xa2b9c9, rim: 0xf1dcbf, deep: 0x6a8b9b, accent: 0xd98d86 },
+  // Perlmutt: ivory masonry, a ring with a mother-of-pearl sheen, lilac inner
+  // ring and caps, rosé booth and cabins, pale rosé lights in the portholes
+  { wall: 0xf7eee6, rim: 0xfdf6f0, deep: 0xc9b6de, accent: 0xeeb6b0, pearl: true }
+];
+
+export function buildWatersideWheel(seed: number, big: boolean): THREE.Group {
+  return buildArchWheel(seed, big, watersideStyles[seed % watersideStyles.length]);
+}
+
+/**
+ * "Ufer-Rad · Leicht" (preview study): the same wheel with lighter towers and
+ * inner rings where they were dark (Seeglas, Muschel) and no plinth tray, only
+ * a compact boarding stage between the towers.
+ */
+const watersideLightStyles: typeof watersideStyles = [
+  { ...watersideStyles[0], deep: 0x92bdb9 },
+  watersideStyles[1],
+  watersideStyles[2],
+  { ...watersideStyles[3], wall: 0xd6e3e8, deep: 0xa6c4ce },
+  watersideStyles[4]
+];
+
+/** "Bogenrad · Leicht" (preview study): Bogenrad colours, compact stage instead of the plinth. */
+export function buildArchLightWheel(seed: number, big: boolean): THREE.Group {
+  return buildArchWheel(seed, big, undefined, true);
+}
+
+export function buildWatersideLightWheel(seed: number, big: boolean): THREE.Group {
+  return buildArchWheel(seed, big, watersideLightStyles[seed % watersideLightStyles.length], true);
+}
+
+/** "Ufer-Rad" (study, preview only; the game uses the Bogenrad colours). */
+export function buildWatersideFerrisWheel(seed: number, _level: number, _ctx?: AdjacencyContext): THREE.Group {
+  return buildWatersideWheel(seed, false);
+}
+
+export function buildWatersideGrandFerrisWheel(seed: number, _level: number, _ctx?: AdjacencyContext): THREE.Group {
+  return buildWatersideWheel(seed, true);
+}
+
+function buildArchWheel(seed: number, big: boolean, waterside?: typeof watersideStyles[number], compact = false): THREE.Group {
   const root = new THREE.Group();
-  const style = BUILT_STYLES[seed % BUILT_STYLES.length];
-  const wall = stucco(style.wall), deep = stucco(style.deep), cream = stucco(CREAM);
+  // Four looks in the variant cycle: the three house families, then pearl
+  const styles = [...BUILT_STYLES, PEARL_STYLE];
+  const style = waterside ?? styles[seed % styles.length];
+  const pearl = style === PEARL_STYLE;
+  const rim = waterside?.pearl ? nacreMaterial(waterside.rim) : stucco(waterside?.rim ?? style.wall);
+  const deep = stucco(style.deep), cream = stucco(CREAM);
   const roof = stucco(roofTone(style.wall)), accent = stucco(style.accent);
   const light = calmGlow(0xfff0d6);
+  const porthole = waterside ? calmGlow(waterside.pearl ? 0xffe8e4 : 0xffdfac) : sharedWindowMaterial;
   // Same plot, axis and cabin count as the original wheel
   const radius = big ? 1.72 : 1.12;
   const count = big ? 16 : 10;
   const gap = big ? 0.2 : 0.16;
   const centerY = radius + (big ? 0.56 : 0.5);
   const halfW = big ? 1.88 : 1.38, halfD = big ? 1.32 : 0.86;
-  const deckH = 0.16;
-
-  // House-like plinth with a stair to the boarding stage and a ticket booth
-  const base = new StaticGeometryBatcher();
-  plinth(base, style, halfW * 2, halfD * 2, deckH);
-  const stageW = big ? 0.9 : 0.7;
-  for (let k = 0; k < 2; k++) {
-    box(base, cream, [stageW, deckH * (2 - k) / 3, 0.11], [0, deckH * (2 - k) / 6, halfD + 0.055 + k * 0.11]);
-  }
-  const bx = halfW - 0.32, bz = halfD - 0.3;
-  box(base, accent, [0.3, 0.3, 0.26], [bx, deckH + 0.15, bz]);
-  box(base, sharedWindowMaterial, [0.16, 0.1, 0.01], [bx, deckH + 0.19, bz + 0.131]);
-  box(base, roof, [0.38, 0.04, 0.34], [bx, deckH + 0.32, bz]);
-  box(base, cream, [0.4, 0.02, 0.36], [bx, deckH + 0.35, bz]);
-
-  // Two square ribbed towers hold the axle, in front of and behind the wheel
+  // Compact: the towers stand on footings in the grass instead of on a plinth
+  const deckH = compact ? 0 : 0.16;
   const towerR = big ? 0.14 : 0.115;
   const towerZ = gap + 0.09 + towerR * 1.12;
+
+  const base = new StaticGeometryBatcher();
+  if (!compact) {
+    // House-like plinth with a stair to the boarding stage and a ticket booth
+    plinth(base, style, halfW * 2, halfD * 2, deckH);
+    const stageW = big ? 0.9 : 0.7;
+    for (let k = 0; k < 2; k++) {
+      box(base, cream, [stageW, deckH * (2 - k) / 3, 0.11], [0, deckH * (2 - k) / 6, halfD + 0.055 + k * 0.11]);
+    }
+    const bx = halfW - 0.32, bz = halfD - 0.3;
+    box(base, accent, [0.3, 0.3, 0.26], [bx, deckH + 0.15, bz]);
+    box(base, sharedWindowMaterial, [0.16, 0.1, 0.01], [bx, deckH + 0.19, bz + 0.131]);
+    box(base, roof, [0.38, 0.04, 0.34], [bx, deckH + 0.32, bz]);
+    box(base, cream, [0.4, 0.02, 0.36], [bx, deckH + 0.35, bz]);
+  } else {
+    // A compact boarding stage between the towers, steps on both sides, lamps
+    // at its front corners and the ticket booth on its own slab in front
+    const stageW = big ? 1.3 : 0.96, stageD = (towerZ - towerR * 1.6) * 2, stageH = 0.12;
+    box(base, cream, [stageW + 0.04, 0.035, stageD + 0.04], [0, 0.0175, 0]);
+    box(base, roof, [stageW - 0.02, stageH - 0.055, stageD - 0.02], [0, 0.035 + (stageH - 0.055) / 2, 0]);
+    box(base, cream, [stageW + 0.02, 0.02, stageD + 0.02], [0, stageH - 0.01, 0]);
+    for (const sx of [-1, 1]) {
+      for (let k = 0; k < 2; k++) {
+        box(base, cream, [0.1, stageH * (2 - k) / 3, stageD * 0.7], [sx * (stageW / 2 + 0.05 + k * 0.1), stageH * (2 - k) / 6, 0]);
+      }
+      const lx = sx * (stageW / 2 - 0.05), lz = stageD / 2 - 0.05;
+      ribbedTower(base, style.wall, lx, lz, stageH, 0.3, 0.03, 0.1);
+      base.add(light, new THREE.SphereGeometry(0.033, 10, 8), { pos: [lx, stageH + 0.35, lz] });
+    }
+    const bx = stageW / 2 + 0.38, bz = Math.min(halfD - 0.24, towerZ + 0.24);
+    box(base, cream, [0.34, 0.03, 0.3], [bx, 0.015, bz]);
+    box(base, accent, [0.28, 0.28, 0.24], [bx, 0.03 + 0.14, bz]);
+    box(base, sharedWindowMaterial, [0.15, 0.09, 0.01], [bx, 0.03 + 0.18, bz + 0.121]);
+    box(base, roof, [0.36, 0.04, 0.32], [bx, 0.03 + 0.3, bz]);
+    box(base, cream, [0.38, 0.02, 0.34], [bx, 0.03 + 0.33, bz]);
+  }
+
+  // Two square ribbed towers hold the axle, in front of and behind the wheel
   for (const side of [-1, 1]) {
     const z = side * towerZ;
     box(base, cream, [towerR * 3, 0.08, towerR * 3], [0, deckH + 0.04, z]);
@@ -58,7 +133,7 @@ function buildArchWheel(seed: number, big: boolean): THREE.Group {
   axle.rotateX(Math.PI / 2);
   base.add(cream, axle, { pos: [0, centerY, 0] });
   // Small ribbed posts with a calm light at the plinth corners
-  for (const sx of [-1, 1]) {
+  for (const sx of compact ? [] : [-1, 1]) {
     for (const sz of [-1, 1]) {
       const x = sx * (halfW - 0.12), z = sz * (halfD - 0.12);
       ribbedTower(base, style.wall, x, z, deckH, 0.3, 0.035, 0.1);
@@ -75,7 +150,7 @@ function buildArchWheel(seed: number, big: boolean): THREE.Group {
   const band = big ? 0.14 : 0.11, depth = big ? 0.07 : 0.06;
   const at = (a: number, r: number, z: number) => new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, z);
   for (const z of [-gap, gap]) {
-    wheel.add(wall, annulus(radius - band / 2, radius + band / 2, depth, 96), { pos: [0, 0, z] });
+    wheel.add(rim, annulus(radius - band / 2, radius + band / 2, depth, 96), { pos: [0, 0, z] });
     wheel.add(cream, annulus(radius + band / 2, radius + band / 2 + 0.025, depth * 1.1, 96), { pos: [0, 0, z] });
     wheel.add(deep, annulus(radius * 0.36, radius * 0.36 + band * 0.55, depth * 0.9, 48), { pos: [0, 0, z] });
     for (let i = 0; i < count; i++) {
@@ -84,7 +159,7 @@ function buildArchWheel(seed: number, big: boolean): THREE.Group {
       // A round window between two cabins on both faces of the ring
       const w = at(a + Math.PI / count, radius, 0);
       for (const f of [-1, 1]) {
-        wheel.add(sharedWindowMaterial, new THREE.CircleGeometry(band * 0.24, 16), {
+        wheel.add(porthole, new THREE.CircleGeometry(band * 0.24, 16), {
           pos: [w.x, w.y, z + f * (depth / 2 + 0.002)], rot: [0, f > 0 ? 0 : Math.PI, 0]
         });
       }
@@ -110,10 +185,11 @@ function buildArchWheel(seed: number, big: boolean): THREE.Group {
   // Stucco cabins: floor, four posts, a waist band and a roof slab, open sides
   const cabinH = big ? 0.22 : 0.18;
   const cabinW = big ? 0.24 : 0.2;
+  const paints = waterside ? [accent, deep] : [pearl ? accent : stucco(style.wall), pearl ? deep : accent, cream];
   const pods = Array.from({ length: count }, (_, i) => {
     const pod = new THREE.Group();
     const parts = new StaticGeometryBatcher();
-    const paint = stucco([style.wall, style.accent, CREAM][i % 3]);
+    const paint = paints[i % paints.length];
     const pin = new THREE.CylinderGeometry(0.016, 0.016, gap * 2, 8);
     pin.rotateX(Math.PI / 2);
     parts.add(cream, pin, {});

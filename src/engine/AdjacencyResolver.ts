@@ -139,7 +139,7 @@ const entranceMasks: Record<string, number> = {
   park_gate: N | S, park_coaster: S, park_coaster_station: S, rail_station: S, park_ferris_wheel: S, park_ferris_wheel_large: S, pool_diving_tower: 15, oculus_sanctuary: 15, rib_pyramid: S, pillar_rotunda: 15, park_carousel: 15,
   park_spiral_slide: E | W, park_wave_slides: N, park_entrance: N | S,
   park_queue: 15, park_snack: S, park_candyfloss: S, park_bench: S,
-  park_swing_ride: 15, park_teacups: 15
+  park_swing_ride: 15, park_teacups: 15, park_playground: S
 };
 
 /** Length of the fence arm from its tile centre towards this neighbour tile, or null. */
