@@ -342,7 +342,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   lantern_pavilion: {
     id: 'lantern_pavilion',
     label: 'Laternenpavillon',
-    description: 'Offener Pavillon mit Sitzbänken und einer warmen Laterne. Als Opallicht mit schwebendem Keramikring oder in der klassischen Bauform. An zwei Seiten lässt sich ein Traumpfad anschließen.',
+    description: 'Offener Pavillon mit Sitzbänken und einer warmen Laterne. Als Opallicht mit schwebendem Keramikring. An zwei Seiten lässt sich ein Traumpfad anschließen.',
     iconSvg: ICON('M2 9l4-4h12l4 4H2zm3 1v9m14-9v9M3 19h18M12 9v3m-2 2l2-2 2 2-2 2z'),
     category: 'decor',
     footprint: { w: 2, d: 2 },
@@ -352,7 +352,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     previewHeight: 1.7,
     designs: [
       { id: 'opal', label: 'Opallicht', buildMesh: buildOpalPavilion },
-      { id: 'classic', label: 'Klassisch', buildMesh: buildLanternPavilion }
+      { id: 'classic', label: 'Klassisch', buildMesh: buildLanternPavilion, hidden: true }
     ],
     // Older saves have no design field and must keep the original silhouette.
     buildMesh: buildLanternPavilion
@@ -421,7 +421,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   moon_observatory: {
     id: 'moon_observatory',
     label: 'Mondobservatorium',
-    description: 'Die Sichelwarte trägt eine schwebende Mondsichel über einer offenen Perlmuttkuppel mit Sternenhimmel. Auch als klassische Sternwarte verfügbar. Erneut auf die ausgewählte Sternwarte klicken, um ihre Farbe zu wechseln.',
+    description: 'Die Sichelwarte trägt eine schwebende Mondsichel über einer offenen Perlmuttkuppel mit Sternenhimmel. Erneut auf die ausgewählte Sternwarte klicken, um ihre Farbe zu wechseln.',
     iconSvg: ICON('M3 21h18M5 21v-9h14v9M5 12a7 7 0 0 1 11-6M11 12l6-8 3 2-5 6m-5 9v-4h4v4'),
     category: 'decor',
     footprint: { w: 2, d: 2 },
@@ -431,7 +431,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     previewHeight: 2.26,
     designs: [
       { id: 'crescent', label: 'Sichelwarte', buildMesh: buildCrescentObservatory },
-      { id: 'classic', label: 'Klassische Sternwarte', buildMesh: buildMoonObservatory }
+      { id: 'classic', label: 'Klassische Sternwarte', buildMesh: buildMoonObservatory, hidden: true }
     ],
     buildMesh: buildMoonObservatory
   },

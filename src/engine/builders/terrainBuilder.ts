@@ -19,6 +19,8 @@ import { filmGlowFx } from '../shaders/filmGlow';
 
 // The floating island: 40×40 buildable meadow plus a 6-unit rim of crags.
 export const TERRAIN_SPAN = 52; // World [-26, +26]
+/** The costly meadow shader runs after the buildings, so it skips the pixels they hide. */
+export const TERRAIN_RENDER_ORDER = 0.4;
 export const ISLAND_HALF = TERRAIN_SPAN / 2;
 export const TERRAIN_SEGMENTS = 104; // 0.5 world unit per vertex
 export const ISLAND_BOTTOM = -4.2;
@@ -602,6 +604,7 @@ export function buildTerrainMeshes(
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMaterial);
   terrainMesh.receiveShadow = true;
   terrainMesh.castShadow = false;
+  terrainMesh.renderOrder = TERRAIN_RENDER_ORDER;
   terrainMesh.name = 'DreamMeadowTerrain';
 
   const waterGeo = new THREE.PlaneGeometry(TERRAIN_SPAN, TERRAIN_SPAN, 52, 52);

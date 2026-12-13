@@ -10,7 +10,8 @@ export interface DreamSkyUniforms {
   uResolution: { value: THREE.Vector2 };
 }
 
-// Full-screen backdrop: the void the diorama floats in. Drawn first, at the far plane.
+// Full-screen backdrop: the void the diorama floats in. Drawn after the other opaque
+// meshes, at the far plane, so only the pixels nothing covers are shaded.
 const SKY_VERT = /* glsl */ `
   varying vec2 vUv;
   void main() {
@@ -88,6 +89,9 @@ const SKY_FRAG = /* glsl */ `
   }
 `;
 
+/** After the terrain (TERRAIN_RENDER_ORDER), before the water and everything transparent. */
+const BACKDROP_RENDER_ORDER = 0.5;
+
 export function createDreamBackdrop(): { mesh: THREE.Mesh; uniforms: DreamSkyUniforms } {
   const uniforms: DreamSkyUniforms = {
     uTime: { value: 0 },
@@ -101,12 +105,11 @@ export function createDreamBackdrop(): { mesh: THREE.Mesh; uniforms: DreamSkyUni
     uniforms,
     vertexShader: SKY_VERT,
     fragmentShader: SKY_FRAG,
-    depthWrite: false,
-    depthTest: false
+    depthWrite: false
   });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
   mesh.frustumCulled = false;
-  mesh.renderOrder = -100;
+  mesh.renderOrder = BACKDROP_RENDER_ORDER;
   mesh.userData.noAO = true;
   mesh.name = 'DreamVoidBackdrop';
   return { mesh, uniforms };

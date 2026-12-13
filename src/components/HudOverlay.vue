@@ -369,7 +369,7 @@ function selectOrToggle(id: ToolId) {
 function pickBuilding(item: BuildingUiMeta) {
   const wasActive = props.activeTool === item.id;
   selectOrToggle(item.id as ToolId);
-  if (item.designs?.length && !wasActive) openDesignMenu(item);
+  if ((item.designs?.length ?? 0) > 1 && !wasActive) openDesignMenu(item);
   else if (wasActive) designMenuFor.value = null;
 }
 </script>
@@ -750,7 +750,7 @@ function pickBuilding(item: BuildingUiMeta) {
                   </span>
                   <span class="tool-label">{{ item.label }}</span>
                 </button>
-                <button v-if="item.designs?.length" type="button" class="design-toggle"
+                <button v-if="(item.designs?.length ?? 0) > 1" type="button" class="design-toggle"
                   :aria-expanded="designMenuFor === item.id" :aria-label="`Bauform für ${item.label} wählen`"
                   aria-controls="build-design-menu" title="Bauform wählen" @click="toggleDesignMenu(item, $event)">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6" /></svg>

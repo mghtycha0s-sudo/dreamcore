@@ -48,6 +48,7 @@ import {
   terrainHeightAt,
   updateContactShade,
   TERRAIN_SPAN,
+  TERRAIN_RENDER_ORDER,
   buildTerrainMeshes,
   buildTerraceGeometry,
   buildRaisedWaterGeometry,
@@ -571,6 +572,7 @@ export class SceneManager {
     this.terraceMesh.name = 'DreamTerraces';
     this.terraceMesh.castShadow = true;
     this.terraceMesh.receiveShadow = true;
+    this.terraceMesh.renderOrder = TERRAIN_RENDER_ORDER;
     this.scene.add(this.terraceMesh);
 
     // Streams dug on terraces, and the waterfalls where they spill to a lower level
