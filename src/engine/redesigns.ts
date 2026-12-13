@@ -1,12 +1,9 @@
 import type { BuildingDefinition } from './buildingRegistry';
-import { buildDreamGroveMesh } from './builders/natureBuilder';
-import { buildDreamPathMesh } from './builders/dreamPathBuilder';
-import { buildOculusSanctuary } from './builders/templeBuilder';
 import { setSurrealFlag, surrealMode } from './surrealFlag';
 import { buildBuiltCarousel } from './builders/surreal/builtCarousel';
 import { buildSurrealChapel } from './builders/surreal/surrealChapel';
 import { buildSurrealCoaster } from './builders/surreal/surrealCoaster';
-import { buildFloatingRockMesh, buildPlainWaterColumn } from './builders/liminalBuilders';
+import { buildPlainWaterColumn } from './builders/liminalBuilders';
 import { buildBuiltTeacups } from './builders/surreal/builtTeacups';
 import { buildBuiltSwingRide } from './builders/surreal/builtSwingRide';
 
@@ -18,19 +15,6 @@ import { buildBuiltSwingRide } from './builders/surreal/builtSwingRide';
  */
 
 type BuildMesh = BuildingDefinition['buildMesh'];
-
-// Independent of the architectural redesign. The same choice drives the world,
-// the placement ghost and the thumbnail cache.
-const PLANTED = {
-  dream_grove: buildDreamGroveMesh,
-  dream_path: buildDreamPathMesh,
-  floating_rock: buildFloatingRockMesh,
-  oculus_sanctuary: buildOculusSanctuary
-};
-
-export function hasGardenPlants(type: string): type is keyof typeof PLANTED {
-  return Object.hasOwn(PLANTED, type);
-}
 
 const REDESIGNS: Record<string, BuildMesh> = {
   park_coaster: buildSurrealCoaster,
@@ -62,12 +46,8 @@ export function redesignActive(type: string): boolean {
  * the build menu wins in both views; buildings without one keep the old A/B
  * behaviour.
  */
-export function meshBuilder(def: BuildingDefinition, design?: string, softVegetation = true): BuildMesh {
+export function meshBuilder(def: BuildingDefinition, design?: string): BuildMesh {
   const chosen = design ? def.designs?.find(d => d.id === design) : undefined;
   if (chosen) return chosen.buildMesh;
-  if (softVegetation && hasGardenPlants(def.id)) {
-    const build = PLANTED[def.id];
-    return (seed, level, context) => build(seed, level, context, true);
-  }
   return (surrealMode() && REDESIGNS[def.id]) || def.buildMesh;
 }

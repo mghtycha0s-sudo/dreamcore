@@ -1259,3 +1259,290 @@ Rückgängig:
   - „Laternenrad“
 - Der Code bleibt: Die Speichenformen sind weiter in `parkBuilders.ts` (`buildWheelWithSpokes`), das Laternenrad in `lanternWheel.ts`.
 - In der Vorschau steht bei den Rädern, die im Spiel wählbar sind, „Im Spiel: …“.
+
+## 38. Karte „Breites Bergtal“: Fluss durchgehend
+
+**Problem:** An beiden Enden (etwa |z| 14 bis 20) schwenkt der Bergtal-Fluss pro Feldreihe um 1,5 bis 2 Felder zur Seite und ist dort nur ein Feld breit. Weil jede Reihe nur in ihrer Mitte geprüft wurde, berührten sich die Wasserfelder dort nur über Eck oder gar nicht, und der Fluss riss ab.
+
+**Änderung in `src/state/worldPresets.ts`:**
+- Neu `riverDistanceAt(x, z, preset)`.
+  - Im Bergtal nimmt sie den ganzen Bereich, den die Flussmittellinie innerhalb der Reihe (z − 0,5 bis z + 0,5) überstreicht, und misst den Abstand dazu.
+  - Benachbarte Reihen überlappen dadurch immer, und der Fluss ist über Kanten verbunden.
+  - Andere Karten rechnen unverändert mit `|x − Mitte|`.
+- `isNaturalWaterAt` nutzt `riverDistanceAt` statt `Math.abs(x - river)`.
+- Der alte Test bleibt als `ORIGINAL_isMountainRiverAt(x, z)` erhalten.
+- Breite in den geraden Abschnitten unverändert; an den Schwenks ist der Fluss jetzt 2 bis 4 statt 1 bis 2 Felder breit. Talmitte, Hangplateaus und der Bergsee bleiben unverändert.
+
+**Änderung in `src/engine/builders/terrainBuilder.ts`:** Das Fließrichtungs-Feld rechnet mit `riverDistanceAt`, damit auch die neuen Randfelder strömen statt still zu stehen. Die unbenutzte Variable `centre` ist entfernt.
+
+**Wirkung:**
+- Gilt für neu erzeugte Bergtal-Karten, die Kartenvorschau und den Flusslauf im Inselrand außerhalb des Baugitters.
+- Schon gespeicherte Bergtal-Karten behalten ihr gespeichertes Wasser. Auf 5173 gibt es keine solche Karte.
+
+**Rückgängig machen:** In `isNaturalWaterAt` wieder `Math.abs(x - getRiverCenterWorldX(z, preset)) <= getRiverHalfWidth(z, preset)` verwenden, und im Fließfeld wieder `Math.abs(x - centre) / width` mit `const centre = getRiverCenterWorldX(z, preset)`.
+
+## 39. Blütenkarussell als zusätzliche Bauform
+
+Das Karussell (`park_carousel`) hat jetzt eine Bauform-Auswahl wie Riesenrad und Achterbahn (siehe 37). Neu ist das **Blütenkarussell** nach `docs/the-fold/Gebaeude.md`, Abschnitt 6 → Karussell. Die vorhandenen Karussell-Builder sind unverändert.
+
+**Neue Datei `src/engine/builders/surreal/blossomCarousel.ts`** (`buildBlossomCarousel`, Palettenliste `BLOSSOM_CAROUSEL_PALETTES`):
+- **Dach:** flache Blüte aus 12 Blütenblättern, abwechselnd Creme und Rosé, als geschlossene dünne Schale (Ober- und Unterseite, Außenkante). Rand auf Höhe 1,28, Anstieg zur Mitte nur 0,24 (gestreiftes Original: 0,5). Jedes Blatt ist in der Mitte leicht gewölbt, die Spitze ragt 0,075 über den Rand und biegt sich etwas nach oben.
+- **Mittelpunkt:** kleine opale Halbkuppel (`nacreMaterial(0xf7eef2)`) in einem feinen roségoldenen Ring statt Krone, Kugel und Spitze.
+- **Unter dem Dachrand:** unter jedem Blatt ein einzelner leuchtender Bogen (`calmGlow` in der Lichtfarbe der Palette) an einem feinen Goldhänger, mit zwei Goldtropfen an den Füßen. Die Bögen hängen so tief, dass man sie aus der Spielkamera unter der Blattspitze sieht.
+- **Mittelsäule:** schlanker Satinschaft in Creme, der sich oben wie ein Blütenstiel in Rosé zum Dach öffnet, mit zwei roségoldenen Ringen.
+- **Sockel:** cremefarbener Fuß, Trommel im Sockelton der Palette, feine roségoldene Kante, zwei cremefarbene Stufen. Der Drehboden hat einen Goldring.
+- **Unverändert wie bei den anderen Karussells:** 8 Pferde auf Goldstangen (Sattel `mysticGold`, Mähne im dunkleren Ton), 4 Mondsicheln mit kleinem Licht darüber, 12 Sitze über `addSeat`, Drehung und Auf und Ab über `userData.animateRide`. Der Builder ruft `animateRide(0)` auf.
+- **Nachtlicht:** `nightLightOffset` (0, 1,08, 0), `nightLightColor` = Lichtfarbe der Palette, `nightLightPriority` 1. Keine Punktlichter im Builder, keine neuen globalen Effekte.
+- **Materialien:** `satin(farbe)` für Blätter, Säule, Mondsicheln und Mähnen. `mysticGold()` für Stangen, Hänger und Tropfen. Für die roségoldenen Kanten `moonBrass()` aus `stationArchitecture.ts`, das Roségold des Mondhauses. `stucco()`/`pastelMaterial` für Sockel und Boden. `calmGlow` für das Licht. Perlmutt läuft über `nacreMaterial` mit `withCloudShadow` und `withMaterialShimmer(…, 'ceramic')` und wird je Farbe einmal angelegt. Statische Teile über `StaticGeometryBatcher` (`add`, dann `flushInto`).
+
+**Farbvarianten** (Klick auf ein gebautes Blütenkarussell schaltet über `seed` weiter, die Bauform bleibt):
+
+| Nr. | Name | Creme-Blätter | Rosé-Blätter | Sockel/Boden | Mähne | Mondsicheln | Licht | 2. Fellfarbe |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | Rosenblüte | `#F8EBDC` | `#EFB7C0` | `#F4D8CF` | `#D994A2` | `#F5D99C` | `#FFE2C8` | `#F3C6AB` |
+| 1 | Aprikosenblüte | `#F6E6D1` | `#F3BFA6` | `#F6DCC6` | `#DF9F86` | `#F4D590` | `#FFE0B4` | `#EFB7C0` |
+| 2 | Altrosa | `#F6E6D1` | `#CF9FA3` | `#EAD0CB` | `#B78089` | `#F2D6A6` | `#FFDCD2` | `#F6E6D1` |
+| 3 | Salbeigarten | `#F7ECDD` | `#EAB3B8` | `#D3DCC6` | `#A9BBA0` | `#F4DBA0` | `#FFF0D6` | `#BFCAB2` |
+| 4 | Perlmutt | `#FAF3EC` | `#F0D5D6` | `#F3E8DF` | `#DCC0BC` | `#F3E3C6` | `#F4E6FF` | `#E9DCEF` |
+
+Bei Perlmutt sind beide Blattfarben Perlmutt (`nacreMaterial`) statt Satin.
+
+**Geänderte Datei `src/engine/buildingRegistry.ts`** (nur Eintrag `park_carousel` und Imports):
+- Neue Imports: `buildBlossomCarousel`, `buildBuiltCarousel`, `buildSurrealCarousel`, `surrealMode` (aus `surrealFlag.ts`).
+- `designs` für das Karussell:
+  1. `classic` „Karussell“: genau das, was bisher gebaut wurde. Im Surreal-Test ist das das Markisenkarussell (`buildBuiltCarousel`), in Original das gestreifte Original (`buildParkCarousel`). Diese Bauform hängt als einzige von der Ansicht ab, damit neue Karussells mit der Standardwahl genauso aussehen wie vorher.
+  2. `star` „Sternenkarussell“ (`buildSurrealCarousel`, bisher nur als Datei vorhanden)
+  3. `blossom` „Blütenkarussell“ (`buildBlossomCarousel`)
+- Die Beschreibung hat einen Satz zum Blütenkarussell dazubekommen.
+- `buildMesh: buildParkCarousel` und `REDESIGNS.park_carousel = buildBuiltCarousel` in `redesigns.ts` sind unverändert. Karussells aus älteren Spielständen haben kein `design` und sehen deshalb weiter genauso aus wie vorher, in beiden Ansichten.
+
+**Rückgängig machen:**
+- In `buildingRegistry.ts` beim Karussell die Zeile `{ id: 'blossom', … }` aus `designs` entfernen und den Import von `buildBlossomCarousel` löschen. Danach `src/engine/builders/surreal/blossomCarousel.ts` löschen.
+- Gebaute Blütenkarussells haben dann eine unbekannte Bauform. `validDesign` verwirft sie beim Laden, und sie erscheinen wie Karussells ohne Bauform (Markisenkarussell bzw. Original).
+- Soll die ganze Auswahl weg: zusätzlich die komplette `designs`-Liste und die Imports `buildBuiltCarousel`, `buildSurrealCarousel`, `surrealMode` entfernen und den Satz zum Blütenkarussell aus der Beschreibung streichen. Dann ist alles wie vor dieser Änderung.
+
+## 40. Achterbahn: Schienenband und Torbögen
+
+Umsetzung von „6 · Fahrgeschäfte behutsam verfeinern“ (Achterbahn) aus `docs/the-fold/Gebaeude.md`. Betrifft alle drei Achterbahnen: Turmbahn, Portalbahn und die frei gebaute Strecke (Station, Schiene, Looping). Die neue Optik gilt nur im **Surreal-Test**. In **Original** zeichnen die Builder weiter die bisherige Schiene über die `ORIGINAL_…`-Funktionen. Der Schalter ist damit zugleich der A/B-Vergleich.
+
+**Unverändert:** Fahrkurven, Streckenlogik (`coasterNetwork.ts`), Loopingkurve, Zeitablauf, Wagen, Sitzplätze der Träumer, Turm der Turmbahn, Ringe der Portalbahn, Bahnhöfe. Die Wagen fahren oben auf dem Band. Die Torbögen stehen darunter und verdecken sie nicht.
+
+**Neue Datei `src/engine/builders/surreal/coasterRibbon.ts`** (gemeinsamer Baukasten):
+- `addRibbon()`: durchlaufendes Band, gezogen entlang der Fahrkurve mit dem Rahmen des jeweiligen Builders (eben, mit Kurvenneigung oder mit festem Seitenvektor im Looping). Querschnitt ist ein abgerundetes Rechteck (Eckradius 32 % der kleineren Kante), darauf eine schmalere, helle Oberkante (Eckradius 45 % ihrer Höhe, 35 % ihrer Höhe eingesenkt). Offene Stücke bekommen Endkappen.
+- Farben des Bands nach Seed, `RIBBON_ROSES`: Rosé `0xdc94a2`, Rosé-Malve `0xd28ca8`, Rosé-Pfirsich `0xe29c98`. Oberkante `RIBBON_CAP` `0xfbf1e8` (das Perlmutt der Wagen). Beides `satin(farbe)` aus `mysticKit.ts`, also Satinlack mit `withMaterialShimmer(…, 'ceramic')`.
+- `addGateArch()`: schlanker Torbogen quer zur Fahrtrichtung. Zwei Beine und ein runder Kopf als ein extrudierter Umriss mit weicher Fase (0.01). Maße `SLIM_ARCH`: halbe lichte Weite 0.13, Bein- und Kopfstärke 0.042, Tiefe 0.05. Dazu eine feine `mysticGold()`-Linie (Torus 0.0055) entlang der Öffnung auf beiden Seiten und helle Füße (0.082 × 0.045 × 0.09, `stoneOf(ARCH_FOOT)` = `0xf5dfcd`). Standardmaterial des Bogens: `satin(ARCH_PORCELAIN)` = `0xf6e6dc`. Der Bogenkopf greift 0.012 in die Unterseite des Bands.
+- `archFits()`: Ein Bogen entsteht nur, wenn über dem Boden mindestens 0.22 Bein bleibt, sonst bleibt die alte Stütze.
+- `pairHighSupports()`: fasst benachbarte hohe Stützen paarweise zusammen. Ein Bogen steht in der Mitte zweier bisheriger Stützen. Ausgelassene Stellen (Turm, Bahnhof) trennen die Paare.
+- `addSlimPost()`: schlanke Porzellanstütze (Radius 0.02 oben, 0.028 unten) mit hellem Fuß und kleiner Goldmanschette, für niedrige Stellen der frei gebauten Strecke.
+- `addArchPearl()`: kleine ruhige Lichtperle (`calmGlow`, 0.022) für die Portalbahn.
+- Keine Punktlichter, keine neuen globalen Effekte. Alles läuft über `StaticGeometryBatcher`, die Materialien sind zwischengespeichert. Pro Achterbahn kommen höchstens etwa fünf Draw-Calls dazu (Band, Oberkante, Bogen, Gold, Fuß).
+
+**Turmbahn** (`src/engine/builders/surreal/builtCoaster.ts`):
+- Band `TURM_RIBBON`: 0.13 × 0.08 (wie der alte Balken, damit die Wagen gleich aufsitzen), Oberkante 0.118 × 0.017. Eben ohne Neigung, 520 Abschnitte.
+- Pfeiler alle 0.6 wie bisher. Sind sie höher als `TURM_ARCH_FROM` = 0.85, werden je zwei zu einem Torbogen zusammengefasst. Beim Standardsitz der Strecke werden aus acht hohen Pfeilern an der Ostschleife fünf Bögen. Die Bögen sind in der Putzfarbe der Turmbahn (`stucco(style.wall)`) mit Goldlinie, passend zu Turm und Pfeilern. Niedrige Pfeiler bleiben unverändert.
+- Turm, Durchfahrten, Bahnhof und Wagen sind unverändert.
+- Neu als Konstanten/Funktionen: `TRACK_W`, `TRACK_H`, `PILLAR_STEP` (Modulebene, gleiche Werte), `pillarKind()`, `addRibbonTrack()`.
+- **Alte Fassung:** `ORIGINAL_addBuiltCoasterTrack()` (Putzbalken 0.13 × 0.08 in Wandfarbe, breitere Cremeabdeckung 0.16 × 0.016, tiefer Unterstreifen, Pfeiler alle 0.6).
+
+**Portalbahn** (`src/engine/builders/surreal/surrealCoaster.ts`):
+- Band `PORTAL_RIBBON`: 0.15 × 0.09, Mitte 0.005 über der Fahrlinie, Oberkante 0.13 × 0.02. Es neigt sich mit der bestehenden Kurvenneigung (`axesAt`), 360 Abschnitte. Die Oberkante endet 0.065 über der Fahrlinie, die schwebenden Kapseln (Unterseite bei 0.086) bleiben frei.
+- Die Pfeiler-Positionen stehen jetzt als `ORIGINAL_PORTAL_PIERS` = 0.12, 0.265, 0.39, 0.56, 0.69, 0.865. Ist die Strecke dort höher als `PORTAL_ARCH_FROM` = 1.0 (0.265, 0.39, 0.56), entstehen daraus zwei Porzellanbögen: einer zwischen 0.265 und 0.39, einer bei 0.56. Die übrigen drei Pfeiler bleiben unverändert.
+- Wie bei den Pfeilern schwebt das Band über den Bögen. Zwischen Bogenkopf und tiefster Bandkante bleibt `PORTAL_ARCH_GAP` = 0.075 frei, darin sitzt eine Lichtperle.
+- Ringe (Rahmen, Goldring, Lichtringe), Bahnhof und Kapseln sind unverändert.
+- **Alte Fassung:** `ORIGINAL_addPortalRail()` (Satinrohr `0xab5f72`, Radius 0.072, zwei goldene Laufkanten mit Radius 0.016).
+
+**Frei gebaute Strecke** (`src/engine/builders/coasterBuilders.ts`):
+- Band `TILE_RIBBON`: 0.16 × 0.05, Mitte 0.028 unter der Fahrlinie, Oberkante 0.148 × 0.012 (endet knapp unter dem Wagenboden). Es läuft ohne Unterbrechung über Station, Schienen und Looping (im Looping mit 72 Abschnitten und dem festen Seitenvektor).
+- Wo bisher ein A-Bock stand (Strecke höher als `TILE_ARCH_FROM` = 0.75), steht jetzt ein Porzellan-Torbogen, pro Feld einer. Niedrigere Stützen werden zur schlanken Porzellanstütze.
+- Die Laterne auf jeder vierten Schiene hängt unter einem Bogen in der Öffnung (0.045 unter dem Scheitel), sonst wie bisher.
+- Looping: Kurve und die zwei schrägen Stützen bleiben gleich. Im Surreal-Test sind sie in Porzellan (`satin(0xf6e6dc)`) mit hellen Füßen statt Lack und Marineblau.
+- Station, Dach, Zug und Fahrplan sind unverändert.
+- **Alte Fassung:** `ORIGINAL_laytrack()` (zwei Lackschienen, Rückgrat, Schwellen, Stützen und A-Böcke). `laytrack()` ruft sie im Original-Modus auf.
+
+**Rückgängig machen:**
+- Nur ansehen: Grafikmenü „Gebäude-Redesign“ auf **Original**.
+- Dauerhaft für alle drei Bahnen:
+  - In `builtCoaster.ts` statt der `surrealMode()`-Weiche immer `ORIGINAL_addBuiltCoasterTrack(…)` aufrufen.
+  - In `surrealCoaster.ts` `const surreal = false` setzen. Dann laufen `ORIGINAL_addPortalRail` und `ORIGINAL_PORTAL_PIERS.forEach(pierAt)`.
+  - In `coasterBuilders.ts` am Anfang von `laytrack()` immer `ORIGINAL_laytrack(…)` aufrufen. Am Looping wieder `lacquer(PALETTES[…][1])` und `pastelMaterial(NAVY)` verwenden.
+  - `coasterRibbon.ts` kann danach bleiben oder gelöscht werden.
+- Wird der Surreal-Test-Schalter einmal abgeschafft, die `ORIGINAL_…`-Funktionen in Legacy-Dateien verschieben, nicht löschen.
+
+## 41. Mondarkaden: Reihen aus eingeschossigen Mondhäusern
+
+**Wann:** Mindestens drei eingeschossige Mondhäuser (`pastel_house`, Bauform „moon“, `level` 1, ohne gemischte Geschosse) stehen in einer geraden Reihe auf derselben Terrasse. Alle anderen Häuser und Reihen bleiben unverändert.
+
+**`src/engine/AdjacencyResolver.ts`:**
+- Neues Kontextfeld `moonArcade?: { front, centre }`.
+- In `classifyEnsemble` stehen `moonRow`, `moonOrder` und `moonCentre`, das Ensemble-Label heißt dann „Mondarkaden“.
+- Ohne Weg zeigt die Arkade bei Mondarkaden nach Süd bzw. West (bisherige Zeile bei Gleichstand: Süd bzw. Ost, gilt für Pastellzeilen weiter).
+
+**`src/engine/builders/moonHouse.ts`:** neu `addMoonArcade` und `addMoonArcadeLip`.
+- **Bogenfront:** heller Putz `0xfbf0e4` (`ARCADE_PLASTER`), 0,05 tief (`ARCADE_FACE`).
+- **Bögen:** ein Bogen pro Feld mit halber Breite 0,31 (`ARCH_HALF`), Kämpfer 0,17, Stich 0,17. In der Mitte halbe Breite 0,33, Kämpfer 0,21, Stich 0,205, mit Goldrand (`TubeGeometry`).
+- **Roségoldlinie:** `moonBrass` auf Höhe 0,44, 0,015 hoch, durchgehend.
+- **Reihenenden:** voller Endpfeiler bis zur zurückgesetzten Wand.
+- **Unter den Bögen:**
+  - Bogentür in der Palettenakzentfarbe, Oberlicht `sharedWindowMaterial` und Laterne `sharedLampMaterial` (Radius 0,02).
+  - In der Mitte stattdessen Mondauge (`0x814969`, `stationRose`, Goldring 0,162), offener Goldring 0,105 und Lichtperle `orbMaterial(0xffbb95)`, Radius 0,058, schwebend.
+- **Dachkante:** vorn und hinten, Putz, 0,034 hoch und 0,028 tief, endet 0,13 vor gerundeten Reihenecken.
+
+**`src/engine/builders/houseModuleBuilder.ts`:** nur wenn `moonArcade` gesetzt ist.
+- Die Wand wird mit `moonSlab(e, STOREY)` ohne Rundfenster gebaut, das Mondauge (`addMoonRoom`) entfällt.
+- Keine Arkadensäulen, keine Fenster auf der Arkadenseite.
+- Das Oberlicht auf dem Dach bleibt nur in der Mitte.
+- Nachtlicht unter dem Bogen.
+
+**Rückgängig:** In `classifyEnsemble` die Zeile `if (moonRow) ctx.moonArcade = …` entfernen. Dann greift nichts davon mehr, und die Reihe zeigt wieder die bisherige Zeile mit Säulen und einzelnen Mondhäusern. Für die alte Arkadenrichtung auch die Zeile `if (moonRow && towards(a) === towards(b)) …` entfernen.
+
+**Nachtrag zu 40 (Schienenband als eigene Bauform, deutlicher):**
+- **Nicht mehr an den Surreal-Test gekoppelt.** Turmbahn, Portalbahn und frei gebaute Strecken zeigen in beiden Ansichten wieder die bisherige Schiene.
+  - Das Schienenband gibt es als zusätzliche Bauformen `tower_ribbon` „Turmbahn · Schienenband“ (`buildBuiltRibbonCoaster`) und `portal_ribbon` „Portalbahn · Schienenband“ (`buildSurrealRibbonCoaster`).
+  - Die Achterbahn-Station hat die Bauformen `classic` „Klassische Schiene“ und `ribbon` „Schienenband“. `CoasterRoute.ribbon` in `coasterNetwork.ts` überträgt die Wahl der Station auf alle Schienen und Loopings ihres Rundkurses.
+  - In den Buildern steht statt `surrealMode()` jetzt der Parameter `ribbon`.
+- **Deutlicher sichtbar** (`coasterRibbon.ts` → `addRibbon`):
+  - kräftigere Rosétöne `RIBBON_ROSES = [0xd9708c, 0xc56fa4, 0xe07a7e]` (alte als `ORIGINAL_RIBBON_ROSES`)
+  - Band 1,5-mal so breit (`RIBBON_WIDEN`), die Oberkante bleibt auf der Höhe der Wagen
+  - helle Oberkante nur noch als schmaler Mittelstreifen (36 % der bisherigen Breite), damit das Band von oben rosé wirkt
+  - Goldlinie (`mysticGold`) an beiden oberen Kanten
+  - Lichterkette aus Perlen (`calmGlow(0xffe4cc)`, Radius 0,021) alle 0,24 an beiden Seiten
+- **Turmbahn mit Schienenband:** weiße Porzellanstützen (`addSlimPost`) und Porzellanbögen statt Putzpfeilern in Wandfarbe.
+- **Rückgängig:** Bauformeinträge in `buildingRegistry.ts` entfernen; für den schwächeren Look in `addRibbon` `RIBBON_WIDEN` = 1, `RIBBON_ROSES` = `ORIGINAL_RIBBON_ROSES`, Goldlinie und Perlenschleife entfernen.
+
+## 42. Neue Achterbahn „Mondspirale“ (Bauform `moon_spiral`)
+
+**Neu:** `src/engine/builders/surreal/moonSpiralCoaster.ts` (`buildMoonSpiralCoaster`). Eingetragen als fünfte Bauform von `park_coaster` in `buildingRegistry.ts`. 4 × 3 Felder wie die anderen Achterbahnen.
+
+- **Mond:** großer Perlmutt-Mond (`nacreMaterial(0xf4cfe0)`, Radius 0,42, Höhe 1,22) auf einer schlanken Porzellansäule (`satin(ARCH_PORCELAIN)`) mit hellem Steinfuß und Roségoldring. Um den Mond liegt ein offener Roségoldring (`moonBrass`, 1,55 π, geneigt), daneben schwebt eine Lichtperle (`orbMaterial(0xffbb95)`).
+- **Strecke:**
+  - Station am Südrand, dann anderthalb Windungen um den Mond von 0,5 auf 1,95 Höhe (Radius 0,95), danach ein weiter Bogen nach Westen hinab und zurück.
+  - Schienenband aus `addRibbon` (0,13 × 0,07, verbreitert).
+  - Die Spirale hängt an Porzellanarmen (Radius 0,014, Goldknopf am Ende) vom Mond bzw. seiner Säule, ohne Stützen in den Windungen.
+  - Außerhalb: schlanke Porzellanstützen, über 0,75 Höhe Torbögen.
+- **Bahnhof im Stil des Mondhauses:** Bahnsteig in der Wandfarbe aus `moonPalette(seed)` mit cremefarbener Kante und Goldlinie. Darüber ein gerundetes Dach in der Dachfarbe auf sechs Porzellansäulen, mit opaler Kuppel (`stationRose`) und offenem Roségoldring. Drei Laternen, Treppe im Osten.
+- **Wagen:** gerundet, in Wand- und Akzentfarbe der Palette, mit cremefarbenem Rand und Goldlinie, der erste mit Bugleuchte. Drei Wagen mit Sitzen für Träumer (`addSeat`, `pose: 'ride'`), Fahrt und Wartezeit wie bei der Turmbahn.
+- **Farben:** Ein Klick wechselt durch die zwölf Mondhaus-Paletten. Das Band nimmt einen der drei Rosétöne.
+- **Rückgängig:** Bauformeintrag `moon_spiral` und Import in `buildingRegistry.ts` entfernen, Datei löschen.
+
+## 43. Neues Kettenkarussell „Mondwiege“ (Bauform `moon`)
+
+**Idee:**
+- **Von weitem:** ein schlanker, hoher Turm mit einer großen opalen Mondsichel, die schräg wie eine Wiege auf einem roségoldenen Kelch ruht. Darunter eine offene Krone ohne Dach, nur ein schmaler Porzellanring. Darunter zehn Blütenkelche über einer Blütenbühne mit zehn Blättern. Die bisherigen Fassungen haben alle ein geschlossenes Kegeldach.
+- **Aus der Nähe:** In der Höhlung der Mondsichel ruht eine leuchtende Perle. Die Sichel wiegt sich langsam (±0,32 rad). Zwischen den Ketten hängen feine Goldgirlanden mit je einem Licht am tiefsten Punkt. Jeder Sitz ist ein Kelch aus fünf nach außen geöffneten Blütenblättern auf einem roségoldenen Fruchtknoten.
+
+**Dateien:**
+- Neu: `src/engine/builders/surreal/moonSwingRide.ts` (`buildMoonSwingRide`, `cradlePalette`).
+- Geändert: `src/engine/buildingRegistry.ts`, nur im Eintrag `park_swing_ride`: `designs` und ein Satz in der Beschreibung. Dazu die Imports von `buildBuiltSwingRide`, `buildSurrealSwingRide` und `buildMoonSwingRide`.
+- Die alten Builder (`flatRideBuilders.ts`, `builtSwingRide.ts`, `surrealSwingRide.ts`) und `redesigns.ts` sind unverändert.
+
+**Bauformen von `park_swing_ride`:**
+1. `classic` „Kettenkarussell“: genau das Bisherige. Im Surreal-Test der Markisen-Kettenflieger (`buildBuiltSwingRide`), im Original das Lackmodell (`buildSwingRide`). Spielstände ohne `design` gehen weiter über `meshBuilder` → `REDESIGNS`/`buildMesh` und sehen unverändert aus.
+2. `float` „Schwebeschaukel“ (`buildSurrealSwingRide`), bisher nur als Datei vorhanden.
+3. `moon` „Mondwiege“ (`buildMoonSwingRide`): sieht in beiden Ansichten gleich aus, nicht an den Surreal-Test gekoppelt. Darum nur modusunabhängige Materialien (kein `orbMaterial`, dessen Leuchten am Surreal-Schalter hängt).
+
+**Farben und Materialien:**
+- **Varianten:** 13 über `seed % 13`. Die zwölf Mondhaus-Paletten aus `moonPalette(i)` (Vanille bis Mitternacht), dazu als 13. Variante „Perlmutt“. Ein Klick auf ein gebautes Karussell schaltet weiter, die Bauform bleibt.
+- **Bühne:** Palettenwandfarbe (`pastelMaterial`), Mitte Creme `0xfaf0e2`, Roségoldlinie `moonBrass()`.
+- **Turm:** Palettendachfarbe (`satin`), Roségoldringe am Fuß und oben.
+- **Krone:** Ring, Hülse und fünf Speichen in Porzellan `satin(0xfbf3ea)`. Goldene Innenkante `mysticGold()`, Roségoldringe an der Hülse.
+- **Sitze:** Blütenblätter abwechselnd in Wandfarbe und Porzellan. Kelch und Polster in der Akzentfarbe (`satin`), Ring und Knopf in `moonBrass`, Ketten in `mysticGold` (Radius 0,0045).
+- **Mond:** Perlmutt (`nacreMaterial(0xfff1e6)` mit schwachem Eigenleuchten 0,16, Wolkenschatten und Keramikschimmer).
+- **Licht:** Perle `calmGlow(0xffd6b0)`, Girlandenlichter `calmGlow(0xffd9b4)`.
+- **Perlmutt-Variante:** Bühne, Turm, Ring und Sitze aus `nacreMaterial` (Wand `0xeed2dc`, Dach `0xfaf3ec`, Akzent `0xc9a9b8`), Lichter fliederweiß `0xeedcff` / `0xf1e4ff`.
+- **Nachtlicht:** `nightLightOffset` (0, 2,38, 0) an der Mondperle, Farbe `0xffd2b0` (Perlmutt `0xe6d8ff`), Priorität 1. Keine eigenen Punktlichter.
+
+**Maße (lokale Einheiten, 2 × 2 Felder):**
+- **Bühne:** Blüte mit 10 Blättern, Radius 0,765 ± 0,06 (bis 0,84 mit Fase), 0,077 hoch. Creme-Mitte Radius 0,6.
+- **Turm:** Drehkörper, Fuß Radius 0,2, Schaft 0,088 → 0,064, Höhe 2,08 (`TOWER_TOP`).
+- **Mondsichel:** Außenkreis 0,38, Innenkreis 0,315, versetzt um 0,165, 0,07 tief mit 0,03 Fase, 0,5 rad geneigt, ruht ab 2,14. Gesamthöhe etwa 2,85. Die Fläche zeigt entlang einer lokalen Achse. So erscheint sie aus jeder diagonalen Spielansicht unter 45°, nie hochkant.
+- **Perle:** Radius 0,09.
+- **Ring:** innen 0,49, außen 0,6, 0,075 hoch, gerundeter Querschnitt, 40 senkrechte Rippen. Fünf Speichen, Hülse Radius 0,115.
+- **Fahrt:** Aufhängung 0,52, Kette 1,0, Ruhehöhe 1,46, Hub 0,34, Auslenkung 0,42 rad (+0,035 Welle). Fahrzyklus `rideCycle(seed, 3.5, 12, 4)` wie bisher.
+- **Abstände (gemessen über 60 s Fahrt):** Sitzpunkt höchstens 0,972 von der Achse, mit Kelch etwa 1,03 (bisherige Fassungen 0,945 bzw. etwa 1,02). Tiefster Sitzpunkt 0,43. Ringoberkante bei voller Höhe 1,84, Hülse 1,9, Turmkopf 2,08, Mond ab 2,14.
+- **Girlanden:** hängen 0,12 durch, Licht Radius 0,03.
+- **Sitze:** zehn Träumer-Plätze (`addSeat`, `pose: 'ride'`), wie bisher.
+- **Meshes:** etwa 50 je Karussell. Die bisherigen haben 37 bzw. 49.
+
+**Rückgängig machen:**
+- Nur die neue Bauform entfernen: in `buildingRegistry.ts` die Zeile `{ id: 'moon', … }` und den Import von `buildMoonSwingRide` löschen. Gespeicherte Mondwiegen fallen dann über `validDesign` auf das Standard-Kettenkarussell zurück. `moonSwingRide.ts` kann bleiben oder gelöscht werden.
+- Ganz auf den Stand ohne Bauform-Auswahl: zusätzlich den ganzen `designs`-Block, die Imports von `buildBuiltSwingRide` und `buildSurrealSwingRide` und den Satz zur Mondwiege in der Beschreibung entfernen.
+
+**Nachtrag 2 zu 40 (Mittellinie des Schienenbands verfeinert):** gilt für alle Bahnen mit Schienenband (Turmbahn · Schienenband, Portalbahn · Schienenband, Stationen mit Bauform „Schienenband“ samt Schienen und Loopings, Mondspirale). In `coasterRibbon.ts`:
+- **Farbe:** warmes Perlmuttweiß `RIBBON_CAP = 0xf8e4d6` statt reinem Creme `0xfbf1e8` (jetzt `ORIGINAL_RIBBON_CAP`).
+- **Breite:** `RIBBON_LINE_SHARE = 0.27` von `capWidth`, mindestens `RIBBON_LINE_MIN = 0.026` (vorher 0,36 und mindestens 0,035).
+- **Sanftes Leuchten am Abend:** neues Material `pearlLineMaterial()`.
+  - Tagsüber kein Eigenleuchten.
+  - Mit dem Abendglühen (`dreamFxUniforms.uGlow`, `smoothstep(0.18, 0.7)`) leuchtet die Linie leicht in `0xffd8c2` (Stärke 0,55), mit einem langsamen Schimmer, der an der Strecke entlangläuft.
+  - Kein Punktlicht, unter der Bloom-Schwelle.
+- **Rückgängig:** in `ribbonMaterials` wieder `cap: satin(ORIGINAL_RIBBON_CAP)` verwenden (fertig als `ORIGINAL_ribbonMaterials`) und `RIBBON_LINE_SHARE = 0.36`, `RIBBON_LINE_MIN = 0.035` setzen.
+
+**Nachtrag 3 zu 40 (Baumenü der Achterbahn ausgedünnt, Entscheidung des Nutzers):** Die Turmbahn bleibt ohne Schienenband, die Portalbahn gibt es nur noch mit Schienenband.
+- **Im Baumenü** (`park_coaster.designs` in `buildingRegistry.ts`) stehen nur noch `tower` „Turmbahn“, `portal_ribbon` „Portalbahn“ (bisher „Portalbahn · Schienenband“) und `moon_spiral` „Mondspirale“.
+- **Neue Option `hidden` an `BuildingDesign`.**
+  - `portal` (jetzt „Portalbahn · klassische Schiene“) und `tower_ribbon` („Turmbahn · Schienenband“) sind damit ausgeblendet.
+  - Das Menü filtert sie heraus (`HudOverlay.vue`), und `SceneManager.designFor` nimmt sie für neue Bauten nicht mehr.
+  - `validDesign` kennt sie weiter: Bereits gebaute Bahnen mit diesen Bauformen behalten ihr Aussehen. Der Code bleibt vollständig erhalten.
+- Die Beschreibung der Achterbahn nennt jetzt Turmbahn, Portalbahn mit Schienenband und Mondspirale.
+- **Rückgängig:** `hidden: true` an den beiden Einträgen entfernen und die alten Bezeichnungen wieder eintragen.
+
+**Nachtrag zu 42 (Mondspirale überarbeitet nach `docs/the-fold/Opus-Mondspirale.md`):** nur `moonSpiralCoaster.ts`. Bauform `moon_spiral`, 4 × 3 Felder, die zwölf Paletten, Band und Bandmaterialien bleiben gleich. Die erste Fassung liegt unverändert als `ORIGINAL_buildMoonSpiralCoaster` in `legacyMoonSpiralCoaster.ts` (nicht im Menü).
+
+**Strecke**
+- Nicht mehr eine Catmull-Rom-Kurve durch 20 Handpunkte. Der Grundriss entsteht aus der Krümmung entlang der Bogenlänge, in dieser Folge:
+  1. Bahnsteiggerade 0,86
+  2. Klothoide 0,7
+  3. sich verengende Spirale, Radius 1,0 → 0,86, 1,36 Windungen
+  4. Klothoide 0,55
+  5. Gerade an der Nordseite (gelöst, ca. 0,8)
+  6. Klothoide 0,55
+  7. weiter Bogen über die Westseite (Radius gelöst, ca. 0,95)
+  8. Klothoide 0,65 zurück auf die Gerade
+- **Nur Linkskurven, kein Gegenbogen, keine Sprünge im Radius.** Die Runde schließt ein kleiner Newton-Löser über die Länge der Nordgeraden und den Radius des Westbogens.
+- **Höhe getrennt vom Grundriss:**
+  - Bahnsteig eben auf 0,3.
+  - Gleichmäßiger Anstieg auf 2,0 mit weichem Beginn und Ende (`easedRamp`).
+  - Kurzes fast ebenes Gleiten am Scheitel hinter dem Mond.
+  - Eine Abfahrt über die ganze Nordgerade und den Westbogen, die vor dem Bahnsteig wieder eben ausläuft.
+  - Steigung höchstens ca. 29 %, Gefälle ca. 44 %.
+- Band, Stützen und Wagen nutzen dieselbe Kurve (Kontrollpunkte alle 0,05, `arcLengthDivisions` 4000, 720 Bandschritte). Die Kurve wird einmal pro Spielsitzung berechnet (`moonSpiralTrack()`).
+
+**Mond freigestellt**
+- Größer und höher: Radius 0,45, Mitte auf 1,92. Er steht über den vorderen Windungen, der Zug gleitet am Scheitel hinten auf seiner Höhe vorbei.
+- Er ruht auf einem schlanken Porzellanstiel in einem Roségoldkelch, mit kleiner Fuge. Die Säule über dem Mond entfällt.
+- Die Lichtperle schwebt jetzt über dem Mond statt seitlich.
+- Der offene Roségoldbogen bleibt (1,45 π, vom Betrachter weg geneigt).
+
+**Träger**
+- Statt 13 radialer Arme gibt es einen gleichmäßigen Takt von Stützen alle 0,8: schlanke Pfosten, Torbögen nur über 1,25 Höhe.
+- Eine Stütze darf um bis zu 0,16 ausweichen und steht nur dort, wo im Umkreis von 0,24 (Bogen: 0,37) keine tiefere Strecke liegt.
+- Wo das nicht geht, trägt nur an der Rückseite der Spirale ein kurzer Arm vom Mond. Die Vorderseite zur üblichen Kamera bleibt frei.
+
+**Station**
+- Kürzer passend zur Geraden: Bahnsteig 1,12 lang.
+- Vier statt sechs schlankere Säulen, nach dem Opallicht-Pavillon.
+- Dach etwas flacher, Treppe nach Süden am Westende, zwei Laternen.
+- Opales Oberlicht mit Roségoldring bleibt.
+
+**Fahrt**
+- Zeitprofil ab dem tatsächlichen Haltepunkt (behebt den Versatz zwischen `lapTimes` und `startU`).
+  - sanftes Anfahren
+  - gleichmäßiger Lift 0,42
+  - weiches Abbremsen am Scheitel auf 0,27
+  - Tempo aus der Fallhöhe, bis ca. 1,1
+  - weiches Abbremsen bis zum Halt
+- Die Runde beginnt und endet im Stand am selben Punkt.
+- Die drei Wagen halten auf der Geraden. Gemessen: mindestens 0,4 Abstand zum Mond und 0,75 Höhe zwischen kreuzenden Strängen.
+
+**Bilder:** `docs/the-fold/mondspirale-vorher-*.jpg`, `mondspirale-nachher-*.jpg`, `mondspirale-viertel-daemmerung.jpg`.
+
+**Rückgängig:** in `buildingRegistry.ts` für `moon_spiral` `ORIGINAL_buildMoonSpiralCoaster` aus `legacyMoonSpiralCoaster.ts` eintragen.
+
+## 44. Natur selbst setzen: keine automatische Landvegetation mehr
+
+- Entfallen sind die Schalter „Automatische Vegetation“, „Traumvegetation“ und „Sanfte Vegetation“ samt der zufälligen Verteilung (Randwald, Wiesenbäume, Büsche, Lichtblüten, Pflanzen neben Häusern). Die weiche Form gilt jetzt immer. Felsen, Gelände und Gebäude sind unverändert.
+- Neu unter „Natur“: Zypresse (4 Varianten), Pinie (3), Trauerweide (3), je 1×1. Der Blütenbaum hat zusätzlich drei gestaffelte Kronen. Code: `singleTrees.ts`.
+- „Ufergräser“ zeigt die bisherige Mischung aus Gras, Silberhalmen und Schilfspitzen.
+
+**Bilder:** `docs/the-fold/natur-menue.jpg`, `natur-pavillon-am-fluss.png`.
+
+**Rückgängig:** Die harten Formen und die alte Zufallsverteilung stehen im Git-Stand `ab98528` (`natureBuilder.ts`, `InstancedPropManager.ts`). Die nie committete Traumvegetation liegt als Kopie in `docs/legacy/dreamVegetationBuilder.ts.txt`.

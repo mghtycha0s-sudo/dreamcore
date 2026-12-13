@@ -12,7 +12,7 @@ import { indirectFx } from './shaders/indirectLight';
 import { shimmerFx } from './shaders/materialShimmer';
 import { POOL_WATER_Y } from './builders/poolBuilders';
 import { moonPalette } from './builders/moonHouse';
-import { hasGardenPlants, meshBuilder, setSurrealRedesign, surrealMode } from './redesigns';
+import { meshBuilder, setSurrealRedesign, surrealMode } from './redesigns';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
@@ -62,6 +62,7 @@ import {
   updateTerrainAndMoisture
 } from './builders/terrainBuilder';
 import { createDreamTerrainMaterial, DreamTerrainUniforms } from './shaders/dreamTerrainShader';
+import { LawnPatterns } from './shaders/lawnBake';
 import { createDreamWaterMaterial, createRaisedWaterMaterial, DreamWaterUniforms } from './shaders/dreamWaterShader';
 import { createDreamBackdrop, DreamSkyUniforms } from './shaders/dreamSkyShader';
 import { createDreamGradePass, DreamGradeUniforms, wavePointerNdc } from './shaders/dreamGradeShader';
@@ -165,9 +166,9 @@ export const DEFAULT_GRAPHICS_OPTIONS = {
   extendedMist: true,
   materialShimmer: true,
   lightBalance: true,
+  dreamLawn: true,
+  meadowFlowers: true,
   softMeadow: true,
-  softVegetation: true,
-  autoVegetation: true,
   shoreGrass: true,
   filmGlow: true,
   antialias: true,
@@ -240,6 +241,8 @@ export class SceneManager {
   private callbacks: SceneCallbacks;
 
   private renderer: THREE.WebGLRenderer;
+
+  private lawnPatterns!: LawnPatterns;
   private scene: THREE.Scene;
   private camera: THREE.OrthographicCamera;
   private controls: OrbitControls;
@@ -304,6 +307,7 @@ export class SceneManager {
   private waterfalls: THREE.Mesh[] = [];
   private frameTime = { value: 0 };
   private cloudClock = 0;
+  private lawnWindClock = 0;
 
   private buildingBatches = new BuildingBatches();
   private buildingsGroup = new THREE.Group();
@@ -549,7 +553,8 @@ export class SceneManager {
     this.moistureTexture = moistureObj.texture;
     this.moistureBuffer = moistureObj.buffer;
 
-    const terrainMatObj = createDreamTerrainMaterial(this.moistureTexture, TERRAIN_SPAN, VOLCANO);
+    this.lawnPatterns = new LawnPatterns(this.renderer, TERRAIN_SPAN);
+    const terrainMatObj = createDreamTerrainMaterial(this.moistureTexture, TERRAIN_SPAN, VOLCANO, this.lawnPatterns);
     this.terrainUniforms = terrainMatObj.uniforms;
 
     const waterMatObj = createDreamWaterMaterial(this.moistureTexture, TERRAIN_SPAN);
@@ -587,7 +592,11 @@ export class SceneManager {
     this.scene.add(this.raisedWaterMesh, this.fallSheets, this.fallFoam, this.fallSpray);
 
     // 8. Buildings and shared prop batches
-    this.propManager = new InstancedPropManager(this.graphicsOptions.softVegetation);
+    indirectFx.uDreamLawn.value = this.graphicsOptions.dreamLawn;
+    indirectFx.uSoftMeadow.value = this.graphicsOptions.softMeadow;
+    this.terrainUniforms.uMeadowFlowers.value = this.graphicsOptions.meadowFlowers;
+    this.propManager = new InstancedPropManager();
+    this.propManager.setShoreGrassVisible(this.graphicsOptions.shoreGrass);
     this.scene.add(this.buildingsGroup, this.buildingBatches.root);
     this.scene.add(this.propManager.root);
 
@@ -756,6 +765,7 @@ export class SceneManager {
 
     const dom = this.renderer.domElement;
     dom.addEventListener('pointermove', this.onPointerMove);
+    dom.addEventListener('webglcontextrestored', this.onContextRestored);
     dom.addEventListener('pointerdown', this.onPointerDown, true);
     dom.addEventListener('pointerup', this.onPointerUp);
     dom.addEventListener('pointercancel', this.finishStroke);
@@ -773,6 +783,7 @@ export class SceneManager {
   }
 
   public setReflectionQuality(quality: ReflectionQuality): void {
+    waterLightFx.uLocalReflections.value = quality !== 'off';
     this.reflection.setQuality(quality);
   }
 
@@ -811,22 +822,18 @@ export class SceneManager {
   public setGraphicsOption(option: GraphicsOption, enabled: boolean): void {
     this.graphicsOptions[option] = enabled;
     switch (option) {
-      case 'autoVegetation':
       case 'shoreGrass':
-        this.propManager.setVegetationVisibility(this.graphicsOptions.autoVegetation, this.graphicsOptions.shoreGrass);
+        this.propManager.setShoreGrassVisible(enabled);
         this.shadowStale = true;
         this.reflection.invalidate();
         break;
-      case 'softVegetation':
-        if (enabled === this.propManager.softVegetation) break;
-        this.scene.remove(this.propManager.root);
-        this.propManager.dispose();
-        this.propManager = new InstancedPropManager(enabled);
-        this.propManager.setVegetationVisibility(this.graphicsOptions.autoVegetation, this.graphicsOptions.shoreGrass);
-        this.scene.add(this.propManager.root);
-        this.cachedGhostKey = '';
-        this.syncObjects({});
-        this.updateHoverAndPreview();
+      case 'dreamLawn':
+        indirectFx.uDreamLawn.value = enabled;
+        this.reflection.invalidate();
+        break;
+      case 'meadowFlowers':
+        this.terrainUniforms.uMeadowFlowers.value = enabled;
+        this.reflection.invalidate();
         break;
       case 'softMeadow':
         indirectFx.uSoftMeadow.value = enabled;
@@ -934,13 +941,13 @@ export class SceneManager {
     const designs = getBuildingDefinition(type)?.designs;
     if (!designs) return undefined;
     const chosen = this.designChoices.get(type);
-    return designs.some(d => d.id === chosen) ? chosen : designs[0].id;
+    return designs.some(d => d.id === chosen && !d.hidden) ? chosen : designs[0].id;
   }
 
   private buildToolPreview(def: BuildingDefinition, seed: number, level: number, upperSection = false): THREE.Group {
     return def.id === SHOP_TYPE
       ? buildShopModule(seed, level, { shopVariants: [this.shopVariant], upperSection })
-      : meshBuilder(def, this.designFor(def.id), this.graphicsOptions.softVegetation)(seed, level);
+      : meshBuilder(def, this.designFor(def.id))(seed, level);
   }
 
   public getActiveTool(): ToolId | null {
@@ -2222,7 +2229,7 @@ export class SceneManager {
       const ctx = this.lastResolver?.contexts.get(target.id);
       const center = gridToWorldCenter(gx, gz);
       this.ensureGhostModel(`${def.id}_replace_${target.id}_${JSON.stringify(ctx)}`, () =>
-        meshBuilder(def, target.design, this.graphicsOptions.softVegetation)(target.seed, 1, ctx));
+        meshBuilder(def, target.design)(target.seed, 1, ctx));
       this.setGhostColors(true, true);
       this.ghostPadMesh.scale.set(0.98, 1, 0.98);
       this.ghostRoot.position.set(center.x, planeY, center.z);
@@ -2283,7 +2290,8 @@ export class SceneManager {
     const displayFp = getEffectiveFootprint(def, displayRot);
     const center = gridToWorldCenter(gx, gz, displayFp.w, displayFp.d);
 
-    this.ensureGhostModel(`${def.id}_lv1_${variantKey}`, () => this.buildToolPreview(def, 777, 1));
+    this.ensureGhostModel(`${def.id}_lv1_${variantKey}`,
+        () => this.buildToolPreview(def, def.variantCount ? 0 : 777, 1));
     this.setGhostColors(check.valid, false);
     this.ghostPadMesh.scale.set(displayFp.w * 0.98, 1, displayFp.d * 0.98);
     this.ghostRoot.position.set(center.x, planeY, center.z);
@@ -2536,10 +2544,8 @@ export class SceneManager {
     const bbox = new THREE.Box3();
     for (const b of data.buildings) {
       const ctx = resolver.contexts.get(b.id)!;
-      const planted = b.type === 'dream_path' ? ctx.cluster2x2?.isAnchor && ctx.cluster2x2.variant === 1 : hasGardenPlants(b.type);
       const key = JSON.stringify([b.type, b.gridX, b.gridZ, this.world.getLevelAt(b.gridX, b.gridZ),
-        b.level, b.storeys, b.shopVariants, b.seed, b.design, ctx, surrealMode(),
-        planted && this.graphicsOptions.softVegetation]);
+        b.level, b.storeys, b.shopVariants, b.seed, b.design, ctx, surrealMode()]);
       if (key === this.renderKeys.get(b.id)) continue;
       const old = this.buildingMeshes.get(b.id);
       if (old) this.removeBuildingMesh(b.id, old);
@@ -2622,7 +2628,7 @@ export class SceneManager {
     const fp = getEffectiveFootprint(def, b.rotation);
     const center = gridToWorldCenter(b.gridX, b.gridZ, fp.w, fp.d);
     const group = adjacency.sections ? new THREE.Group() :
-      meshBuilder(def, b.design, this.graphicsOptions.softVegetation)(b.seed, b.level, adjacency);
+      meshBuilder(def, b.design)(b.seed, b.level, adjacency);
     for (const section of adjacency.sections ?? []) {
       const sectionDef = getBuildingDefinition(section.type)!;
       const mesh = sectionDef.buildMesh(b.seed, section.level, section.context);
@@ -2712,6 +2718,7 @@ export class SceneManager {
     this.waterUniforms.uMirrorMoon.value.copy(look.skyGlow).lerp(new THREE.Color(1, 1, 1), 0.5)
       .multiplyScalar(0.45 + 0.55 * look.night);
     this.terrainUniforms.uNightTint.value = look.night;
+    this.terrainUniforms.uWindStrength.value = windStrength;
 
     this.gradeUniforms.uTint.value.copy(look.gradeTint);
 
@@ -2910,10 +2917,11 @@ export class SceneManager {
     }
 
     this.terrainUniforms.uTime.value = elapsed;
-    if (this.graphicsOptions.softMeadow) {
-      // Orthographic zoom controls apparent size regardless of camera distance or device DPR.
-      this.terrainUniforms.uMeadowDetail.value = THREE.MathUtils.smoothstep(this.camera.zoom, 1.35, 3.15);
-    }
+    this.lawnWindClock += dt * wind * (0.45 + 0.55 * wind);
+    this.terrainUniforms.uWindTime.value = this.lawnWindClock;
+    this.terrainUniforms.uWindStrength.value = wind;
+    // Orthographic zoom controls apparent size regardless of camera distance or device DPR.
+    this.terrainUniforms.uMeadowDetail.value = THREE.MathUtils.smoothstep(this.camera.zoom, 1.35, 3.15);
     this.waterUniforms.uTime.value = elapsed;
     if (waterLightFx.uWaterLight.value) {
       waterLightFx.uWaterLightTime.value = this.cloudClock * 0.55;
@@ -3009,6 +3017,8 @@ export class SceneManager {
     }
   };
 
+  private onContextRestored = (): void => this.lawnPatterns.bake();
+
   private handleResize = (): void => {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
@@ -3044,6 +3054,7 @@ export class SceneManager {
     cancelAnimationFrame(this.animFrameId);
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointermove', this.onPointerMove);
+    dom.removeEventListener('webglcontextrestored', this.onContextRestored);
     dom.removeEventListener('pointerdown', this.onPointerDown, true);
     dom.removeEventListener('pointerup', this.onPointerUp);
     dom.removeEventListener('pointercancel', this.finishStroke);
@@ -3065,6 +3076,7 @@ export class SceneManager {
     this.controls.dispose();
     this.fxaaPass.dispose();
     this.reflection.dispose();
+    this.lawnPatterns.dispose();
     this.waterLight.dispose();
     this.indirectLight.dispose();
     this.waterUniforms.uFlowMap.value.dispose();

@@ -5,7 +5,10 @@ import { buildGlassHallMesh } from './builders/glassHallBuilder';
 import { buildShopModule } from './builders/shopModuleBuilder';
 import { buildDreamPathMesh } from './builders/dreamPathBuilder';
 import { buildDreamGroveMesh } from './builders/natureBuilder';
+import { buildCypressTreeMesh, buildPineTreeMesh, buildWillowTreeMesh } from './builders/singleTrees';
 import { buildLanternPavilion, buildMoonObservatory } from './builders/dreamLandmarks';
+import { buildCrescentObservatory } from './builders/moonObservatory';
+import { buildOpalPavilion } from './builders/opalPavilion';
 import { buildDreamChapel } from './builders/chapelBuilder';
 import {
   buildFerrisWheel,
@@ -20,7 +23,7 @@ import {
   buildSpiralSlide,
   buildWaveSlides
 } from './builders/parkBuilders';
-import { buildBuiltCoaster } from './builders/surreal/builtCoaster';
+import { buildBuiltCoaster, buildBuiltRibbonCoaster } from './builders/surreal/builtCoaster';
 import { buildParkEntrance, buildParkFence } from './builders/parkGateBuilders';
 import { buildSwingRide, buildTeacups } from './builders/flatRideBuilders';
 import {
@@ -28,16 +31,27 @@ import {
 } from './builders/parkFurnitureBuilders';
 import { DIVING_TOWER, POOL_TILE, SLIDE_CHANNEL, SLIDE_LARGE_POOL, SLIDE_POOL, SLIDE_TOWER, SLIDE_TUBE } from './slideNetwork';
 import { buildDivingTower, buildPoolBasin } from './builders/poolBuilders';
+import { buildPoolrooms } from './builders/poolrooms';
 import { buildOculusSanctuary } from './builders/templeBuilder';
 import { buildPillarRotunda, buildRibPyramid } from './builders/templeProposals';
+import { buildDawnTemple } from './builders/dawnTemple';
+import { buildSunCourt } from './builders/sunCourt';
 import { buildMirrorLighthouse } from './builders/lighthouseBuilder';
 import { COASTER_LOOP, COASTER_STATION, COASTER_TRACK } from './coasterNetwork';
 import { buildCoasterLoop, buildCoasterStation, buildCoasterTrack } from './builders/coasterBuilders';
 import { RAIL_STATION, RAIL_TRACK } from './railNetwork';
 import { buildPlayground } from './builders/playgroundBuilder';
 import { buildBlossomFerrisWheel, buildBlossomGrandFerrisWheel } from './builders/surreal/blossomWheel';
+import { buildBlossomCarousel } from './builders/surreal/blossomCarousel';
+import { buildBuiltCarousel } from './builders/surreal/builtCarousel';
+import { buildSurrealCarousel } from './builders/surreal/surrealCarousel';
+import { buildBuiltSwingRide } from './builders/surreal/builtSwingRide';
+import { buildSurrealSwingRide } from './builders/surreal/surrealSwingRide';
+import { buildMoonSwingRide } from './builders/surreal/moonSwingRide';
+import { surrealMode } from './surrealFlag';
 import { buildBuiltFerrisWheel, buildBuiltGrandFerrisWheel } from './builders/surreal/builtFerrisWheel';
-import { buildSurrealCoaster } from './builders/surreal/surrealCoaster';
+import { buildSurrealCoaster, buildSurrealRibbonCoaster } from './builders/surreal/surrealCoaster';
+import { buildMoonSpiralCoaster } from './builders/surreal/moonSpiralCoaster';
 import { buildSurrealFerrisWheel, buildSurrealGrandFerrisWheel } from './builders/surreal/surrealFerrisWheel';
 import { buildRailStation, buildRailTrack } from './builders/railBuilders';
 import {
@@ -49,6 +63,7 @@ import {
 } from './builders/buildingBuilders';
 import {
   buildBlossomTreeMesh,
+  BLOSSOM_FORMS,
   buildDreamPoolMesh,
   buildFloatingRockMesh,
   buildHandlessClockMesh,
@@ -84,6 +99,16 @@ export interface BuildingDefinition {
   autoOrientToWater?: boolean;
   autoSpanBanks?: boolean;
   supportsVariantCycle?: boolean;
+  /**
+   * Variants picked by `seed % variantCount`: a click steps through them in order,
+   * a newly placed one starts with the first (the one the preview shows).
+   */
+  variantCount?: number;
+  /**
+   * Looks a click stores in `treeForm` and leaves the seed untouched, so that
+   * buildings from older saves keep theirs.
+   */
+  formCount?: number;
   /** Levels are storeys: demolishing removes the top storey first. */
   stackable?: boolean;
   /** Height of the dashed preview box while placing. */
@@ -101,6 +126,11 @@ export interface BuildingDesign {
   id: string;
   label: string;
   buildMesh: (seed: number, level: number, adjacency?: AdjacencyContext) => THREE.Group;
+  /**
+   * No longer offered in the build menu. Buildings that already carry this
+   * design keep their look (saves stay valid); new ones cannot pick it.
+   */
+  hidden?: boolean;
 }
 
 const ICON = (d: string) =>
@@ -312,7 +342,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   lantern_pavilion: {
     id: 'lantern_pavilion',
     label: 'Laternenpavillon',
-    description: 'Offener Pavillon mit glasiertem Dach, Sitzbänken und einer warmen Laterne. An zwei Seiten lässt sich ein Traumpfad anschließen.',
+    description: 'Offener Pavillon mit Sitzbänken und einer warmen Laterne. Als Opallicht mit schwebendem Keramikring oder in der klassischen Bauform. An zwei Seiten lässt sich ein Traumpfad anschließen.',
     iconSvg: ICON('M2 9l4-4h12l4 4H2zm3 1v9m14-9v9M3 19h18M12 9v3m-2 2l2-2 2 2-2 2z'),
     category: 'decor',
     footprint: { w: 2, d: 2 },
@@ -320,6 +350,11 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     maxLevel: 1,
     supportsVariantCycle: true,
     previewHeight: 1.7,
+    designs: [
+      { id: 'opal', label: 'Opallicht', buildMesh: buildOpalPavilion },
+      { id: 'classic', label: 'Klassisch', buildMesh: buildLanternPavilion }
+    ],
+    // Older saves have no design field and must keep the original silhouette.
     buildMesh: buildLanternPavilion
   },
   dream_chapel: {
@@ -351,16 +386,22 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   },
   rib_pyramid: {
     id: 'rib_pyramid',
-    label: 'Rippen-Pyramide',
-    description: 'Tempel-Vorschlag A: eine Pyramide aus gestapelten Rippen wie beim Spire-Turm, auf einem cremefarbenen Sockel mit Eckspitzen. Vorne glüht ein kleines rundes Portal, davor schwebt eine leuchtende Kugel. Klick: Variante (Rosa, Lachs, Aprikose).',
-    iconSvg: ICON('M12 3L4 19h16zM8 15h8M9.5 11h5M12 15.5a1.6 1.6 0 100-3.2 1.6 1.6 0 000 3.2M2 21h20'),
+    label: 'Tempel',
+    description: 'Im Sonnenhof schwebt eine goldene Sonne über dem offenen Dach. Auch als Tempel der Morgenröte und Rippen-Pyramide wählbar. Erneut auf den ausgewählten Tempel klicken, um die Farbe zu wechseln.',
+    iconSvg: ICON('M3 19V4Q7 7 7 15H17Q17 7 21 4V19M8 18h8M2 21h20M12 4v2M8 12a4 4 0 1 1 8 0'),
     category: 'decor',
     footprint: { w: 3, d: 3 },
     placementRule: 'land',
     maxLevel: 1,
     supportsVariantCycle: true,
     noGroundDecor: true,
-    previewHeight: 2.3,
+    previewHeight: 2.52,
+    designs: [
+      { id: 'sun_court', label: 'Sonnenhof', buildMesh: buildSunCourt },
+      { id: 'dawn', label: 'Tempel der Morgenröte', buildMesh: buildDawnTemple },
+      { id: 'ribbed', label: 'Rippen-Pyramide', buildMesh: buildRibPyramid }
+    ],
+    // Older saves have no design field and must keep the original silhouette.
     buildMesh: buildRibPyramid
   },
   pillar_rotunda: {
@@ -380,14 +421,18 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   moon_observatory: {
     id: 'moon_observatory',
     label: 'Mondobservatorium',
-    description: 'Unter der glasierten Kuppel sucht ein Teleskop langsam den Himmel ab. Abends glühen die runden Fenster.',
+    description: 'Die Sichelwarte trägt eine schwebende Mondsichel über einer offenen Perlmuttkuppel mit Sternenhimmel. Auch als klassische Sternwarte verfügbar. Erneut auf die ausgewählte Sternwarte klicken, um ihre Farbe zu wechseln.',
     iconSvg: ICON('M3 21h18M5 21v-9h14v9M5 12a7 7 0 0 1 11-6M11 12l6-8 3 2-5 6m-5 9v-4h4v4'),
     category: 'decor',
     footprint: { w: 2, d: 2 },
     placementRule: 'land',
     maxLevel: 1,
     supportsVariantCycle: true,
-    previewHeight: 1.8,
+    previewHeight: 2.26,
+    designs: [
+      { id: 'crescent', label: 'Sichelwarte', buildMesh: buildCrescentObservatory },
+      { id: 'classic', label: 'Klassische Sternwarte', buildMesh: buildMoonObservatory }
+    ],
     buildMesh: buildMoonObservatory
   },
   stair_tower: {
@@ -432,7 +477,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   blossom_tree: {
     id: 'blossom_tree',
     label: 'Blütenbaum',
-    description: 'Pastellfarbene Blütenkrone, die sich im Traumwind wiegt – nachts glimmen einzelne Blüten (Land, 1×1)',
+    description: 'Pastellfarbene Blütenkrone, die sich im Traumwind wiegt – nachts glimmen einzelne Blüten (Land, 1×1). Klick auf den Baum: nächste Variante (Farben und gestaffelte Kronen).',
     iconSvg: ICON('M12 21v-7m0 0l-3-3m3 3l3-2M7 9a3 3 0 0 1 5-3 3 3 0 0 1 5 3 3 3 0 0 1-2 5H9a3 3 0 0 1-2-5z'),
     category: 'nature',
     footprint: { w: 1, d: 1 },
@@ -440,8 +485,57 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     maxLevel: 1,
     providesMoisture: 0.8,
     supportsVariantCycle: true,
+    formCount: BLOSSOM_FORMS,
     previewHeight: 1.0,
     buildMesh: buildBlossomTreeMesh
+  },
+  cypress_tree: {
+    id: 'cypress_tree',
+    label: 'Zypresse',
+    description: 'Ein einzelner schlanker Baum (Land, 1×1). Klick auf den Baum: nächste Variante (Traum, Säule, Salbei, Flieder).',
+    iconSvg: ICON('M12 2c2 3 3.200 7 3.200 10.500S14 18 12 18s-3.200-2-3.200-5.500S10 5 12 2zM12 18v4'),
+    category: 'nature',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    providesMoisture: 0.8,
+    noGroundDecor: true,
+    supportsVariantCycle: true,
+    variantCount: buildCypressTreeMesh.variants,
+    previewHeight: 1.55,
+    buildMesh: buildCypressTreeMesh
+  },
+  pine_tree: {
+    id: 'pine_tree',
+    label: 'Pinie',
+    description: 'Ein einzelner Baum mit weicher, breiter Krone (Land, 1×1). Klick auf den Baum: nächste Variante (Schirm, hoch und blau, breit und flieder).',
+    iconSvg: ICON('M12 22v-9M12 13l-3-3M4 10c0-3 3-4 4-3 1-4 7-4 8 0 2-1 4 1 4 3H4z'),
+    category: 'nature',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    providesMoisture: 0.8,
+    noGroundDecor: true,
+    supportsVariantCycle: true,
+    variantCount: buildPineTreeMesh.variants,
+    previewHeight: 1.55,
+    buildMesh: buildPineTreeMesh
+  },
+  willow_tree: {
+    id: 'willow_tree',
+    label: 'Trauerweide',
+    description: 'Herabhängende Zweige, auf freiem Land oder direkt am Ufer (Land, 1×1). Klick auf den Baum: nächste Variante (Salbei, Silberblau, Flieder).',
+    iconSvg: ICON('M12 22V9M5 18c-1-9 3-14 7-14s8 5 7 14M8 15c0-4 1-7 4-7s4 3 4 7'),
+    category: 'nature',
+    footprint: { w: 1, d: 1 },
+    placementRule: 'land',
+    maxLevel: 1,
+    providesMoisture: 0.8,
+    noGroundDecor: true,
+    supportsVariantCycle: true,
+    variantCount: buildWillowTreeMesh.variants,
+    previewHeight: 1.4,
+    buildMesh: buildWillowTreeMesh
   },
   water_column: {
     id: 'water_column',
@@ -495,6 +589,20 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     noGroundDecor: true,
     previewHeight: 0.24,
     buildMesh: buildPoolBasin
+  },
+  poolrooms: {
+    id: 'poolrooms',
+    label: 'Poolrooms',
+    description: 'Offene Schwimmhalle mit scheinbar endlosen Bogengängen und einem schwebenden Lichtring. Mit R drehen. Erneut auf die ausgewählte Halle klicken, um ihre Farbe zu wechseln.',
+    iconSvg: ICON('M2 14V4h20v10M3 13v-3a4 4 0 0 1 8 0v3m2 0v-3a4 4 0 0 1 8 0v3M2 16q2-2 5 0t5 0 5 0 5 0M2 20q2-2 5 0t5 0 5 0 5 0'),
+    category: 'pool',
+    footprint: { w: 4, d: 3 },
+    placementRule: 'land',
+    maxLevel: 1,
+    noGroundDecor: true,
+    supportsVariantCycle: true,
+    previewHeight: 1.84,
+    buildMesh: buildPoolrooms
   },
   [DIVING_TOWER]: {
     id: DIVING_TOWER,
@@ -599,7 +707,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   park_coaster: {
     id: 'park_coaster',
     label: 'Achterbahn',
-    description: 'Eine Rundstrecke mit drei Wagen für Träumer. Als Turmbahn fährt sie als Acht durch einen Torturm, als Portalbahn durch leuchtende Ringe.',
+    description: 'Eine Rundstrecke mit drei Wagen für Träumer. Als Turmbahn fährt sie als Acht durch einen Torturm, als Portalbahn auf einem rosé Schienenband durch leuchtende Ringe, als Mondspirale um einen Perlmuttmond.',
     iconSvg: ICON('M3 17c5 0 4-10 8-10s3 9 10 9M3 20h18M7 20v-6m4 6V7m4 13v-7m4 7v-4'),
     category: 'park',
     footprint: { w: 4, d: 3 },
@@ -609,7 +717,11 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     previewHeight: 2.85,
     designs: [
       { id: 'tower', label: 'Turmbahn', buildMesh: buildBuiltCoaster },
-      { id: 'portal', label: 'Portalbahn', buildMesh: buildSurrealCoaster }
+      { id: 'portal_ribbon', label: 'Portalbahn', buildMesh: buildSurrealRibbonCoaster },
+      { id: 'moon_spiral', label: 'Mondspirale', buildMesh: buildMoonSpiralCoaster },
+      // Not chosen by the player; only kept so built ones keep their look
+      { id: 'portal', label: 'Portalbahn · klassische Schiene', buildMesh: buildSurrealCoaster, hidden: true },
+      { id: 'tower_ribbon', label: 'Turmbahn · Schienenband', buildMesh: buildBuiltRibbonCoaster, hidden: true }
     ],
     buildMesh: buildBuiltCoaster
   },
@@ -623,6 +735,11 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     placementRule: 'land',
     maxLevel: 1,
     previewHeight: 0.9,
+    // The station's design decides the look of its whole circuit (track and loops follow it).
+    designs: [
+      { id: 'classic', label: 'Klassische Schiene', buildMesh: buildCoasterStation },
+      { id: 'ribbon', label: 'Schienenband', buildMesh: (seed, level, ctx) => buildCoasterStation(seed, level, ctx, true) }
+    ],
     buildMesh: buildCoasterStation
   },
   [COASTER_TRACK]: {
@@ -714,7 +831,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   park_carousel: {
     id: 'park_carousel',
     label: 'Karussell',
-    description: 'Unter einem gestreiften Pastelldach galoppieren Pferdchen auf goldenen Stangen, innen schaukeln Mondsicheln. Nachts leuchtet jeder Bogen am Dachrand.',
+    description: 'Unter einem gestreiften Pastelldach galoppieren Pferdchen auf goldenen Stangen, innen schaukeln Mondsicheln. Nachts leuchtet jeder Bogen am Dachrand. Das Blütenkarussell trägt eine flache Blüte aus Creme und Rosé mit einem opalen Herz.',
     iconSvg: ICON('M3 9l9-5 9 5H3zm9-5V2m0 7v11M7 9v8m10-8v8M4 17h6m4 0h6M5 21h14'),
     category: 'park',
     footprint: { w: 2, d: 2 },
@@ -722,12 +839,22 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     maxLevel: 1,
     supportsVariantCycle: true,
     previewHeight: 2,
+    designs: [
+      // What was built before the picker: the Markisenkarussell in Surreal-Test,
+      // the striped original in Original (same as carousels without a design)
+      {
+        id: 'classic', label: 'Karussell',
+        buildMesh: (seed, level, context) => surrealMode() ? buildBuiltCarousel(seed, level, context) : buildParkCarousel(seed)
+      },
+      { id: 'star', label: 'Sternenkarussell', buildMesh: buildSurrealCarousel },
+      { id: 'blossom', label: 'Blütenkarussell', buildMesh: buildBlossomCarousel }
+    ],
     buildMesh: buildParkCarousel
   },
   park_swing_ride: {
     id: 'park_swing_ride',
     label: 'Kettenkarussell',
-    description: 'Zehn Sitze an Ketten. Die Krone steigt am Turm empor, und die Träumer fliegen im weiten Bogen hinaus.',
+    description: 'Zehn Sitze an Ketten. Die Krone steigt am Turm empor, und die Träumer fliegen im weiten Bogen hinaus. In der Mondwiege trägt ein schlanker Turm eine opale Mondsichel mit einer leuchtenden Perle, die Träumer schweben in Blütenkelchen unter einem schmalen Porzellanring.',
     iconSvg: ICON('M4 8l8-5 8 5H4zm8 0v13M8 21h8M6 8l-3 8m15-8l3 8M1 16h4m14 0h4'),
     category: 'park',
     footprint: { w: 2, d: 2 },
@@ -735,6 +862,16 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
     maxLevel: 1,
     supportsVariantCycle: true,
     previewHeight: 2,
+    designs: [
+      // What was built before the picker: the Markisen-Kettenflieger in Surreal-Test,
+      // the lacquered original in Original (same as swing rides without a design)
+      {
+        id: 'classic', label: 'Kettenkarussell',
+        buildMesh: (seed, level, context) => surrealMode() ? buildBuiltSwingRide(seed, level, context) : buildSwingRide(seed)
+      },
+      { id: 'float', label: 'Schwebeschaukel', buildMesh: buildSurrealSwingRide },
+      { id: 'moon', label: 'Mondwiege', buildMesh: buildMoonSwingRide }
+    ],
     buildMesh: buildSwingRide
   },
   park_teacups: {
@@ -879,7 +1016,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   dream_grove: {
     id: 'dream_grove',
     label: 'Zypressenhain',
-    description: 'Ein kleiner Hain aus Zypressen, Pinien und Büschen. Lässt die Wiese satter wachsen (Land, 1×1)',
+    description: 'Ein kleiner Hain aus Zypressen, Pinien und Büschen. Lässt die Wiese satter wachsen (Land, 1×1). Klick auf den Hain: nächste Variante.',
     iconSvg: ICON('M12 2c2.2 3.5 3 7 3 10s-1.3 5-3 5-3-2-3-5 .8-6.5 3-10zM12 17v4M6 21V11c-1.5 2-2 4-2 5.5S5 19 6 19M18 21v-8c1.5 2 2 3.5 2 4.5'),
     category: 'nature',
     footprint: { w: 1, d: 1 },

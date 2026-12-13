@@ -69,6 +69,28 @@ export function getRiverHalfWidth(z: number, preset: WorldPresetId = DEFAULT_WOR
   return (preset === 'mountains' ? 0.93 : 1.35) + 0.3 * Math.sin(z * 0.21 + 1.0);
 }
 
+/**
+ * How far x lies outside the river's centre line. In the Bergtal the river swings
+ * sharply towards its mouths, so a tile counts the whole stretch the centre line
+ * covers across its own row. Neighbouring rows then always overlap and the river
+ * stays connected edge to edge instead of breaking into diagonal steps.
+ */
+export function riverDistanceAt(x: number, z: number, preset: WorldPresetId = DEFAULT_WORLD_PRESET): number {
+  if (preset !== 'mountains') return Math.abs(x - getRiverCenterWorldX(z, preset));
+  let lo = Infinity, hi = -Infinity;
+  for (let k = -2; k <= 2; k++) {
+    const c = getRiverCenterWorldX(z + k * 0.25, preset);
+    lo = Math.min(lo, c);
+    hi = Math.max(hi, c);
+  }
+  return x < lo ? lo - x : x > hi ? x - hi : 0;
+}
+
+/** Original Bergtal river test, before the stretch-covering fix (kept for rollback). */
+export function ORIGINAL_isMountainRiverAt(x: number, z: number): boolean {
+  return Math.abs(x - getRiverCenterWorldX(z, 'mountains')) <= getRiverHalfWidth(z, 'mountains');
+}
+
 function inBasin(x: number, z: number, cx: number, cz: number, rx: number, rz: number, phase = 0.7): boolean {
   const u = (x - cx) / rx, v = (z - cz) / rz;
   return u * u + v * v <= 1 + 0.08 * Math.sin(Math.atan2(v, u) * 3 + phase);
@@ -87,8 +109,7 @@ export function isNaturalWaterAt(x: number, z: number, preset: WorldPresetId = D
   if (preset === 'lakes') {
     return inBasin(x, z, 7.8, -12.7, 10.2, 6.2) || inBasin(x, z, 13.6, -14.6, 4.7, 3.9, 2.1);
   }
-  const river = getRiverCenterWorldX(z, preset);
-  if (Math.abs(x - river) <= getRiverHalfWidth(z, preset)) return true;
+  if (riverDistanceAt(x, z, preset) <= getRiverHalfWidth(z, preset)) return true;
   if (preset === 'mountains') return inBasin(x, z, 15.8, -13.1, 3.1, 2.3, 2.4);
   if (inBasin(x, z, -10.5, 10.0, 5.6, 4.3)) return true;
   return isBasinChannelAt(x, z);

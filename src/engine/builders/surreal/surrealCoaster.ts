@@ -3,14 +3,52 @@ import type { AdjacencyContext } from '../../AdjacencyResolver';
 import { addSeat } from '../../seats';
 import { StaticGeometryBatcher } from '../buildingBuilders';
 import { annulus } from './builtKit';
+import {
+  addArchPearl, addGateArch, addRibbon, archFits, pairHighSupports, ribbonMaterials, ribbonUnderside,
+  type RibbonSize, type TrackFrame
+} from './coasterRibbon';
 import { MYSTIC_STYLES, UP, box, calmGlow, cylinder, mysticGold, pearlOrb, satin, stoneOf } from './mysticKit';
 
 /*
  * Ringbahn: three open, floating gates mark the climb, descent and return.
  * The track and its capsule cars share arc-length coordinates and banking.
+ * In Surreal-Test the rail is a banked rosé band with a pale upper edge and
+ * the high piers are combined into slim gate arches (see coasterRibbon.ts).
  */
 
-export function buildSurrealCoaster(seed: number, _level = 1, _ctx?: AdjacencyContext): THREE.Group {
+/** Where the tapered piers stand along the track (0..1). */
+export const ORIGINAL_PORTAL_PIERS = [0.12, 0.265, 0.39, 0.56, 0.69, 0.865] as const;
+/** Piers under track higher than this become gate arches, two piers per arch. */
+export const PORTAL_ARCH_FROM = 1.0;
+/** Clear gap between an arch's crown and the floating band (a light pearl sits in it). */
+export const PORTAL_ARCH_GAP = 0.075;
+/**
+ * The band: its pale upper edge stays below the floating capsules (their
+ * underside is 0.086 above the track line).
+ */
+export const PORTAL_RIBBON: RibbonSize = { width: 0.15, height: 0.09, centre: 0.005, capWidth: 0.13, capHeight: 0.02 };
+
+/**
+ * The previous rail (before section 40 of optik-aenderungen.md): a rose satin
+ * tube (0xab5f72, radius 0.072) with two gold running edges (radius 0.016,
+ * 0.056 to the side and 0.046 up, banked). Still drawn in the "Original" view.
+ */
+export function ORIGINAL_addPortalRail(
+  batch: StaticGeometryBatcher, path: THREE.CatmullRomCurve3, rail: THREE.Material, gold: THREE.Material, railRadius: number,
+  axesAt: (t: number) => void, right: THREE.Vector3, up: THREE.Vector3
+): void {
+  batch.add(rail, new THREE.TubeGeometry(path, 200, railRadius, 10, true));
+  for (const side of [-1, 1]) {
+    const edge = new THREE.CatmullRomCurve3(Array.from({ length: 120 }, (_, i) => {
+      const u = i / 120;
+      axesAt(u);
+      return path.getPointAt(u).addScaledVector(right, side * 0.056).addScaledVector(up, 0.046);
+    }), true);
+    batch.add(gold, new THREE.TubeGeometry(edge, 200, 0.016, 6, true));
+  }
+}
+
+export function buildSurrealCoaster(seed: number, _level = 1, _ctx?: AdjacencyContext, ribbon = false): THREE.Group {
   const root = new THREE.Group();
   const batch = new StaticGeometryBatcher();
   const style = MYSTIC_STYLES[seed % MYSTIC_STYLES.length];
@@ -71,16 +109,17 @@ export function buildSurrealCoaster(seed: number, _level = 1, _ctx?: AdjacencyCo
   const basis = new THREE.Matrix4();
   const railRadius = 0.072;
 
-  // A rose-coloured track spine with two pale running edges.
-  batch.add(rail, new THREE.TubeGeometry(path, 200, railRadius, 10, true));
-  for (const side of [-1, 1]) {
-    const edge = new THREE.CatmullRomCurve3(Array.from({ length: 120 }, (_, i) => {
-      const u = i / 120;
+  // Surreal-Test: a banked rosé band on gate arches; "Original" keeps the tube rail
+  const surreal = ribbon;
+  if (surreal) {
+    const trackFrame: TrackFrame = (u, point, tan, side) => {
+      path.getPointAt(u, point);
       axesAt(u);
-      return path.getPointAt(u).addScaledVector(right, side * 0.056).addScaledVector(up, 0.046);
-    }), true);
-    batch.add(gold, new THREE.TubeGeometry(edge, 200, 0.016, 6, true));
-  }
+      tan.copy(tangent);
+      side.copy(right);
+    };
+    addRibbon(batch, ribbonMaterials(seed), trackFrame, PORTAL_RIBBON, 360, true);
+  } else ORIGINAL_addPortalRail(batch, path, rail, gold, railRadius, axesAt, right, up);
 
   // The tilted arches use the same local axes as the cars, with a clear opening
   // around the whole train and a warm inset along both faces.
@@ -100,14 +139,36 @@ export function buildSurrealCoaster(seed: number, _level = 1, _ctx?: AdjacencyCo
     }
   }
 
-  // A few tapered piers leave a visible gap beneath the track.
-  for (const u of [0.12, 0.265, 0.39, 0.56, 0.69, 0.865]) {
+  // A few tapered piers leave a visible gap beneath the track. In Surreal-Test
+  // the high ones are combined in pairs into slim gate arches, each with a
+  // calm light pearl under the floating band.
+  const pierAt = (u: number) => {
     const p = path.getPointAt(u);
     const top = p.y - railRadius - 0.14;
     cylinder(batch, frame, 0.029, 0.051, top - 0.055, [p.x, (top + 0.055) / 2, p.z], 10);
     cylinder(batch, stone, 0.07, 0.085, 0.055, [p.x, 0.0275, p.z], 12);
     cylinder(batch, gold, 0.041, 0.029, 0.028, [p.x, top, p.z], 10);
     batch.add(light, new THREE.SphereGeometry(0.022, 10, 8), { pos: [p.x, top + 0.069, p.z] });
+  };
+  if (!surreal) ORIGINAL_PORTAL_PIERS.forEach(pierAt);
+  else {
+    const under = ribbonUnderside(PORTAL_RIBBON);
+    const { arches, rest } = pairHighSupports([...ORIGINAL_PORTAL_PIERS], u => path.getPointAt(u).y > PORTAL_ARCH_FROM ? 'high' : 'low');
+    rest.forEach(pierAt);
+    for (const u of arches) {
+      axesAt(u);
+      const p = path.getPointAt(u);
+      // The lowest point of the banked band's underside, then the same floating gap as the piers
+      const bottom = p.y + under * up.y - Math.abs(right.y) * PORTAL_RIBBON.width / 2;
+      const crown = bottom - PORTAL_ARCH_GAP;
+      const across = new THREE.Vector3(right.x, 0, right.z);
+      if (!archFits(crown)) {
+        pierAt(u);
+        continue;
+      }
+      addGateArch(batch, p.x, p.z, 0, crown, across);
+      addArchPearl(batch, p.x, crown + 0.034, p.z);
+    }
   }
 
   const padX = 0.60, padZ = 1.08, padY = 0.29;
@@ -186,4 +247,9 @@ export function buildSurrealCoaster(seed: number, _level = 1, _ctx?: AdjacencyCo
     addSeat(root, { object: car, local: new THREE.Vector3(0, orbHeight - 0.09, 0), face: new THREE.Vector3(0, 0, 1), pose: 'ride', gate });
   }
   return root;
+}
+
+/** Bauform „Portalbahn · Schienenband“ (section 40 of optik-aenderungen.md). */
+export function buildSurrealRibbonCoaster(seed: number, level = 1, ctx?: AdjacencyContext): THREE.Group {
+  return buildSurrealCoaster(seed, level, ctx, true);
 }

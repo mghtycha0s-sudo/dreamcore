@@ -2,6 +2,11 @@ import * as THREE from 'three';
 import type { AdjacencyContext } from '../AdjacencyResolver';
 import { COASTER_SIDES, LOOP_RADIUS, coasterCurve, isLoopPiece, loopRight, stationSides, type CoasterPort } from '../coasterNetwork';
 import { addSeat } from '../seats';
+import {
+  ARCH_FOOT, ARCH_PORCELAIN, addGateArch, addRibbon, addSlimPost, archFits, ribbonMaterials, ribbonUnderside,
+  type RibbonSize, type TrackFrame
+} from './surreal/coasterRibbon';
+import { satin, stoneOf } from './surreal/mysticKit';
 import { PASTEL, StaticGeometryBatcher, pastelMaterial, sharedLampMaterial } from './buildingBuilders';
 
 // ---------------------------------------------------------------------------
@@ -57,8 +62,56 @@ function beam(batch: StaticGeometryBatcher, mat: THREE.Material, from: THREE.Vec
   });
 }
 
-/** Two rails, a spine, sleepers and (where the track is high) supports down to the ground. */
+/** Schienenband on the track tiles (station design „ribbon“): its pale edge stays just under the cars (their floor is 0.0075 up). */
+export const TILE_RIBBON: RibbonSize = { width: 0.16, height: 0.05, centre: -0.028, capWidth: 0.148, capHeight: 0.012 };
+/** Supports under track higher than this (above the tile base) become gate arches, as the A-frames did. */
+export const TILE_ARCH_FROM = 0.75;
+
+/**
+ * Schienenband track (station design „ribbon“): one continuous rosé band with a pale upper edge
+ * (satin), on a slim porcelain gate arch where the track is high and a slim
+ * porcelain post where it is low. Returns the top of the arch opening, if any,
+ * so a lamp can hang inside it.
+ */
 function laytrack(
+  batch: StaticGeometryBatcher, curve: THREE.Curve<THREE.Vector3>, seed: number, supports: number[], fixedRight?: THREE.Vector3,
+  ribbon = false
+): number | undefined {
+  if (!ribbon) {
+    ORIGINAL_laytrack(batch, curve, seed, supports, fixedRight);
+    return undefined;
+  }
+  const frame: TrackFrame = (u, point, tan, side) => {
+    curve.getPointAt(u, point);
+    frameAt(curve, u, fixedRight);
+    tan.copy(tangent);
+    side.copy(right);
+  };
+  addRibbon(batch, ribbonMaterials(seed), frame, TILE_RIBBON, fixedRight ? 72 : 20, false);
+  const under = ribbonUnderside(TILE_RIBBON);
+  let archTop: number | undefined;
+  for (const t of supports) {
+    const p = curve.getPointAt(t);
+    if (p.y < 0.12) continue;
+    frameAt(curve, t);
+    const across = right.clone();
+    const seat = p.clone().addScaledVector(up, under + 0.012);
+    if (p.y > TILE_ARCH_FROM && archFits(seat.y)) {
+      archTop = addGateArch(batch, seat.x, seat.z, 0, seat.y, across);
+    } else {
+      const top = p.clone().addScaledVector(up, under + 0.004);
+      addSlimPost(batch, top.x, top.z, 0, top.y);
+    }
+  }
+  return archTop;
+}
+
+/**
+ * The previous track (before section 40 of optik-aenderungen.md): two lacquer
+ * rails, a spine, sleepers and (where the track is high) supports down to the
+ * ground; A-frames above 0.75. Still drawn in the "Original" view.
+ */
+export function ORIGINAL_laytrack(
   batch: StaticGeometryBatcher, curve: THREE.Curve<THREE.Vector3>, seed: number, supports: number[], fixedRight?: THREE.Vector3
 ): void {
   const [railColor, supportColor] = PALETTES[seed % PALETTES.length];
@@ -126,10 +179,12 @@ export function buildCoasterTrack(seed: number, _level: number, ctx?: AdjacencyC
   const route = ctx?.coasterRoute;
   const { entry, exit } = fallbackPorts(ctx, stationSides(ctx?.rotation ?? 0), route?.height ?? 0.16);
   const curve = coasterCurve(entry, exit);
-  laytrack(batch, curve, route?.seed ?? seed, [0.5]);
+  const archTop = laytrack(batch, curve, route?.seed ?? seed, [0.5], undefined, route?.ribbon);
   if (seed % 4 === 0) {
     const p = curve.getPointAt(0.5);
-    if (p.y > 0.3) batch.add(sharedLampMaterial, new THREE.SphereGeometry(0.03, 8, 6), { pos: [p.x, p.y - 0.11, p.z] });
+    // Under a gate arch the lamp hangs inside the opening
+    const y = archTop !== undefined ? archTop - 0.045 : p.y - 0.11;
+    if (p.y > 0.3) batch.add(sharedLampMaterial, new THREE.SphereGeometry(0.03, 8, 6), { pos: [p.x, y, p.z] });
   }
   batch.flushInto(root);
   return group;
@@ -143,16 +198,19 @@ export function buildCoasterLoop(seed: number, _level: number, ctx?: AdjacencyCo
   const loop = isLoopPiece(entry, exit);
   const curve = coasterCurve(entry, exit, undefined, true);
   const side = loop ? loopRight(entry.side) : undefined;
-  laytrack(batch, curve, route?.seed ?? seed, loop ? [] : [0.5], side);
+  laytrack(batch, curve, route?.seed ?? seed, loop ? [] : [0.5], side, route?.ribbon);
   if (side) {
     // Two leaning towers hold the loop at its widest point and its crown
-    const support = lacquer(PALETTES[(route?.seed ?? seed) % PALETTES.length][1]);
+    // Same towers in both views; in Surreal-Test in the porcelain of the gate arches
+    const surreal = Boolean(route?.ribbon);
+    const support = surreal ? satin(ARCH_PORCELAIN) : lacquer(PALETTES[(route?.seed ?? seed) % PALETTES.length][1]);
+    const footMat = surreal ? stoneOf(ARCH_FOOT) : pastelMaterial(NAVY);
     const top = curve.getPointAt(0.5);
     for (const sign of [-1, 1]) {
       const foot = top.clone().addScaledVector(side, sign * 0.36);
       foot.y = 0.03;
       beam(batch, support, foot, top.clone().addScaledVector(side, sign * 0.1).setY(top.y + 0.05), 0.022);
-      batch.add(pastelMaterial(NAVY), new THREE.CylinderGeometry(0.05, 0.065, 0.06, 10), { pos: foot.toArray() });
+      batch.add(footMat, new THREE.CylinderGeometry(0.05, 0.065, 0.06, 10), { pos: foot.toArray() });
     }
     batch.add(sharedLampMaterial, new THREE.SphereGeometry(0.035, 10, 8), { pos: [top.x, top.y + LOOP_RADIUS * 0.15 + 0.06, top.z] });
   }
@@ -163,7 +221,7 @@ export function buildCoasterLoop(seed: number, _level: number, ctx?: AdjacencyCo
 const LOAD_TIME = 9;
 const CAR_GAP = 0.27;
 
-export function buildCoasterStation(seed: number, _level: number, ctx?: AdjacencyContext): THREE.Group {
+export function buildCoasterStation(seed: number, _level: number, ctx?: AdjacencyContext, ribbon = false): THREE.Group {
   const { group, root } = part(ctx);
   const batch = new StaticGeometryBatcher();
   const route = ctx?.coasterRoute;
@@ -171,7 +229,7 @@ export function buildCoasterStation(seed: number, _level: number, ctx?: Adjacenc
   const palette = PALETTES[(route?.seed ?? seed) % PALETTES.length];
   const { entry, exit } = fallbackPorts(ctx, stationSides(rotation), route?.height ?? 0.16);
   const curve = coasterCurve(entry, exit);
-  laytrack(batch, curve, route?.seed ?? seed, []);
+  laytrack(batch, curve, route?.seed ?? seed, [], undefined, ribbon || route?.ribbon);
 
   // Platform on the front side, roof over track and platform
   const front = (2 + rotation) % 4;

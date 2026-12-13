@@ -23,6 +23,35 @@ Das Mondhaus ist die gestalterische Referenz für künftige Gebäude und Gebäud
 
 Die Umsetzung steht in [moonHouse.ts](../src/engine/builders/moonHouse.ts) und [houseModuleBuilder.ts](../src/engine/builders/houseModuleBuilder.ts). Der Stil gilt für künftige Entwürfe. Bestehende Modelle bleiben bis zu einem eigenen Auftrag erhalten.
 
+## Sonne, Mond und Schatten
+
+Die [Geschichte von Dreamcore Haven](Lore.md) beginnt mit Heimweh nach einem unbekannten Zuhause. Für einen neuen Entwurf hilft die Frage, was ein Träumer hier wiedererkennt, was er verdrängt hat oder was ihm plötzlich klar wird. Das Mondhaus bleibt die gemeinsame Stilreferenz für alle drei Motive. Auch ein sonniges Gebäude kann einen Schatten haben.
+
+Die folgende Zuordnung beschreibt die erzählerische Rolle bereits vorhandener Bauwerke. Die Orte können diese Geschichte allein über ihre Gestaltung erzählen. Die Beispiele für neue Szenen weiter unten sind Entwürfe.
+
+| Motiv | Bauwerke in Haven | Zusammenhang und Gestaltung |
+|---|---|---|
+| **Mond · persönliche Erinnerung** | Mondhaus, Mondarkaden, Mondobservatorium mit Sichelwarte | Im Haus erinnert sich ein Einzelner. In den Arkaden entdecken Nachbarn, dass sie dieselbe Erinnerung teilen. In der Sternwarte suchen sie ihren Ursprung am Himmel. Perlmutt, Rundfenster, reflektiertes Licht und einzelne schwebende Perlen verbinden die Orte. |
+| **Mond · Erinnerung im Wasser** | Poolrooms, Poolcore-Becken, Versunkene Perle, Spiegel-Leuchtturm | Wasser bewahrt Bilder, deren Herkunft unklar bleibt. Bogenfolgen, Licht unter der Oberfläche und Spiegelungen lassen Räume größer erscheinen, als sie von außen sein können. |
+| **Mond · vertraute Bewegung** | Mondrad, Mondspirale, Mondwiege | Der Vergnügungspark erinnert an unbeschwerte Nachmittage. Die sanfte Wiederholung darf zugleich tröstlich und ein wenig wehmütig wirken. |
+| **Schatten · das Verdrängte** | Tür ins Nichts, Treppe ins Nirgendwo, Telefonzelle, Traumkapelle | Ein anderer Himmel, eine Treppe ohne Ziel, ein abgehobener Hörer, eine Glocke ohne Klöppel. Eine einzige vertraute Handlung bleibt unvollendet. Tiefe Laibungen, Flieder, dunkles Perlmutt und ein warmer Lichtrest bewahren die Geborgenheit. |
+| **Sonne · das erste Erkennen** | Tempel der Morgenröte | Die Sonne hebt sich aus dem Nebel. Die Stufen fangen nacheinander Licht. Ein weiter Horizont und eine klare Blickachse machen das Erwachen schon aus der Entfernung lesbar. |
+| **Sonne · Heimkehr und Befreiung** | Sonnenhof, Rippen-Pyramide | Im Sonnenhof steht die räumliche Sonnenkugel im Mittelpunkt. Die Rippen-Pyramide rahmt das Licht mit gestuften Linien. Heller Stein, Apricot und feine Goldkanten lassen dem Licht die Hauptrolle. |
+
+### Wie die Orte zusammenhängen
+
+- **Vom Mondhaus zum Sonnenhof.** Die kleine Perle im privaten Fenster und die große Sonnenkugel im offenen Hof können denselben Funken zeigen. Im Haus entdeckt ihn ein Träumer. Im Hof können ihn alle sehen.
+- **Vom Pool zum Schatten.** Eine Schattenarchitektur kann die verborgene Gestalt eines vertrauten Gebäudes sein. Im Wasser der Poolrooms könnte sich ein zusätzlicher Bogengang spiegeln. Im Fenster eines Mondhauses könnte ein Zimmer erscheinen, an das sich der Bewohner erst später erinnert.
+- **Vom Bahnhof zum Aufbruch.** Bahnhof, Bahnsteig und Parkbank sind Orte des Wartens. Wer dort sitzt und wem er zuwinkt, entscheidet über die Bedeutung der Szene. Der [Entwurf zum letzten Wagen](Lore.md#szenenentwurf--der-letzte-wagen) verbindet den Bahnhof mit der Begegnung eines Träumers mit seinem Schatten.
+
+Gewöhnliche Wohn- und Ladenkomplexe, Wege, Brücken und der Laternenpavillon dürfen vertraute Alltagsorte bleiben. Gerade dort fällt eine leise Abweichung auf. Bei einem neuen Gebäude genügt ein prägnantes Detail. Es braucht weder ein aufgemaltes Symbol noch die Zuordnung aller Dekorationen zu einer Gruppe.
+
+### Uhren und Zeit
+
+Haven hat einen wiederkehrenden Tageslauf. Die Träumer orientieren sich am Licht, an Begegnungen und an der Ankunft der Züge. **Uhren zeigen keine ablesbare Uhrzeit.** Die „Uhr ohne Zeiger“ trägt zwölf Striche, die schwebende Bahnhofsuhr zwölf Perlen und der klassische Uhrturm vier roséfarbene Punkte je Seite. Kleine Zifferblätter wie am Bahnsteig können leer bleiben. Die Gehäuse wirken gepflegt und vollständig. Auch neue Fahrpläne und Anzeigetafeln können mit Ortszeichen und Licht statt Minutenangaben arbeiten.
+
+**Saturn bleibt eine offene Idee.** Falls das Motiv hinzukommt, steht der geschlossene Ring für Wiederkehr und Grenzen. Der Schatten gehört zum persönlichen Erleben eines Träumers. Die beiden Motive können sich am selben Ort begegnen. Die Schattenarchitektur behält ihren Namen.
+
 ## Welches Material passt?
 
 **Ein Materialname oder eine ähnliche Farbe aktiviert keinen Effekt.** Das Gebäude bekommt die benötigten Shader über die folgenden Funktionen. Bereits vorbereitete Materialien direkt wiederverwenden.

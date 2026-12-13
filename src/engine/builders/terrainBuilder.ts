@@ -11,7 +11,7 @@ import {
 } from '../../state/worldState';
 import {
   DEFAULT_WORLD_PRESET, basinChannelZ, getRiverCenterWorldX, getRiverHalfWidth,
-  isBasinChannelAt, isNaturalWaterAt, type WorldPresetId
+  isBasinChannelAt, isNaturalWaterAt, riverDistanceAt, type WorldPresetId
 } from '../../state/worldPresets';
 import { getBuildingDefinition, getEffectiveFootprint } from '../buildingRegistry';
 import { fbm2D } from '../../utils/prng';
@@ -670,13 +670,12 @@ export function updateWaterFlow(
   // the same centre lines that carve the map, including the basin's outlet.
   if (preset === 'river' || preset === 'mountains') {
     for (let z = -ISLAND_HALF + 0.5; z < ISLAND_HALF; z++) {
-      const centre = getRiverCenterWorldX(z, preset);
       const width = getRiverHalfWidth(z, preset);
       const slope = getRiverCenterWorldX(z + 0.5, preset) - getRiverCenterWorldX(z - 0.5, preset);
       for (let x = -ISLAND_HALF + 0.5; x < ISLAND_HALF; x++) {
         const gx = Math.floor(x + HALF_GRID), gz = Math.floor(z + HALF_GRID);
         if (isInsideGrid(gx, gz) && waterMask[cellIndex(gx, gz)] !== 1) continue;
-        const offset = Math.abs(x - centre) / width;
+        const offset = riverDistanceAt(x, z, preset) / width;
         if (offset <= 1) write(x, z, slope, 1, 0.95 - 0.28 * offset * offset);
         else if (preset === 'river' && isBasinChannelAt(x, z)) {
           write(x, z, 1, basinChannelZ(x + 0.5) - basinChannelZ(x - 0.5), 0.53);

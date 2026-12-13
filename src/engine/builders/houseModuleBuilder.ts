@@ -14,7 +14,8 @@ import {
   houseWallMaterial
 } from './buildingBuilders';
 import { surrealMode } from '../surrealFlag';
-import { addMoonRoom, addMoonSkylight, moonPalette, moonSlab } from './moonHouse';
+import { addPortico, addSharedRoof } from './districtArchitecture';
+import { addMoonArcade, addMoonArcadeLip, addMoonRoom, addMoonSkylight, moonPalette, moonSlab } from './moonHouse';
 
 // ---------------------------------------------------------------------------
 // Wohnmodul: stackable 1×1 house modules that fuse into one building
@@ -224,6 +225,8 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
   // Surreal-Test: never an odd storey (it reads as a loud band)
   const altWall = slot !== undefined || surrealMode() ? (pick(pal, wallColors()), baseWall) : pick(pal, wallColors().filter(c => c !== baseWall));
   const calm = surrealMode();
+  const district = calm && ((adjacency?.ensemble?.size ?? 1) > 1 || floors > 1 ||
+    !!adjacency?.upperSection || !!adjacency?.coveredSection || !!adjacency?.fusedStoreys?.some(Boolean));
   const accent = pastelMaterial(pick(pal, calm ? CALM_ACCENTS : ORIGINAL_ACCENTS));
   const trim = pastelMaterial(PASTEL.cream);
   // Surreal-Test: roof parts in a light tone of the house's own wall, never red
@@ -254,7 +257,7 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
   // Plinth under the exposed ground floor
   if (!adjacency?.upperSection) {
     const e = [0, 1, 2, 3].map(i => (closedAt(i, 0) ? 0.5 : 0.5 - INSET + 0.03));
-    if (isMoon(0)) batch.add(trim, moonSlab(e, PLINTH), { pos: [0, 0, 0] });
+    if (isMoon(0) || district) batch.add(trim, moonSlab(e, PLINTH));
     else batch.add(trim, new THREE.BoxGeometry(e[1] + e[3], PLINTH, e[0] + e[2]), {
       pos: [(e[1] - e[3]) / 2, PLINTH / 2, (e[2] - e[0]) / 2]
     });
@@ -280,14 +283,25 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
 
   const arcadeMask = adjacency?.arcadeMask ?? 0;
   const arcadeAt = (side: number) => (arcadeMask & (1 << side)) !== 0 && !closedAt(side, 0);
+  // Mondarkaden: a one-storey moon house inside a straight moon row shares one arcade front.
+  const moonArcade = adjacency?.moonArcade && floors === 1 && isMoon(0) && !adjacency.upperSection &&
+    arcadeAt(adjacency.moonArcade.front) ? adjacency.moonArcade : undefined;
 
   for (let k = 0; k < floors; k++) {
     const y0 = k * STOREY;
     const B = floating && k === 3 ? topBatch : batch;
     const host = floating && k === 3 ? floater : group;
     const full = [0, 1, 2, 3].map(i => extent(i, k));
-    // On the ground floor an arcade side steps the wall back behind a row of columns.
-    const e = full.map((v, i) => (k === 0 && arcadeAt(i) ? v - ARCADE_DEPTH : v));
+    // Keep a gallery aligned across a row. Leave passageways, terrace
+    // doors and the circular fronts of moon houses clear.
+    const upper = k > 0 || !!adjacency?.upperSection;
+    const gallery = district && !isMoon(k);
+    const canOpen = (i: number) => i >= 0 && !closedAt(i, k) &&
+      !((adjacency?.mixedStoreys?.[k] ?? 0) & (1 << i)) && ms[i]?.[1] !== k;
+    const street = [2, 3, 1, 0].find(i => arcadeAt(i) && canOpen(i));
+    const portico = gallery ? street ?? [doorSide, 2, 3, 1, 0].find(canOpen) : undefined;
+    const e = full.map((v, i) => v - (i === portico && upper ? 0.135
+      : i === portico || (k === 0 && arcadeAt(i)) ? ARCADE_DEPTH : 0));
     const colorHash = (seed * 31 + k * 7) % 9;
     const moon = isMoon(k) ? moonPalette(seed) : undefined;
     const wall = moon ? pastelMaterial(moon.wall)
@@ -299,14 +313,26 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
     // Keep the eye on the chosen front, moving it around a corner when
     // neighbouring modules join that wall or need a glazed passage.
     const front = (2 + (adjacency?.rotation ?? 0)) % 4;
-    const moonSide = moon ? [front, (front + 1) % 4, (front + 3) % 4, (front + 2) % 4]
+    const moonSide = moon && !moonArcade ? [front, (front + 1) % 4, (front + 3) % 4, (front + 2) % 4]
       .find(i => !closedAt(i, k) && !((adjacency?.mixedStoreys?.[k] ?? 0) & (1 << i))) : undefined;
-    if (moonSide !== undefined) {
+    if (moonArcade) {
+      B.add(wall, moonSlab(e, STOREY), { pos: [0, y0, 0] });
+      lightOffset = addMoonArcade(B, host, full, e[moonArcade.front], moonArcade.front, moonArcade.centre, seed, y0);
+    } else if (moonSide !== undefined) {
       const entry = k === 0 && !adjacency?.upperSection;
       addMoonRoom(B, host, wall, e, moonSide, y0, entry, seed);
       if (entry) {
         const { dx, dz } = SIDES[moonSide];
         lightOffset.set(dx * 0.56, 0.26, dz * 0.56);
+      }
+    } else if (gallery) {
+      B.add(wall, moonSlab(e, STOREY), { pos: [0, y0, 0] });
+      if (portico !== undefined) {
+        addPortico(B, full, portico, y0, full[portico] - e[portico], upper ? 'loggia' : 'home');
+        if (!upper) {
+          const { dx, dz } = SIDES[portico];
+          lightOffset.set(dx * 0.49, 0.3, dz * 0.49);
+        }
       }
     } else {
       B.add(wall, new THREE.BoxGeometry(sx, STOREY, sz), { pos: [cx, y0 + STOREY / 2, cz] });
@@ -319,14 +345,15 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
     const bcx = (full[1] - full[3]) / 2, bcz = (full[2] - full[0]) / 2;
     // The band rises a few millimetres above the wall top so the two never share a plane
     // (coplanar faces flicker against each other on every roof).
-    if (moon) B.add(pastelMaterial(moon.roof), moonSlab(full.map((v, i) => v + o[i]), 0.04), { pos: [0, y0 + STOREY - 0.032, 0] });
+    if (moon || district) B.add(moon ? pastelMaterial(moon.roof) : trim,
+      moonSlab(full.map((v, i) => v + o[i]), 0.04), { pos: [0, y0 + STOREY - 0.032, 0] });
     else B.add(trim, new THREE.BoxGeometry(bx + o[1] + o[3], 0.04, bz + o[0] + o[2]), {
       pos: [bcx + (o[1] - o[3]) / 2, y0 + STOREY - 0.012, bcz + (o[2] - o[0]) / 2]
     });
 
     if (k === 0) {
       for (let i = 0; i < 4; i++) {
-        if (!arcadeAt(i)) continue;
+        if (!arcadeAt(i) || moonArcade || i === portico) continue;
         const { dx, dz } = SIDES[i];
         const line = full[i] - 0.04;
         // Columns on a half-tile rhythm, so neighbouring modules continue the gallery.
@@ -340,7 +367,7 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
 
     // Facades on every exposed side of this storey
     for (let i = 0; i < 4; i++) {
-      if (closedAt(i, k) || i === moonSide) continue;
+      if (closedAt(i, k) || i === moonSide || i === moonArcade?.front || i === portico) continue;
       const { dx, dz } = SIDES[i];
       const span = dx ? sz : sx;
       const mid = dx ? cz : cx;
@@ -359,7 +386,7 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
         continue;
       }
 
-      if (!moon && k === 0 && i === doorSide && !adjacency?.upperSection) {
+      if (!moon && portico === undefined && k === 0 && i === doorSide && !adjacency?.upperSection) {
         const off = (rng() > 0.5 ? -1 : 1) * span * 0.18;
         B.add(accent, box(0.15, 0.27, 0.03), { pos: at(off, 0.135 + PLINTH * 0.5, 0.01) });
         B.add(trim, box(0.24, 0.025, 0.12), { pos: at(off, 0.32, 0.05) });
@@ -376,7 +403,7 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
         continue;
       }
 
-      if (moon) {
+      if (moon || district) {
         // A quiet rhythm of tall, narrow panes on the secondary facades.
         for (const t of [-1, 0, 1]) {
           B.add(sharedWindowMaterial, box(0.055, 0.208), { pos: at(t * span * 0.15, winY) });
@@ -448,18 +475,26 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
           if (dx) p[2] += t * len; else p[0] += t * len;
           topBatch.addRepeated(trim, new THREE.BoxGeometry(0.018, 0.13, 0.018), { pos: p });
         }
-      } else if (!isMoon(floors - 1)) {
+      } else if (!district && !isMoon(floors - 1)) {
         topBatch.add(calm ? roofTone : accent, dx ? new THREE.BoxGeometry(0.03, 0.06, len) : new THREE.BoxGeometry(len, 0.06, 0.03), { pos: pos(roofY + 0.03) });
       }
     }
 
-    // Roof garden over a level 2×2 block, centred on the shared corner
-    if (adjacency?.roofGarden) (calm ? calmRoofGarden : originalRoofGarden)(topBatch, trim, roofY);
+    if (moonArcade) addMoonArcadeLip(topBatch, top, top.map((_, i) => (closedAt(i, floors - 1) ? 0 : 0.018)), moonArcade.front, roofY);
+
+    if (district && !isMoon(floors - 1)) {
+      topBatch.add(roofTone, moonSlab(top, 0.012), { pos: [0, roofY + 0.008, 0] });
+    }
+    if (adjacency?.sharedRoof) addSharedRoof(topBatch, floating ? floater : group, adjacency.sharedRoof, roofY, false);
+    else if (adjacency?.roofGarden) (calm ? calmRoofGarden : originalRoofGarden)(topBatch, trim, roofY);
 
     // Rooftop life (the same rng calls in both looks, so the outside stairs stay put)
     const roofRoll = rng();
-    if (!adjacency?.roofGarden) {
-      if (isMoon(floors - 1)) addMoonSkylight(topBatch, roofY);
+    if (!adjacency?.roofGarden && !adjacency?.sharedRoof) {
+      if (isMoon(floors - 1)) {
+        // In the Mondarkaden only the centre keeps its skylight, so the row reads as one building.
+        if (!moonArcade || moonArcade.centre) addMoonSkylight(topBatch, roofY);
+      }
       else if (calm) calmRoofLife(topBatch, rng, roofRoll, tallerNeighbour, trim, roofTone, roofY);
       else originalRoofLife(topBatch, rng, roofRoll, tallerNeighbour, trim, accent, roofY);
     }
@@ -468,7 +503,7 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
   // A free-standing one- or two-storey module gets an outside stair to its roof.
   const standalone = (adjacency?.ensemble?.size ?? 1) === 1;
   const hasMoonRoom = moonPreview || adjacency?.storeyDesigns?.includes('moon');
-  if (!hasMoonRoom && standalone && !adjacency?.upperSection && !adjacency?.coveredSection && floors <= 2 && rng() > 0.45) {
+  if (!district && !hasMoonRoom && standalone && !adjacency?.upperSection && !adjacency?.coveredSection && floors <= 2 && rng() > 0.45) {
     const side = [1, 3, 0, 2].find(i => i !== doorSide && !closedAt(i, 0)) ?? -1;
     if (side >= 0) {
       const { dx, dz } = SIDES[side];
@@ -485,7 +520,7 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
   }
 
   // Dreamcore break: an outside stair that climbs into a blank wall and stops
-  if (!hasMoonRoom && !adjacency?.upperSection && !adjacency?.coveredSection && (!standalone || floors > 2)) {
+  if (!district && !hasMoonRoom && !adjacency?.upperSection && !adjacency?.coveredSection && (!standalone || floors > 2)) {
     const stairSide = [1, 3, 0, 2].find(i => i !== doorSide && !arcadeAt(i) && !closedAt(i, 0) && !closedAt(i, 1)) ?? -1;
     if (floors >= 2 && stairSide >= 0 && createRng(seed * 7 + 3)() < 0.2) {
       const { dx, dz } = SIDES[stairSide];

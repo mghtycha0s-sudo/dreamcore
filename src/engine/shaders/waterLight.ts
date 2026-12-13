@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 
 export const waterLightFx = {
+  // Raised ornamental pools mirror their own architecture above river level.
+  uLocalReflections: { value: true },
   uWaterLight: { value: false },
   uWaterLightMap: { value: null as THREE.DataTexture | null },
   uWaterLightSpan: { value: 1 },

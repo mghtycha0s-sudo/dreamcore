@@ -1,0 +1,1089 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+  GRID_SIZE,
+  HALF_GRID,
+  type WorldData,
+  cellIndex,
+  gridToWorldCenter,
+  isInsideGrid
+} from '../../state/worldState';
+import { isNaturalWaterAt, type WorldPresetId } from '../../state/worldPresets';
+import { getBuildingDefinition, getEffectiveFootprint, isPathTile } from '../buildingRegistry';
+import { RAIL_TRACK } from '../railNetwork';
+import { COASTER_LOOP, COASTER_TRACK } from '../coasterNetwork';
+import { SLIDE_CHANNEL, SLIDE_TUBE } from '../slideNetwork';
+import { ISLAND_HALF } from './terrainBuilder';
+import { dreamFxUniforms } from './buildingBuilders';
+import { withCloudShadow } from '../shaders/cloudShadow';
+import { markFilmEmitter } from '../shaders/filmGlow';
+import { createRng, hashCoords, valueNoise2D } from '../../utils/prng';
+
+// ---------------------------------------------------------------------------
+// Powdery Moon-House pastel palettes (Apricot, Rosé, Flieder, Lagune, Salbei,
+// Himmelblau, Vanille) tuned for warm sunlight and split-tone grading.
+// ---------------------------------------------------------------------------
+
+const APRICOT_CROWNS = [0xfad7b8, 0xf6c9a2, 0xfce2c9] as const;
+const ROSE_CROWNS = [0xf9d3de, 0xf3c2d1, 0xfbe0e7] as const;
+const LILAC_CROWNS = [0xe3d3f4, 0xd5c7ee, 0xecdef8] as const;
+
+const CUSHION_SAGE = [0xaed8c5, 0xbedcb7, 0xa2ccc8, 0xc7dda9] as const;
+const CUSHION_BLOSSOM = [0xfad9bc, 0xf8d4df, 0xe2d4f3] as const;
+
+const CYPRESS_TINTS = [0xe9f6ef, 0xdbeef5, 0xeef4e4, 0xe2edf8] as const;
+const WILLOW_TINTS = [0xdff4e8, 0xd4eef0, 0xe7f4dc] as const;
+const SILVER_GRASS_TINTS = [0xcbe4f6, 0xd7ebfb, 0xc8dbf4, 0xc7e8ef] as const;
+const REED_PLUME_TINTS = [0xfbf0e4, 0xfbe6ec, 0xf1ebfa, 0xf8ecd9] as const;
+const LIGHT_BLOSSOM_TINTS = [0xffcfa8, 0xffc6d8, 0xe0ccfc] as const;
+
+export type DreamPlantKind =
+  | 'blossomTree'
+  | 'blossomCushion'
+  | 'dreamCypress'
+  | 'weepingWillow'
+  | 'silverGrass'
+  | 'reedPlumes'
+  | 'lightBlossom';
+
+export interface DreamWindUniforms {
+  uTime: { value: number };
+  uWindStrength: { value: number };
+}
+
+export interface DreamVegetationMaterials {
+  canopy: THREE.MeshStandardMaterial;
+  willow: THREE.MeshStandardMaterial;
+  shore: THREE.MeshStandardMaterial;
+  lightBlossom: THREE.MeshStandardMaterial;
+}
+
+export interface DreamVegetationMeshes {
+  blossomTrees: THREE.InstancedMesh;
+  blossomCushions: THREE.InstancedMesh;
+  dreamCypresses: THREE.InstancedMesh;
+  willows: THREE.InstancedMesh;
+  silverGrass: THREE.InstancedMesh;
+  reedPlumes: THREE.InstancedMesh;
+  lightBlossoms: THREE.InstancedMesh;
+}
+
+const BANK_DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
+const prototypes = new Map<DreamPlantKind, THREE.BufferGeometry>();
+
+// ---------------------------------------------------------------------------
+// Lightweight smooth geometry helpers
+// ---------------------------------------------------------------------------
+// `aDreamMeta` packs two normalized bytes per vertex:
+//   x = instanceColor weight (0 = keep baked bark/stem colour, 1 = full pastel tint)
+//   y = local wind flexibility (or dusk glow mask on lightBlossoms)
+
+function paintPart(
+  indexedOrRaw: THREE.BufferGeometry,
+  lowHex: number,
+  highHex: number,
+  tintWeight: number,
+  metaY: number | ((nx: number, ny: number, nz: number, tY: number) => number),
+  recomputeSmoothNormals = true
+): THREE.BufferGeometry {
+  if (recomputeSmoothNormals) indexedOrRaw.computeVertexNormals();
+  const geo = indexedOrRaw.index ? indexedOrRaw.toNonIndexed() : indexedOrRaw;
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+
+  const pos = geo.getAttribute('position');
+  const norm = geo.getAttribute('normal');
+  geo.computeBoundingBox();
+  const { min, max } = geo.boundingBox!;
+  const spanY = Math.max(1e-4, max.y - min.y);
+
+  const low = new THREE.Color(lowHex);
+  const high = new THREE.Color(highHex);
+  const tmp = new THREE.Color();
+  const colors = new Float32Array(pos.count * 3);
+  const uvs = new Float32Array(pos.count * 2);
+  const meta = new Uint8Array(pos.count * 2);
+  const tw = Math.round(THREE.MathUtils.clamp(tintWeight, 0, 1) * 255);
+
+  for (let i = 0; i < pos.count; i++) {
+    const tY = THREE.MathUtils.clamp((pos.getY(i) - min.y) / spanY, 0, 1);
+    const ny = norm.getY(i);
+    const shade = THREE.MathUtils.clamp(tY * 0.65 + (ny * 0.5 + 0.5) * 0.35, 0, 1);
+    tmp.lerpColors(low, high, shade);
+    colors[i * 3] = tmp.r;
+    colors[i * 3 + 1] = tmp.g;
+    colors[i * 3 + 2] = tmp.b;
+
+    const my = typeof metaY === 'function'
+      ? metaY(norm.getX(i), ny, norm.getZ(i), tY)
+      : metaY;
+    meta[i * 2] = tw;
+    meta[i * 2 + 1] = Math.round(THREE.MathUtils.clamp(my, 0, 1) * 255);
+  }
+
+  for (const key of Object.keys(geo.attributes)) {
+    if (key !== 'position' && key !== 'normal') geo.deleteAttribute(key);
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('aDreamMeta', new THREE.Uint8BufferAttribute(meta, 2, true));
+  return geo;
+}
+
+/** Softly rounded Moon-House dome pillow (smooth normals, compact 56-tri budget). */
+function softCloudDome(
+  x: number, y: number, z: number,
+  rx: number, ry: number, rz: number,
+  tiltX: number, tiltZ: number,
+  lowHex: number, highHex: number,
+  swayBase: number, swaySpan = 0.25
+): THREE.BufferGeometry {
+  const g = new THREE.SphereGeometry(1, 7, 5);
+  const pos = g.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const py = pos.getY(i);
+    const squash = py < 0 ? 0.66 : 1.0;
+    pos.setXYZ(i, pos.getX(i) * rx, py * ry * squash, pos.getZ(i) * rz);
+  }
+  g.rotateX(tiltX).rotateZ(tiltZ).translate(x, y, z);
+  return paintPart(g, lowHex, highHex, 1.0, (_nx, _ny, _nz, tY) => swayBase + tY * swaySpan);
+}
+
+/** Open-ended smooth tapered wood limb (10 triangles). */
+function woodLimb(
+  x0: number, y0: number, z0: number,
+  x1: number, y1: number, z1: number,
+  rBottom: number, rTop: number,
+  sway0 = 0, sway1 = 0.16
+): THREE.BufferGeometry {
+  const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+  const len = Math.hypot(dx, dy, dz);
+  const g = new THREE.CylinderGeometry(rTop, rBottom, len, 5, 1, true);
+  g.translate(0, len * 0.5, 0);
+  const dir = new THREE.Vector3(dx, dy, dz).normalize();
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+  g.applyQuaternion(q);
+  g.translate(x0, y0, z0);
+  return paintPart(g, 0x735b64, 0xbca49c, 0.12, (_nx, _ny, _nz, tY) => sway0 + (sway1 - sway0) * tY);
+}
+
+/** Loose, staggered pastel blossom crown with soft layered domes above a forked stem. */
+function buildBlossomTree(): THREE.BufferGeometry {
+  const shadow = 0xbbaab9;
+  const highlight = 0xffffff;
+  return mergeGeometries([
+    woodLimb(0, 0, 0, -0.02, 0.34, 0.01, 0.035, 0.023, 0.0, 0.14),
+    woodLimb(-0.02, 0.31, 0.01, -0.16, 0.48, 0.07, 0.020, 0.012, 0.12, 0.30),
+    woodLimb(-0.02, 0.32, 0.01, 0.15, 0.57, -0.06, 0.021, 0.012, 0.12, 0.40),
+    woodLimb(-0.02, 0.33, 0.01, -0.01, 0.71, -0.02, 0.021, 0.012, 0.14, 0.54),
+    softCloudDome(-0.17, 0.49, 0.08, 0.205, 0.128, 0.19, 0.05, 0.10, shadow, highlight, 0.30, 0.22),
+    softCloudDome(0.16, 0.59, -0.07, 0.23, 0.14, 0.21, -0.06, -0.09, shadow, highlight, 0.40, 0.24),
+    softCloudDome(-0.02, 0.73, -0.03, 0.26, 0.155, 0.24, 0.04, 0.04, shadow, highlight, 0.54, 0.26),
+    softCloudDome(0.08, 0.82, 0.09, 0.17, 0.108, 0.165, -0.04, -0.06, shadow, highlight, 0.66, 0.26)
+  ], false)!;
+}
+
+/** Low clustered rounded pillow cushions stepping groups gently down to the lawn. */
+function buildBlossomCushion(): THREE.BufferGeometry {
+  const shadow = 0xa89eb2;
+  const highlight = 0xffffff;
+  return mergeGeometries([
+    softCloudDome(-0.10, 0.085, 0.03, 0.15, 0.098, 0.14, 0.05, 0.09, shadow, highlight, 0.05, 0.18),
+    softCloudDome(0.06, 0.118, -0.04, 0.175, 0.125, 0.16, -0.04, -0.07, shadow, highlight, 0.08, 0.22),
+    softCloudDome(0.11, 0.068, 0.09, 0.12, 0.082, 0.115, 0.03, -0.06, shadow, highlight, 0.04, 0.15)
+  ], false)!;
+}
+
+/** Slender, tranquil cypress with a softly rounded spindle silhouette (~126 tris). */
+function buildDreamCypress(): THREE.BufferGeometry {
+  const profile = [
+    [0.0, 0.12],
+    [0.078, 0.15],
+    [0.126, 0.27],
+    [0.132, 0.42],
+    [0.115, 0.61],
+    [0.088, 0.79],
+    [0.054, 0.92],
+    [0.022, 0.99],
+    [0.0, 1.01]
+  ].map(([r, y]) => new THREE.Vector2(r, y));
+  const mainSpindle = new THREE.LatheGeometry(profile, 7);
+
+  const sideLobe = new THREE.SphereGeometry(1, 6, 4);
+  sideLobe.scale(0.084, 0.24, 0.082).rotateZ(-0.06).translate(0.036, 0.42, 0.022);
+
+  return mergeGeometries([
+    woodLimb(0, 0, 0, 0, 0.17, 0, 0.030, 0.022, 0.0, 0.06),
+    paintPart(mainSpindle, 0x3f676d, 0xafdace, 1.0, (_nx, _ny, _nz, tY) => 0.08 + tY * 0.78),
+    paintPart(sideLobe, 0x3c6369, 0xa3d1c4, 1.0, (_nx, _ny, _nz, tY) => 0.12 + tY * 0.42)
+  ], false)!;
+}
+
+/** Softly flared, drooping bell-skirt tier for weeping willow canopies (sways most at its lower hanging rim). */
+function willowBellSkirt(
+  x: number, yBase: number, z: number,
+  radius: number, height: number,
+  tiltX: number, tiltZ: number,
+  swayTop: number, swayRim: number
+): THREE.BufferGeometry {
+  // Smooth bell-curtain profile: rounded dome top flowing down into a soft drooping curtain rim,
+  // tucked inward underneath so it reads as a lush, full weeping cascade rather than separate legs.
+  const profile = [
+    [0.0, 0.16],
+    [0.62, 0.04],
+    [0.96, 0.0],
+    [1.0, 0.24],
+    [0.90, 0.56],
+    [0.68, 0.82],
+    [0.36, 0.96],
+    [0.0, 1.0]
+  ].map(([r, y]) => new THREE.Vector2(r * radius, y * height));
+  const bell = new THREE.LatheGeometry(profile, 9);
+  bell.rotateX(tiltX).rotateZ(tiltZ).translate(x, yBase, z);
+  return paintPart(bell, 0x42726f, 0xc3e6d6, 1.0, (_nx, _ny, _nz, tY) => swayRim + (swayTop - swayRim) * tY);
+}
+
+/** Sparse waterside weeping willow leaning softly toward local +Z (oriented toward water). */
+function buildWeepingWillow(): THREE.BufferGeometry {
+  return mergeGeometries([
+    woodLimb(0, 0, -0.05, 0.01, 0.36, 0.02, 0.046, 0.032, 0.0, 0.08),
+    woodLimb(0.01, 0.33, 0.02, 0.04, 0.62, 0.11, 0.030, 0.018, 0.08, 0.18),
+    woodLimb(0.01, 0.34, 0.02, -0.13, 0.56, 0.01, 0.022, 0.013, 0.08, 0.18),
+    // Layered, asymmetrically draped bell cascades hanging lowest toward the water (+Z)
+    willowBellSkirt(0.05, 0.15, 0.15, 0.26, 0.52, 0.12, -0.05, 0.24, 1.0),
+    willowBellSkirt(-0.13, 0.22, 0.03, 0.23, 0.46, 0.05, 0.11, 0.22, 0.92),
+    willowBellSkirt(0.13, 0.26, -0.04, 0.21, 0.42, -0.04, -0.10, 0.20, 0.88),
+    willowBellSkirt(0.0, 0.44, 0.06, 0.27, 0.42, 0.08, 0.02, 0.18, 0.62)
+  ], false)!;
+}
+
+/** Curved two-segment ribbon blade with smooth analytical normals (3 triangles per blade). */
+function curvedBlade(
+  angle: number,
+  baseRadius: number,
+  height: number,
+  arcOut: number,
+  halfWidth: number,
+  lowHex: number,
+  highHex: number,
+  tintWeight: number
+): THREE.BufferGeometry {
+  const segs = 2;
+  const dx = Math.cos(angle), dz = Math.sin(angle);
+  const px = -dz, pz = dx;
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const meta: number[] = [];
+
+  const low = new THREE.Color(lowHex);
+  const high = new THREE.Color(highHex);
+  const col = new THREE.Color();
+  const tw = Math.round(THREE.MathUtils.clamp(tintWeight, 0, 1) * 255);
+
+  const ringPoint = (t: number, side: number): [number, number, number] => {
+    const r = baseRadius + arcOut * (t * 0.52 + t * t * 0.48);
+    const y = height * (t - 0.15 * t * t * t);
+    const w = halfWidth * (1.0 - t * 0.86) * side;
+    return [dx * r + px * w, y, dz * r + pz * w];
+  };
+
+  const pushVert = (p: [number, number, number], t: number) => {
+    positions.push(p[0], p[1], p[2]);
+    const nx = dx * (0.35 + 0.4 * t);
+    const ny = 0.85 - 0.3 * t;
+    const nz = dz * (0.35 + 0.4 * t);
+    const inv = 1 / Math.hypot(nx, ny, nz);
+    normals.push(nx * inv, ny * inv, nz * inv);
+    uvs.push(0, t);
+    col.lerpColors(low, high, t);
+    colors.push(col.r, col.g, col.b);
+    meta.push(tw, Math.round(THREE.MathUtils.clamp(t * t, 0, 1) * 255));
+  };
+
+  for (let i = 0; i < segs; i++) {
+    const t0 = i / segs, t1 = (i + 1) / segs;
+    if (i === segs - 1) {
+      const a = ringPoint(t0, -1), b = ringPoint(t0, 1), tip = ringPoint(1, 0);
+      pushVert(a, t0); pushVert(b, t0); pushVert(tip, 1);
+    } else {
+      const a = ringPoint(t0, -1), b = ringPoint(t0, 1);
+      const c = ringPoint(t1, -1), d = ringPoint(t1, 1);
+      pushVert(a, t0); pushVert(b, t0); pushVert(c, t1);
+      pushVert(c, t1); pushVert(b, t0); pushVert(d, t1);
+    }
+  }
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  g.setAttribute('aDreamMeta', new THREE.Uint8BufferAttribute(new Uint8Array(meta), 2, true));
+  return g;
+}
+
+/** Fountain-like tuft of arching silvery-blue shore grass blades (21 triangles). */
+function buildSilverGrass(): THREE.BufferGeometry {
+  const blades: THREE.BufferGeometry[] = [];
+  const specs = [
+    [0.15, 0.25, 0.14, 0.023],
+    [1.08, 0.34, 0.18, 0.025],
+    [2.02, 0.22, 0.15, 0.021],
+    [2.88, 0.37, 0.20, 0.026],
+    [3.76, 0.27, 0.16, 0.022],
+    [4.68, 0.32, 0.18, 0.024],
+    [5.54, 0.20, 0.13, 0.020]
+  ] as const;
+  for (const [ang, h, arc, w] of specs) {
+    blades.push(curvedBlade(ang, 0.028, h, arc, w, 0x3b5c70, 0xdceffb, 1.0));
+  }
+  return mergeGeometries(blades, false)!;
+}
+
+/** Slender reed stalks with soft, feathery pale blossom plumes and low silvery basal blades. */
+function buildReedPlumes(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const plumeProfile = [
+    [0.0, 0.0],
+    [0.025, 0.03],
+    [0.040, 0.085],
+    [0.034, 0.145],
+    [0.018, 0.195],
+    [0.0, 0.228]
+  ].map(([r, y]) => new THREE.Vector2(r, y));
+
+  const stalks = [
+    [-0.04, -0.02, 0.30, -0.07, -0.04],
+    [0.05, 0.01, 0.40, 0.08, 0.03],
+    [-0.01, 0.05, 0.34, -0.02, 0.09]
+  ] as const;
+
+  for (const [bx, bz, stemH, leanX, leanZ] of stalks) {
+    const tx = bx + leanX, tz = bz + leanZ;
+    const stalk = new THREE.CylinderGeometry(0.008, 0.013, stemH, 4, 1, true);
+    stalk.translate(0, stemH * 0.5, 0);
+    const dir = new THREE.Vector3(leanX, stemH, leanZ).normalize();
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+    stalk.applyQuaternion(q).translate(bx, 0, bz);
+    parts.push(paintPart(stalk, 0x426472, 0x90b3c2, 0.16, (_nx, _ny, _nz, tY) => tY * 0.68));
+
+    const plume = new THREE.LatheGeometry(plumeProfile, 6);
+    plume.applyQuaternion(q).translate(tx - dir.x * 0.02, stemH - 0.02, tz - dir.z * 0.02);
+    parts.push(paintPart(plume, 0xcabdc4, 0xffffff, 1.0, (_nx, _ny, _nz, tY) => 0.66 + tY * 0.34));
+  }
+
+  parts.push(
+    curvedBlade(0.6, 0.025, 0.20, 0.13, 0.019, 0x3d5f72, 0xbcd9ec, 0.25),
+    curvedBlade(2.7, 0.025, 0.23, 0.14, 0.020, 0x3d5f72, 0xbcd9ec, 0.25),
+    curvedBlade(4.8, 0.025, 0.18, 0.12, 0.018, 0x3d5f72, 0xbcd9ec, 0.25)
+  );
+  return mergeGeometries(parts, false)!;
+}
+
+/** Delicate chalice blossom + companion bud cradling a Moon-House pearl that glimmers on at dusk. */
+function buildLightBlossom(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const stemMain = new THREE.CylinderGeometry(0.011, 0.016, 0.24, 5, 1, true);
+  stemMain.translate(0, 0.12, 0).rotateZ(-0.06);
+  const stemBud = new THREE.CylinderGeometry(0.008, 0.012, 0.15, 4, 1, true);
+  stemBud.translate(0, 0.075, 0).rotateZ(0.28).translate(0.04, 0.02, 0.03);
+
+  const leafA = curvedBlade(0.8, 0.02, 0.15, 0.12, 0.028, 0x3b6163, 0x8cb6af, 0.0);
+  const leafB = curvedBlade(3.9, 0.02, 0.13, 0.10, 0.026, 0x3b6163, 0x8cb6af, 0.0);
+  for (const lf of [leafA, leafB]) {
+    const meta = lf.getAttribute('aDreamMeta') as THREE.BufferAttribute;
+    for (let i = 0; i < meta.count; i++) meta.setY(i, 0);
+  }
+  parts.push(
+    paintPart(stemMain, 0x3c6264, 0x7fa9a5, 0.0, 0.0),
+    paintPart(stemBud, 0x3c6264, 0x7fa9a5, 0.0, 0.0),
+    leafA,
+    leafB
+  );
+
+  // Five cupped Moon-House chalice petals around the main luminous pearl (radius 0.052 like Moon House!)
+  const cupX = 0.014, cupY = 0.235, cupZ = 0.0;
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    const petal = new THREE.SphereGeometry(1, 6, 4);
+    petal.scale(0.046, 0.068, 0.022);
+    petal.rotateX(0.62);
+    petal.translate(0, 0.038, 0.046);
+    petal.rotateY(a);
+    petal.translate(cupX, cupY, cupZ);
+    parts.push(paintPart(petal, 0xdccad9, 0xffffff, 1.0, (_nx, _ny, _nz, tY) => 0.48 + tY * 0.34));
+  }
+
+  const pearl = new THREE.SphereGeometry(0.048, 7, 5);
+  pearl.translate(cupX, cupY + 0.046, cupZ);
+  parts.push(paintPart(pearl, 0xf6e8f0, 0xffffff, 1.0, 1.0));
+
+  // Small companion bud beside the main chalice
+  const bud = new THREE.SphereGeometry(0.032, 6, 4);
+  bud.scale(1.0, 1.25, 1.0).translate(0.082, 0.175, 0.03);
+  parts.push(paintPart(bud, 0xe8d6e4, 0xffffff, 1.0, 0.88));
+
+  return mergeGeometries(parts, false)!;
+}
+
+export function dreamVegetationPrototype(kind: DreamPlantKind): THREE.BufferGeometry {
+  let proto = prototypes.get(kind);
+  if (!proto) {
+    switch (kind) {
+      case 'blossomTree': proto = buildBlossomTree(); break;
+      case 'blossomCushion': proto = buildBlossomCushion(); break;
+      case 'dreamCypress': proto = buildDreamCypress(); break;
+      case 'weepingWillow': proto = buildWeepingWillow(); break;
+      case 'silverGrass': proto = buildSilverGrass(); break;
+      case 'reedPlumes': proto = buildReedPlumes(); break;
+      case 'lightBlossom': proto = buildLightBlossom(); break;
+    }
+    prototypes.set(kind, proto);
+  }
+  return proto.clone();
+}
+
+// ---------------------------------------------------------------------------
+// Shared GPU shaders & materials (zero per-plant CPU loops, zero PointLights)
+// ---------------------------------------------------------------------------
+
+const SELECTIVE_INSTANCE_COLOR_VERTEX = /* glsl */ `
+#if defined( USE_COLOR_ALPHA )
+  vColor = vec4( 1.0 );
+#elif defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR ) || defined( USE_BATCHING_COLOR )
+  vColor = vec3( 1.0 );
+#endif
+#ifdef USE_COLOR
+  vColor *= color;
+#endif
+#ifdef USE_INSTANCING_COLOR
+  vColor.xyz *= mix(vec3(1.0), instanceColor.xyz, aDreamMeta.x);
+#endif
+`;
+
+function injectDreamWind(
+  mat: THREE.MeshStandardMaterial,
+  windUniforms: DreamWindUniforms,
+  amp: number,
+  speedScale: number,
+  tag: string
+): THREE.MeshStandardMaterial {
+  mat.customProgramCacheKey = () => `dream-veg-${tag}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = windUniforms.uTime;
+    shader.uniforms.uWindStrength = windUniforms.uWindStrength;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+        attribute vec2 aDreamMeta;
+        uniform float uTime;
+        uniform float uWindStrength;`)
+      .replace('#include <color_vertex>', SELECTIVE_INSTANCE_COLOR_VERTEX)
+      .replace('#include <project_vertex>', /* glsl */ `
+        vec4 mvPosition = vec4( transformed, 1.0 );
+        #ifdef USE_INSTANCING
+          mvPosition = instanceMatrix * mvPosition;
+          float phase = instanceMatrix[3][0] * 1.63 + instanceMatrix[3][2] * 1.29;
+          float flex = aDreamMeta.y;
+          float speed = (${speedScale.toFixed(2)}) * (0.75 + uWindStrength * 1.15);
+          float gust = sin(uTime * speed + phase) * (${amp.toFixed(4)} * (0.38 + uWindStrength));
+          mvPosition.x += gust * flex;
+          mvPosition.z += cos(uTime * speed * 0.82 + phase * 1.17) * gust * 0.68 * flex;
+        #endif
+        mvPosition = modelViewMatrix * mvPosition;
+        gl_Position = projectionMatrix * mvPosition;
+      `);
+  };
+  return withCloudShadow(mat);
+}
+
+function createLightBlossomMaterial(windUniforms: DreamWindUniforms): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.75,
+    metalness: 0.0
+  });
+  mat.customProgramCacheKey = () => 'dream-veg-light-blossom-v2';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = windUniforms.uTime;
+    shader.uniforms.uWindStrength = windUniforms.uWindStrength;
+    shader.uniforms.uGlow = dreamFxUniforms.uGlow;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+        attribute vec2 aDreamMeta;
+        uniform float uTime;
+        uniform float uWindStrength;
+        varying float vBloomGlow;
+        varying float vBloomPhase;`)
+      .replace('#include <color_vertex>', SELECTIVE_INSTANCE_COLOR_VERTEX)
+      .replace('#include <project_vertex>', /* glsl */ `
+        vec4 mvPosition = vec4( transformed, 1.0 );
+        vBloomGlow = aDreamMeta.y;
+        vBloomPhase = 0.0;
+        #ifdef USE_INSTANCING
+          mvPosition = instanceMatrix * mvPosition;
+          float phase = instanceMatrix[3][0] * 2.31 + instanceMatrix[3][2] * 1.87;
+          vBloomPhase = phase;
+          float sway = clamp(transformed.y * 2.6, 0.0, 1.0);
+          float gust = sin(uTime * (0.9 + uWindStrength) + phase) * (0.018 * (0.35 + uWindStrength));
+          mvPosition.x += gust * sway;
+          mvPosition.z += cos(uTime * 0.74 + phase) * gust * 0.65 * sway;
+        #endif
+        mvPosition = modelViewMatrix * mvPosition;
+        gl_Position = projectionMatrix * mvPosition;
+      `);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform float uTime;
+        uniform float uGlow;
+        varying float vBloomGlow;
+        varying float vBloomPhase;`)
+      .replace('#include <emissivemap_fragment>', /* glsl */ `#include <emissivemap_fragment>
+        if (vBloomGlow > 0.01) {
+          // Each blossom wakes softly in der Dämmerung (uGlow ~ 0.8); matte by morning, day and golden hour.
+          float jitter = fract(sin(vBloomPhase * 12.9898) * 43758.5453);
+          float threshold = 0.56 + jitter * 0.11;
+          float dusk = smoothstep(threshold, threshold + 0.22, uGlow);
+          float breathe = 0.82 + 0.18 * sin(uTime * (0.78 + jitter * 0.45) + jitter * 6.2831);
+          vec3 glowTint = mix(vColor, vec3(1.0, 0.95, 0.89), 0.32 * vBloomGlow);
+          totalEmissiveRadiance += glowTint * (vBloomGlow * vBloomGlow) * dusk * breathe * 1.55;
+        }`);
+    markFilmEmitter(shader);
+  };
+  return withCloudShadow(mat);
+}
+
+export function createDreamVegetationMaterials(windUniforms: DreamWindUniforms): DreamVegetationMaterials {
+  const canopy = injectDreamWind(
+    new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.88 }),
+    windUniforms, 0.022, 0.92, 'canopy-v2'
+  );
+  const willow = injectDreamWind(
+    new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.87 }),
+    windUniforms, 0.034, 0.78, 'willow-v2'
+  );
+  const shore = injectDreamWind(
+    new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.88, side: THREE.DoubleSide }),
+    windUniforms, 0.036, 1.05, 'shore-v2'
+  );
+  const lightBlossom = createLightBlossomMaterial(windUniforms);
+  return { canopy, willow, shore, lightBlossom };
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic spatial distribution & anti-collision placement
+// ---------------------------------------------------------------------------
+
+const TAG_FREE = 0;
+const TAG_WATER = 1;
+const TAG_INFRA = 2;
+const TAG_BRIDGE = 3;
+const TAG_SOLID = 4;
+
+function isInfraType(type: string): boolean {
+  return type === 'dream_path' || type === RAIL_TRACK || type === COASTER_TRACK || type === COASTER_LOOP
+    || type === SLIDE_CHANNEL || type === SLIDE_TUBE || type === 'park_fence' || type === 'park_queue';
+}
+
+function isBridgeOrWaterStructure(type: string, placementRule?: string): boolean {
+  return type === 'dream_bridge' || type === 'wooden_pier' || placementRule === 'water';
+}
+
+/** Matches InstancedPropManager's base dry-tile condition so dream plants never double-occupy a base prop tile. */
+function hasBaseDryProp(gx: number, gz: number, soft: boolean, growth: number): boolean {
+  const rng = createRng(hashCoords(gx, gz, 3819));
+  if (rng() >= 0.09) return false;
+  const kind = rng();
+  if (soft && kind < 0.7 && growth < 0.46) return false;
+  return true;
+}
+
+/** Local hash peak restricted to eligible candidate cells within `radius` (guarantees minimum spacing). */
+function isCandidatePeak(
+  gx: number,
+  gz: number,
+  radius: number,
+  salt: number,
+  eligible: Uint8Array
+): boolean {
+  const mine = hashCoords(gx, gz, salt) >>> 0;
+  for (let dz = -radius; dz <= radius; dz++) {
+    for (let dx = -radius; dx <= radius; dx++) {
+      if (dx === 0 && dz === 0) continue;
+      const nx = gx + dx, nz = gz + dz;
+      if (!isInsideGrid(nx, nz) || !eligible[cellIndex(nx, nz)]) continue;
+      const other = hashCoords(nx, nz, salt) >>> 0;
+      if (other > mine || (other === mine && (dz < 0 || (dz === 0 && dx < 0)))) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Decides shore ownership per bank tile when Traumvegetation is active so old
+ * and new shore tufts never double up on the same tile and free bank stretches stay open.
+ */
+export function dreamShoreStyleAt(gx: number, gz: number, x: number, z: number, growth: number): 'open' | 'base' | 'dream' {
+  if (growth < 0.48) return 'open';
+  const mix = 0.60 * valueNoise2D(x * 0.36 + 4.7, z * 0.36 - 9.2, 5303)
+    + 0.40 * ((hashCoords(gx, gz, 5309) & 0xff) / 255);
+  return mix >= 0.45 ? 'dream' : 'base';
+}
+
+function pickBlossomCrownColor(x: number, z: number, jitter: number): number {
+  const drift = valueNoise2D(x * 0.24 + 6.4, z * 0.24 - 4.2, 6151);
+  const band = drift + (jitter - 0.5) * 0.28;
+  const variant = Math.min(2, Math.floor(jitter * 3));
+  if (band < 0.37) return APRICOT_CROWNS[variant];
+  if (band < 0.66) return ROSE_CROWNS[variant];
+  return LILAC_CROWNS[variant];
+}
+
+export interface DreamPlacementCallbacks {
+  softVegetation: boolean;
+  growthAt: (x: number, z: number) => number;
+  changed: (id: string, signature: string) => boolean;
+  put: (
+    mesh: THREE.InstancedMesh,
+    owner: string,
+    x: number,
+    z: number,
+    yaw: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    sink?: number,
+    tint?: THREE.Color
+  ) => void;
+}
+
+export function populateDreamVegetation(
+  meshes: DreamVegetationMeshes,
+  world: WorldData,
+  occupancyMap: Map<number, unknown>,
+  ground: (x: number, z: number) => number,
+  preset: WorldPresetId,
+  cb: DreamPlacementCallbacks
+): void {
+  const tileCount = GRID_SIZE * GRID_SIZE;
+  const cellTag = new Uint8Array(tileCount);
+  const houseEastDecor = new Uint8Array(tileCount);
+  const baseShorePoints = new Map<number, [number, number][]>();
+  const autoPineCells = new Uint8Array(tileCount);
+
+  for (let i = 0; i < tileCount; i++) {
+    if (world.waterMask[i] > 0) cellTag[i] = TAG_WATER;
+    else if (occupancyMap.has(i)) cellTag[i] = TAG_SOLID;
+  }
+
+  for (const b of world.buildings) {
+    const def = getBuildingDefinition(b.type);
+    if (!def) continue;
+    const fp = getEffectiveFootprint(def, b.rotation);
+    const tag = isBridgeOrWaterStructure(b.type, def.placementRule) ? TAG_BRIDGE
+      : (isInfraType(b.type) || isPathTile(b)) ? TAG_INFRA
+      : TAG_SOLID;
+    for (let dz = 0; dz < fp.d; dz++) {
+      for (let dx = 0; dx < fp.w; dx++) {
+        const gx = b.gridX + dx, gz = b.gridZ + dz;
+        if (isInsideGrid(gx, gz)) cellTag[cellIndex(gx, gz)] = tag;
+      }
+    }
+    if (b.type === 'pastel_house') {
+      const ex = b.gridX + fp.w, ez = b.gridZ;
+      if (isInsideGrid(ex, ez)) {
+        const eIdx = cellIndex(ex, ez);
+        if (!occupancyMap.has(eIdx) && !world.waterMask[eIdx]) {
+          const rng = createRng(b.seed ^ 0x9e3779b9);
+          if (rng() > 0.35) houseEastDecor[eIdx] = 1;
+        }
+      }
+    }
+  }
+
+  for (const p of world.autoFlora) {
+    if (!isInsideGrid(p.gridX, p.gridZ)) continue;
+    const idx = cellIndex(p.gridX, p.gridZ);
+    const c = gridToWorldCenter(p.gridX, p.gridZ);
+    const wx = c.x + p.offsetX, wz = c.z + p.offsetZ;
+    if (cb.softVegetation && cb.growthAt(wx, wz) < (p.kind === 'pine' ? 0.52 : 0.40)) continue;
+    if (p.kind === 'pine') {
+      autoPineCells[idx] = 1;
+    } else {
+      const list = baseShorePoints.get(idx) ?? [];
+      list.push([wx, wz]);
+      baseShorePoints.set(idx, list);
+    }
+  }
+
+  const color = new THREE.Color();
+  const tagAt = (gx: number, gz: number): number => isInsideGrid(gx, gz) ? cellTag[cellIndex(gx, gz)] : TAG_FREE;
+  const levelAt = (gx: number, gz: number): number => isInsideGrid(gx, gz) ? (world.levelMask[cellIndex(gx, gz)] ?? 0) : 0;
+
+  // Pre-mark eligible willow banks & light-blossom candidates so sparse local peaks
+  // are well-spaced specifically along free banks and meadow pockets (~8-11 willows, ~16-22 light blossoms).
+  const willowEligible = new Uint8Array(tileCount);
+  const glowEligible = new Uint8Array(tileCount);
+
+  for (let gz = 1; gz < GRID_SIZE - 1; gz++) {
+    for (let gx = 1; gx < GRID_SIZE - 1; gx++) {
+      const idx = cellIndex(gx, gz);
+      if (cellTag[idx] !== TAG_FREE || houseEastDecor[idx] || autoPineCells[idx]) continue;
+      const myLv = levelAt(gx, gz);
+      let adjSolid = false, adjBridge = false, hasCleanBank = false;
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dz === 0) continue;
+          const t = tagAt(gx + dx, gz + dz);
+          if (t === TAG_BRIDGE) adjBridge = true;
+          if (t === TAG_SOLID && Math.abs(dx) + Math.abs(dz) === 1) adjSolid = true;
+          if (t === TAG_WATER && Math.abs(dx) + Math.abs(dz) === 1 && (myLv === 0 || levelAt(gx + dx, gz + dz) === myLv)) {
+            hasCleanBank = true;
+          }
+        }
+      }
+      const { x, z } = gridToWorldCenter(gx, gz);
+      if (hasCleanBank && !adjBridge && !adjSolid) {
+        willowEligible[idx] = 1;
+        glowEligible[idx] = 1;
+      } else if (!hasCleanBank && !hasBaseDryProp(gx, gz, cb.softVegetation, cb.growthAt(x, z))) {
+        const pocket = 0.62 * valueNoise2D(x * 0.34 + 11.3, z * 0.34 - 7.9, 4409)
+          + 0.38 * valueNoise2D(x * 0.64 - 3.1, z * 0.64 + 5.7, 8821);
+        if (pocket >= 0.48) glowEligible[idx] = 1;
+      }
+    }
+  }
+
+  // 1. Gentle outer island rim accents
+  for (let i = 0; i < 140; i++) {
+    const rng = createRng(hashCoords(i, 19, 9413));
+    const x = (rng() - 0.5) * (ISLAND_HALF * 2 - 1.6);
+    const z = (rng() - 0.5) * (ISLAND_HALF * 2 - 1.6);
+    const edge = Math.max(Math.abs(x), Math.abs(z));
+    if (edge < HALF_GRID + 0.75 || edge > ISLAND_HALF - 0.9 || isNaturalWaterAt(x, z, preset)) continue;
+    const h = ground(x, z);
+    const slope = Math.abs(ground(x + 0.45, z) - h) + Math.abs(ground(x, z + 0.45) - h);
+    if (h > 0.92 || slope > 0.36) continue;
+    const pocket = valueNoise2D(x * 0.30 + 8.1, z * 0.30 - 5.4, 4409);
+    if (pocket < 0.61 || (cb.softVegetation && cb.growthAt(x, z) >= 0.46)) continue;
+
+    const id = 'dream_rim_' + i;
+    if (!cb.changed(id, `${preset}/${h.toFixed(2)}`)) continue;
+    const yaw = rng() * Math.PI * 2;
+    if (rng() < 0.68) {
+      const s = 0.74 + rng() * 0.24;
+      color.setHex(pickBlossomCrownColor(x, z, rng()));
+      cb.put(meshes.blossomTrees, id, x, z, yaw, s, s * (0.94 + rng() * 0.12), s, 0.02, color);
+    } else {
+      const s = 0.80 + rng() * 0.26;
+      color.setHex(CYPRESS_TINTS[i & 3]);
+      cb.put(meshes.dreamCypresses, id, x, z, yaw, s, s * (0.95 + rng() * 0.15), s, 0.02, color);
+    }
+  }
+
+  // 2. Playable 40x40 meadow, terraces and banks
+  for (let gz = 0; gz < GRID_SIZE; gz++) {
+    for (let gx = 0; gx < GRID_SIZE; gx++) {
+      const index = cellIndex(gx, gz);
+      if (cellTag[index] !== TAG_FREE || houseEastDecor[index] || autoPineCells[index]) continue;
+
+      const { x, z } = gridToWorldCenter(gx, gz);
+      const myLevel = levelAt(gx, gz);
+
+      // Include 5x5 neighbourhood in signature where local peaks apply, plus 3x3 tags & levels.
+      let neighborSig = 0;
+      let adjacentSolid = false;
+      let adjacentBridge = false;
+      let minWaterDistSq = 99;
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const t = tagAt(gx + dx, gz + dz);
+          const lv = levelAt(gx + dx, gz + dz);
+          neighborSig = ((neighborSig * 31) + t * 5 + lv + 1) | 0;
+          if (dx === 0 && dz === 0) continue;
+          if (t === TAG_WATER && dx * dx + dz * dz < minWaterDistSq) minWaterDistSq = dx * dx + dz * dz;
+          if (t === TAG_BRIDGE) adjacentBridge = true;
+          if (t === TAG_SOLID && (Math.abs(dx) + Math.abs(dz) === 1)) adjacentSolid = true;
+        }
+      }
+
+      let minOx = -0.30, maxOx = 0.30, minOz = -0.30, maxOz = 0.30;
+      if (levelAt(gx - 1, gz) !== myLevel || tagAt(gx - 1, gz) >= TAG_INFRA) minOx = -0.14;
+      if (levelAt(gx + 1, gz) !== myLevel || tagAt(gx + 1, gz) >= TAG_INFRA) maxOx = 0.14;
+      if (levelAt(gx, gz - 1) !== myLevel || tagAt(gx, gz - 1) >= TAG_INFRA) minOz = -0.14;
+      if (levelAt(gx, gz + 1) !== myLevel || tagAt(gx, gz + 1) >= TAG_INFRA) maxOz = 0.14;
+
+      const clampSub = (ox: number, oz: number): [number, number] => [
+        THREE.MathUtils.clamp(ox, minOx, maxOx),
+        THREE.MathUtils.clamp(oz, minOz, maxOz)
+      ];
+
+      const cleanBanks = BANK_DIRS.filter(([dx, dz]) => {
+        if (tagAt(gx + dx, gz + dz) !== TAG_WATER) return false;
+        if (adjacentBridge) return false;
+        return myLevel === 0 || levelAt(gx + dx, gz + dz) === myLevel;
+      });
+
+      const growth = cb.growthAt(x, z);
+      const id = 'dream_' + index;
+
+      // ---------------------------------------------------------------------
+      // A. Immediate Waterside (Weeping Willows, Silvery-Blue Grass, Pale Reed Plumes, rare Shore Lichtblüten)
+      // ---------------------------------------------------------------------
+      if (cleanBanks.length > 0) {
+        const shorePocket = 0.60 * valueNoise2D(x * 0.33 + 4.7, z * 0.33 - 9.2, 5303)
+          + 0.40 * valueNoise2D(x * 0.69 - 2.3, z * 0.69 + 3.9, 7127);
+        const willowHere = Boolean(willowEligible[index]) && shorePocket > 0.40
+          && isCandidatePeak(gx, gz, 4, 8191, willowEligible);
+        // Exclusive shore ownership: 'dream' tiles replace old grass tufts instead of doubling them,
+        // while 'open' tiles (~52% of banks) stay completely free so the glowing water rim leads the eye.
+        const grassHere = dreamShoreStyleAt(gx, gz, x, z, growth) === 'dream';
+        const shoreGlowHere = !willowHere && Boolean(glowEligible[index])
+          && isCandidatePeak(gx, gz, 5, 6733, glowEligible)
+          && ((hashCoords(gx, gz, 6737) & 0xff) < 165);
+
+        if (!willowHere && !grassHere && !shoreGlowHere) continue;
+        const sig = `shore:${preset}:${myLevel}:${neighborSig}:${Number(willowHere)}:${Number(grassHere)}:${Number(shoreGlowHere)}:${ground(x, z).toFixed(3)}`;
+        if (!cb.changed(id, sig)) continue;
+
+        const occupiedLocal: [number, number][] = grassHere ? [] : [...(baseShorePoints.get(index) ?? [])];
+        const isClearShore = (wx: number, wz: number, minDist: number): boolean => {
+          for (const [ox, oz] of occupiedLocal) {
+            if (Math.hypot(wx - ox, wz - oz) < minDist) return false;
+          }
+          return true;
+        };
+
+        const rng = createRng(hashCoords(gx, gz, 5923));
+
+        // 1) Sparse weeping willow leaning softly toward the water (controlled by Automatische Vegetation)
+        if (willowHere) {
+          const [bdx, bdz] = cleanBanks[0];
+          const [wox, woz] = clampSub(-bdx * 0.06 + (rng() - 0.5) * 0.10, -bdz * 0.06 + (rng() - 0.5) * 0.10);
+          const wx = x + wox, wz = z + woz;
+          if (isClearShore(wx, wz, 0.24)) {
+            const yaw = Math.atan2(bdx, bdz) + (rng() - 0.5) * 0.32;
+            const s = 0.84 + rng() * 0.18;
+            color.setHex(WILLOW_TINTS[(gx + gz) % WILLOW_TINTS.length]);
+            cb.put(meshes.willows, id, wx, wz, yaw, s, s * (0.95 + rng() * 0.12), s, 0.02, color);
+            occupiedLocal.push([wx, wz]);
+          }
+        }
+
+        // 2) Silvery-blue shore grass & pale reed plumes on one primary bank edge (controlled independently by Ufergräser)
+        if (grassHere) {
+          const [dx, dz] = cleanBanks[0];
+          const tangent = (rng() - 0.5) * 0.44;
+          const kindRoll = rng();
+          if (kindRoll < 0.82) {
+            const gxPos = x + dx * 0.27 + dz * tangent;
+            const gzPos = z + dz * 0.27 + dx * tangent;
+            if (isClearShore(gxPos, gzPos, 0.26)) {
+              const gs = 0.90 + rng() * 0.30;
+              color.setHex(SILVER_GRASS_TINTS[(index + Math.floor(rng() * 4)) & 3]);
+              cb.put(meshes.silverGrass, id, gxPos, gzPos, rng() * Math.PI * 2, gs, gs * (0.90 + rng() * 0.22), gs, 0.02, color);
+              occupiedLocal.push([gxPos, gzPos]);
+            }
+          }
+          if (kindRoll > 0.26) {
+            const plumeTan = kindRoll < 0.82 ? tangent + (tangent >= 0 ? -0.32 : 0.32) : tangent;
+            const rxPos = x + dx * 0.23 + dz * plumeTan;
+            const rzPos = z + dz * 0.23 + dx * plumeTan;
+            if (isClearShore(rxPos, rzPos, 0.25)) {
+              const rs = 0.88 + rng() * 0.28;
+              color.setHex(REED_PLUME_TINTS[(gx * 3 + gz) & 3]);
+              cb.put(meshes.reedPlumes, id, rxPos, rzPos, rng() * Math.PI * 2, rs, rs * (0.92 + rng() * 0.20), rs, 0.02, color);
+              occupiedLocal.push([rxPos, rzPos]);
+            }
+          }
+        }
+
+        // 3) Rare waterside Lichtblüte glimmering quietly at dusk
+        if (shoreGlowHere) {
+          const [bdx, bdz] = cleanBanks[0];
+          const [lox, loz] = clampSub(-bdx * 0.08 + (rng() - 0.5) * 0.22, -bdz * 0.08 + (rng() - 0.5) * 0.22);
+          const lx = x + lox, lz = z + loz;
+          if (isClearShore(lx, lz, 0.24)) {
+            const ls = 0.92 + rng() * 0.22;
+            color.setHex(LIGHT_BLOSSOM_TINTS[(gx + gz * 2) % 3]);
+            cb.put(meshes.lightBlossoms, id, lx, lz, rng() * Math.PI * 2, ls, ls, ls, 0.015, color);
+          }
+        }
+        continue;
+      }
+
+      // ---------------------------------------------------------------------
+      // B. Dry Meadows & Terraces (Small irregular plant groups alternating
+      //    with open lawns: Apricot/Rosé/Flieder crowns, slender cypresses,
+      //    soft cushions & sparse dusk Lichtblüten)
+      // ---------------------------------------------------------------------
+      if (BANK_DIRS.some(([dx, dz]) => tagAt(gx + dx, gz + dz) === TAG_WATER)) continue;
+      if (hasBaseDryProp(gx, gz, cb.softVegetation, growth)) continue;
+
+      const rng = createRng(hashCoords(gx, gz, 4729));
+      const roll = rng();
+
+      const pocket = 0.62 * valueNoise2D(x * 0.34 + 11.3, z * 0.34 - 7.9, 4409)
+        + 0.38 * valueNoise2D(x * 0.64 - 3.1, z * 0.64 + 5.7, 8821);
+
+      const inBlossomPocket = pocket >= 0.53 && roll < (pocket > 0.64 ? 0.35 : 0.23);
+      const loneCypress = !inBlossomPocket && !adjacentSolid && pocket >= 0.42 && pocket < 0.52 && roll < 0.030;
+      const meadowGlowHere = Boolean(glowEligible[index])
+        && isCandidatePeak(gx, gz, 5, 6733, glowEligible)
+        && ((hashCoords(gx, gz, 9257) & 0xff) < 175);
+
+      if (!inBlossomPocket && !loneCypress && !meadowGlowHere) continue;
+
+      const sig = `dry:${preset}:${myLevel}:${neighborSig}:${Number(meadowGlowHere)}:${ground(x, z).toFixed(3)}`;
+      if (!cb.changed(id, sig)) continue;
+
+      const placedHere: [number, number][] = [];
+      const putClean = (
+        mesh: THREE.InstancedMesh,
+        ox: number,
+        oz: number,
+        minDist: number,
+        yaw: number,
+        sx: number,
+        sy: number,
+        sz: number,
+        sink: number,
+        hex: number
+      ): boolean => {
+        const [cx, cz] = clampSub(ox, oz);
+        const wx = x + cx, wz = z + cz;
+        for (const [px, pz] of placedHere) {
+          if (Math.hypot(wx - px, wz - pz) < minDist) return false;
+        }
+        color.setHex(hex);
+        cb.put(mesh, id, wx, wz, yaw, sx, sy, sz, sink, color);
+        placedHere.push([wx, wz]);
+        return true;
+      };
+
+      if (inBlossomPocket) {
+        const kind = rng();
+        const yaw = rng() * Math.PI * 2;
+        const primaryOx = (rng() - 0.5) * 0.28;
+        const primaryOz = (rng() - 0.5) * 0.28;
+
+        if (kind < 0.56 && !adjacentSolid) {
+          const s = 0.74 + rng() * 0.26;
+          const mainHex = pickBlossomCrownColor(x, z, rng());
+          putClean(meshes.blossomTrees, primaryOx, primaryOz, 0.25, yaw, s, s * (0.93 + rng() * 0.14), s, 0.02, mainHex);
+
+          const ang = yaw + 2.1;
+          if (rng() < 0.42 && (maxOx - minOx) > 0.38 && (maxOz - minOz) > 0.38) {
+            const cs = s * (0.58 + rng() * 0.14);
+            const compHex = pickBlossomCrownColor(x + 0.7, z - 0.5, rng());
+            putClean(
+              meshes.blossomTrees,
+              primaryOx + Math.cos(ang) * 0.35,
+              primaryOz + Math.sin(ang) * 0.35,
+              0.27,
+              yaw + 1.4,
+              cs, cs * 0.94, cs,
+              0.02,
+              compHex
+            );
+          } else if (rng() < 0.74) {
+            const bs = 0.85 + rng() * 0.28;
+            const bushHex = rng() < 0.58
+              ? CUSHION_SAGE[(index + 1) & 3]
+              : CUSHION_BLOSSOM[(gx + gz) % 3];
+            putClean(
+              meshes.blossomCushions,
+              primaryOx + Math.cos(ang) * 0.27,
+              primaryOz + Math.sin(ang) * 0.27,
+              0.22,
+              yaw * 0.7,
+              bs, bs * 0.92, bs,
+              0.015,
+              bushHex
+            );
+          }
+        } else if (kind < 0.80 && !adjacentSolid) {
+          const cs = 0.84 + rng() * 0.28;
+          putClean(
+            meshes.dreamCypresses,
+            primaryOx,
+            primaryOz,
+            0.22,
+            yaw,
+            cs * 0.94, cs, cs * 0.94,
+            0.02,
+            CYPRESS_TINTS[(gx * 5 + gz) & 3]
+          );
+          if (rng() < 0.72) {
+            const ang = yaw + 1.9;
+            const bs = 0.86 + rng() * 0.26;
+            const bushHex = rng() < 0.48
+              ? pickBlossomCrownColor(x, z, rng())
+              : CUSHION_SAGE[index & 3];
+            putClean(
+              meshes.blossomCushions,
+              primaryOx + Math.cos(ang) * 0.26,
+              primaryOz + Math.sin(ang) * 0.26,
+              0.21,
+              yaw + 0.8,
+              bs, bs * 0.95, bs,
+              0.015,
+              bushHex
+            );
+          }
+        } else {
+          const bs = 0.88 + rng() * 0.30;
+          const firstHex = rng() < 0.55
+            ? CUSHION_BLOSSOM[(gx + gz * 2) % 3]
+            : CUSHION_SAGE[index & 3];
+          putClean(meshes.blossomCushions, primaryOx, primaryOz, 0.20, yaw, bs, bs * 0.92, bs, 0.015, firstHex);
+          if (rng() < 0.52) {
+            const ang = yaw + 2.3;
+            const bs2 = bs * (0.72 + rng() * 0.18);
+            putClean(
+              meshes.blossomCushions,
+              primaryOx + Math.cos(ang) * 0.26,
+              primaryOz + Math.sin(ang) * 0.26,
+              0.21,
+              yaw + 1.2,
+              bs2, bs2 * 0.9, bs2,
+              0.015,
+              CUSHION_SAGE[(index + 2) & 3]
+            );
+          }
+        }
+      } else if (loneCypress) {
+        const cs = 0.86 + rng() * 0.26;
+        putClean(
+          meshes.dreamCypresses,
+          (rng() - 0.5) * 0.24,
+          (rng() - 0.5) * 0.24,
+          0.22,
+          rng() * Math.PI * 2,
+          cs * 0.94, cs, cs * 0.94,
+          0.02,
+          CYPRESS_TINTS[(gx + gz * 3) & 3]
+        );
+      }
+
+      if (meadowGlowHere) {
+        const ls = 0.92 + rng() * 0.22;
+        const lAngle = rng() * Math.PI * 2;
+        const base = placedHere[0];
+        const lox = base ? (base[0] - x) + Math.cos(lAngle) * 0.28 : (rng() - 0.5) * 0.24;
+        const loz = base ? (base[1] - z) + Math.sin(lAngle) * 0.28 : (rng() - 0.5) * 0.24;
+        putClean(
+          meshes.lightBlossoms,
+          lox,
+          loz,
+          0.22,
+          lAngle,
+          ls, ls, ls,
+          0.015,
+          LIGHT_BLOSSOM_TINTS[(gx * 2 + gz) % 3]
+        );
+      }
+    }
+  }
+}

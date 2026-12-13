@@ -18,6 +18,7 @@ import {
   spillMaterial
 } from './buildingBuilders';
 import { addGardenCypress, groveMaterials } from './natureBuilder';
+import { STAGGERED_BLOSSOMS, buildStaggeredBlossomTree } from './singleTrees';
 
 // Liminal additions: places that feel familiar, empty and slightly wrong.
 // Custom ShaderMaterials are added straight to the group (never batched).
@@ -422,7 +423,7 @@ function waterColumn(seed: number, withCloud: boolean): THREE.Group {
 // Schwebefels (1×1, land & water): a slowly bobbing rock islet with a cypress
 // ---------------------------------------------------------------------------
 
-export function buildFloatingRockMesh(seed: number, _level = 1, adjacency?: AdjacencyContext, soft = false): THREE.Group {
+export function buildFloatingRockMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
   const rng = createRng(seed);
   const group = new THREE.Group();
   const floater = new THREE.Group();
@@ -445,8 +446,7 @@ export function buildFloatingRockMesh(seed: number, _level = 1, adjacency?: Adja
     });
   }
   const treeHeight = 0.55 + rng() * 0.25, tint = Math.floor(rng() * 4);
-  addGardenCypress(floater, batch, soft, treeHeight, 0.1,
-    [(rng() - 0.5) * 0.12, 0.05, (rng() - 0.5) * 0.12], tint, 7);
+  addGardenCypress(floater, treeHeight, 0.1, [(rng() - 0.5) * 0.12, 0.05, (rng() - 0.5) * 0.12], tint);
   if (rng() < 0.5) {
     batch.add(sharedLampMaterial, new THREE.SphereGeometry(0.035, 8, 6), { pos: [-r * 0.6, 0.1, r * 0.4] });
   }
@@ -480,7 +480,12 @@ function blossomMaterial(color: number): THREE.MeshStandardMaterial {
         varying vec3 vBlossomPos;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         vBlossomPos = position;
-        float phase = modelMatrix[3][0] * 1.7 + modelMatrix[3][2] * 1.3;
+        #ifdef USE_BATCHING
+          mat4 treePose = modelMatrix * batchingMatrix;
+        #else
+          mat4 treePose = modelMatrix;
+        #endif
+        float phase = treePose[3][0] * 1.7 + treePose[3][2] * 1.3;
         float sway = max(position.y - 0.35, 0.0);
         transformed.x += sin(uTime * 1.1 + phase) * 0.035 * sway;
         transformed.z += cos(uTime * 0.9 + phase) * 0.025 * sway;`);
@@ -496,17 +501,29 @@ function blossomMaterial(color: number): THREE.MeshStandardMaterial {
         float twinkle = 0.6 + 0.4 * sin(uTime * (1.0 + r * 2.0) + r * 40.0);
         totalEmissiveRadiance += diffuseColor.rgb * step(0.86, r) * twinkle * smoothstep(0.35, 0.9, uGlow) * 2.2;`);
   };
-  mat.customProgramCacheKey = () => 'dream-blossom-v1';
+  mat.customProgramCacheKey = () => 'dream-blossom-v2';
   blossomMats.set(color, mat);
   return mat;
 }
 
-export function buildBlossomTreeMesh(seed: number): THREE.Group {
-  const rng = createRng(seed);
+/** Looks a click cycles through: every crown colour, then the staggered crowns. */
+export const BLOSSOM_FORMS = BLOSSOM_COLORS.length + STAGGERED_BLOSSOMS;
+
+/**
+ * Form 0 is the tree exactly as it grew from its seed. The further forms of the
+ * classic crown take the following seeds (new shape) and the following colours;
+ * the last ones are the staggered crowns from singleTrees.ts.
+ */
+export function buildBlossomTreeMesh(seed: number, _level = 1, adjacency?: AdjacencyContext): THREE.Group {
+  const form = (adjacency?.treeForm ?? 0) % BLOSSOM_FORMS;
+  if (form >= BLOSSOM_COLORS.length) return buildStaggeredBlossomTree(form - BLOSSOM_COLORS.length);
+  const rng = createRng(seed + form);
   const group = new THREE.Group();
   const batch = new StaticGeometryBatcher();
   const bark = pastelMaterial(0x8c707c);
-  const color = pick(rng, BLOSSOM_COLORS);
+  const drawn = pick(rng, BLOSSOM_COLORS);
+  const color = form === 0 ? drawn
+    : BLOSSOM_COLORS[(BLOSSOM_COLORS.indexOf(pick(createRng(seed), BLOSSOM_COLORS)) + form) % BLOSSOM_COLORS.length];
 
   // Slender, slightly crooked trunk in three segments
   let x = (rng() - 0.5) * 0.1, z = (rng() - 0.5) * 0.1, y = 0;
@@ -541,6 +558,8 @@ export function buildBlossomTreeMesh(seed: number): THREE.Group {
   const crown = new THREE.Mesh(mergeGeometries(parts, false)!, blossomMaterial(color));
   crown.castShadow = true;
   crown.receiveShadow = true;
+  // One draw call per colour, however many blossom trees stand in a row
+  crown.userData.batchStatic = true;
   group.add(crown);
   // Drifting petals fall from here (collected by the AmbientMotion system)
   group.userData.petalEmitter = new THREE.Vector3(x, y + 0.12, z);

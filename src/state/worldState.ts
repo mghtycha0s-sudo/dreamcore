@@ -56,6 +56,8 @@ export interface PlacedBuilding {
   colorShift?: number;
   clockTowerHidden?: boolean;
   raisedStationClock?: boolean;
+  /** Look a tree was clicked to (`BuildingDefinition.formCount`); unset = as it grew from its seed. */
+  treeForm?: number;
   /** Look picked in the build menu (`BuildingDefinition.designs`); kept when the colour changes. */
   design?: string;
   /** Optional designs above the ground floor. Missing entries use the classic module. */
@@ -100,17 +102,6 @@ export function topShopFloor(building: PlacedBuilding): number {
   return -1;
 }
 
-export interface AutoFloraData {
-  id: string;
-  gridX: number;
-  gridZ: number;
-  offsetX: number;
-  offsetZ: number;
-  seed: number;
-  scale: number;
-  kind: 'pine' | 'reed';
-}
-
 export interface AtmosphereState {
   timeOfDay: number; // Mood 0..1: 0 = Pastell-Morgen, 0.5 = Dämmerung, 1 = Tiefe Nacht
   windStrength: number; // 0..1 dream drift of fog & orbs
@@ -121,7 +112,6 @@ export interface WorldSnapshot {
   /** Terrace level per tile (0 = meadow, up to MAX_TERRACE_LEVEL). Water is always 0. */
   levelMask: number[];
   buildings: PlacedBuilding[];
-  autoFlora: AutoFloraData[];
 }
 
 export interface WorldData extends WorldSnapshot {
@@ -172,7 +162,6 @@ type WorldChangeListener = (event: {
   addedBuildingIds?: string[];
   upgradedBuildingIds?: string[];
   cycledBuildingId?: string;
-  addedFloraIds?: string[];
 }) => void;
 
 export class WorldStateManager {
@@ -296,13 +285,11 @@ export class WorldStateManager {
       ...(generator ? generateWorldMasks(generator, GRID_SIZE) : makePresetMasks()),
       generator,
       buildings: [],
-      autoFlora: [],
       atmosphere: {
         timeOfDay: 0.5,
         windStrength: 0.4
       }
     };
-    world.autoFlora = this.computeAutoFlora(world.waterMask, world.buildings);
     return world;
   }
 
@@ -491,7 +478,6 @@ export class WorldStateManager {
     if (kiosk) kiosk.shopVariants = ['kiosk'];
     tryStarterPlace('glass_hall', 29, 17, 0, 1, 9844);
 
-    world.autoFlora = this.computeAutoFlora(world.waterMask, world.buildings);
     return world;
   }
 
@@ -499,8 +485,7 @@ export class WorldStateManager {
     const snap: WorldSnapshot = {
       waterMask: [...this.state.waterMask],
       levelMask: [...this.state.levelMask],
-      buildings: this.state.buildings.map((b) => ({ ...b })),
-      autoFlora: this.state.autoFlora.map((p) => ({ ...p }))
+      buildings: this.state.buildings.map((b) => ({ ...b }))
     };
     this.undoStack.push(JSON.stringify(snap));
     if (this.undoStack.length > this.maxHistory) {
@@ -516,8 +501,7 @@ export class WorldStateManager {
     const currentSnap: WorldSnapshot = {
       waterMask: [...this.state.waterMask],
       levelMask: [...this.state.levelMask],
-      buildings: this.state.buildings.map((b) => ({ ...b })),
-      autoFlora: this.state.autoFlora.map((p) => ({ ...p }))
+      buildings: this.state.buildings.map((b) => ({ ...b }))
     };
     this.redoStack.push(JSON.stringify(currentSnap));
 
@@ -525,7 +509,6 @@ export class WorldStateManager {
     this.state.waterMask = parsed.waterMask;
     this.state.levelMask = parsed.levelMask ?? new Array(GRID_SIZE * GRID_SIZE).fill(0);
     this.state.buildings = parsed.buildings.filter((b) => isKnownBuildingType(b.type));
-    this.state.autoFlora = parsed.autoFlora;
     this.saveToStorage();
     this.emit({
       terrainChanged: true,
@@ -542,8 +525,7 @@ export class WorldStateManager {
     const currentSnap: WorldSnapshot = {
       waterMask: [...this.state.waterMask],
       levelMask: [...this.state.levelMask],
-      buildings: this.state.buildings.map((b) => ({ ...b })),
-      autoFlora: this.state.autoFlora.map((p) => ({ ...p }))
+      buildings: this.state.buildings.map((b) => ({ ...b }))
     };
     this.undoStack.push(JSON.stringify(currentSnap));
 
@@ -551,7 +533,6 @@ export class WorldStateManager {
     this.state.waterMask = parsed.waterMask;
     this.state.levelMask = parsed.levelMask ?? new Array(GRID_SIZE * GRID_SIZE).fill(0);
     this.state.buildings = parsed.buildings.filter((b) => isKnownBuildingType(b.type));
-    this.state.autoFlora = parsed.autoFlora;
     this.saveToStorage();
     this.emit({
       terrainChanged: true,
@@ -568,7 +549,6 @@ export class WorldStateManager {
     this.state.waterMask = fresh.waterMask;
     this.state.levelMask = fresh.levelMask;
     this.state.buildings = fresh.buildings;
-    this.state.autoFlora = fresh.autoFlora;
     this.state.atmosphere = currentAtmo;
     this.saveToStorage();
     this.emit({
@@ -669,6 +649,8 @@ export class WorldStateManager {
     if (shopFloor >= 0) {
       b.shopVariants = Array.from({ length: b.level }, (_, floor) => floor === shopFloor
         ? nextShopVariant(shopVariantAt(b, floor)) : b.shopVariants?.[floor] ?? null);
+    } else if (getBuildingDefinition(b.type)?.formCount) {
+      b.treeForm = ((b.treeForm ?? 0) + 1) % getBuildingDefinition(b.type)!.formCount! || undefined;
     } else {
       b.seed += 1;
       // A house's colour belongs to its whole ensemble: turn that on as well
@@ -719,7 +701,6 @@ export class WorldStateManager {
     this.coverGatePaths(target);
 
     const def = getBuildingDefinition(target.type);
-    this.state.autoFlora = this.computeAutoFlora(this.state.waterMask, this.state.buildings);
     this.saveToStorage();
     this.emit({
       terrainChanged: Boolean(def?.providesMoisture),
@@ -988,11 +969,8 @@ export class WorldStateManager {
       this.pendingPaint.added.push(...addedBuildingIds);
       return;
     }
-    const previous = new Set(this.state.autoFlora.map(p => p.id));
-    this.state.autoFlora = this.computeAutoFlora(this.state.waterMask, this.state.buildings);
-    const addedFloraIds = this.state.autoFlora.filter(p => !previous.has(p.id)).map(p => p.id);
     this.saveToStorage();
-    this.emit({ terrainChanged, buildingsChanged: true, atmosphereChanged: false, addedBuildingIds, addedFloraIds });
+    this.emit({ terrainChanged, buildingsChanged: true, atmosphereChanged: false, addedBuildingIds });
   }
 
   public digCanal(gridX: number, gridZ: number, recordHistory = true): boolean {
@@ -1119,7 +1097,9 @@ export class WorldStateManager {
     }
 
     const finalRotation = check.suggestedRotation ?? (((rotation % 4) + 4) % 4);
-    const seed = hashCoords(gridX, gridZ, Math.floor(Math.random() * 100000));
+    const drawn = hashCoords(gridX, gridZ, Math.floor(Math.random() * 100000));
+    // Trees with ordered variants start with the first one, the one in the preview
+    const seed = def.variantCount ? drawn - drawn % def.variantCount : drawn;
     const newBuilding: PlacedBuilding = {
       id: `bld_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
       type,
@@ -1155,79 +1135,12 @@ export class WorldStateManager {
     if (paths.length) this.state.buildings = this.state.buildings.filter(b => !paths.includes(b));
   }
 
-  private computeAutoFlora(
-    waterMask: WaterCellType[],
-    buildings: PlacedBuilding[]
-  ): AutoFloraData[] {
-    const occ = this.buildOccupancySet(buildings);
-    const result: AutoFloraData[] = [];
-
-    for (let gz = 1; gz < GRID_SIZE - 1; gz++) {
-      for (let gx = 1; gx < GRID_SIZE - 1; gx++) {
-        const idx = cellIndex(gx, gz);
-        if (waterMask[idx] > 0) continue; // Only on dry land
-        if (occ.has(idx)) continue; // Never inside building footprints
-
-        // Find minimum Chebyshev/Manhattan distance to water within 2 tiles
-        let minDistSq = 99;
-        for (let dz = -2; dz <= 2; dz++) {
-          for (let dx = -2; dx <= 2; dx++) {
-            const nx = gx + dx;
-            const nz = gz + dz;
-            if (isInsideGrid(nx, nz) && waterMask[cellIndex(nx, nz)] > 0) {
-              const d2 = dx * dx + dz * dz;
-              if (d2 < minDistSq) minDistSq = d2;
-            }
-          }
-        }
-
-        if (minDistSq > 5) continue;
-
-        const h = hashCoords(gx, gz, 7717);
-        const chance = (h & 0xffff) / 0xffff;
-
-        // Soft shoreline grass belt right on the immediate water edge
-        if (minDistSq === 1 && chance < 0.58) {
-          const ox = (((h >>> 8) & 0xff) / 255 - 0.5) * 0.42;
-          const oz = (((h >>> 16) & 0xff) / 255 - 0.5) * 0.42;
-          result.push({
-            id: `reed_${gx}_${gz}`,
-            gridX: gx,
-            gridZ: gz,
-            offsetX: ox,
-            offsetZ: oz,
-            seed: h,
-            scale: 0.9 + chance * 0.45,
-            kind: 'reed'
-          });
-        } else if (minDistSq <= 5 && chance > 0.72 && chance < 0.92) {
-          // Sparse dark shore pines
-          const ox = (((h >>> 8) & 0xff) / 255 - 0.5) * 0.38;
-          const oz = (((h >>> 16) & 0xff) / 255 - 0.5) * 0.38;
-          result.push({
-            id: `pine_${gx}_${gz}`,
-            gridX: gx,
-            gridZ: gz,
-            offsetX: ox,
-            offsetZ: oz,
-            seed: h ^ 0x55aa,
-            scale: 0.68 + ((h & 0xff) / 255) * 0.36,
-            kind: 'pine'
-          });
-        }
-      }
-    }
-
-    return result;
-  }
-
   public saveToStorage(): void {
     try {
       const payload: WorldData = {
         waterMask: this.state.waterMask,
         levelMask: this.state.levelMask,
         buildings: this.state.buildings,
-        autoFlora: this.state.autoFlora,
         atmosphere: this.state.atmosphere,
         generator: this.state.generator
       };
@@ -1324,6 +1237,8 @@ export class WorldStateManager {
             colorShift: typeof b.colorShift === 'number' && b.colorShift > 0 ? Math.floor(b.colorShift) : undefined,
             clockTowerHidden: b.type === RAIL_STATION && b.clockTowerHidden === true ? true : undefined,
             raisedStationClock: b.type === RAIL_STATION && b.raisedStationClock === true ? true : undefined,
+            treeForm: def.formCount && typeof b.treeForm === 'number' && b.treeForm > 0
+              ? Math.floor(b.treeForm) % def.formCount || undefined : undefined,
             design: validDesign(b.type, b.design)
           });
         }
@@ -1344,12 +1259,10 @@ export class WorldStateManager {
         ? parsed.levelMask.map((v) => Math.max(0, Math.min(MAX_TERRACE_LEVEL, Math.floor(Number(v) || 0))))
         : new Array(GRID_SIZE * GRID_SIZE).fill(0);
 
-      const autoFlora = this.computeAutoFlora(waterMask, validBuildings);
       return {
         waterMask,
         levelMask,
         buildings: validBuildings,
-        autoFlora,
         atmosphere,
         generator: parsed.generator ? normalizeGeneratorSettings(parsed.generator) : undefined
       };

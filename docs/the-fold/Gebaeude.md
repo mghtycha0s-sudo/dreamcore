@@ -12,6 +12,14 @@ Die Stadt soll an einen mediterranen Ferienort erinnern, den man aus einem Traum
 - **Farben.** Als Ausgangspunkt für die Materialfarben dienen Kalkweiß `#F6E6D1`, Aprikose `#F3C6AB`, Altrosa `#CF9FA3` und Salbei `#BFCAB2`. Pro Baukörper einen Hauptton und einen Akzent wählen. Für Glas blasses Aquamarin, für wenige Metallkanten warmes Roségold verwenden. Die Goldene Stunde liefert die zusätzliche Wärme.
 - **Licht.** Tiefe Öffnungen tagsüber durch Schatten lesbar machen. Abends Licht aus einzelnen Innenräumen, Laternen und Glasfugen treten lassen. Die Dachkonturen bleiben auch bei aktivem Bloom erkennbar. Riesenrad, Pyramide, Bogen, Tür ins Nichts, Brücken, Wassersäulen und Glasgalerien behalten ihre Rolle als Orientierungspunkte.
 
+## Sonnenhof · In beiden Ansichten verfügbar
+
+Im [Viertel](sonnenhof-viertel.jpg) folgen die vier Bögen den Straßenachsen. Die runden Ecken, Fenster und Farben greifen das Mondhaus auf. Über der Dachöffnung schwebt eine [goldene Sonnenkugel](sonnenhof-nacht.jpg). Ihre Oberfläche bewegt sich langsam. Am Dachrand liegt eine kleine roségoldene Sichel. Die anderen Tempel bleiben unter „Dekorationen → Tempel“ wählbar.
+
+## Tempel der Morgenröte · In beiden Ansichten verfügbar
+
+Zwei geschwungene Wände rahmen eine [aufgehende Sonne](tempel-morgenroete-nacht.jpg). Sie bleibt auch nachts über einer violetten Bergkette sichtbar. Das Licht erreicht nacheinander die sieben Stufen und spiegelt sich im Wasser vor der Treppe. Eine kleine roségoldene Sichel im vorderen Beckenrand erinnert an die Nacht. Die Bauform unter „Dekorationen → Tempel“ nutzt die zwölf Farben des Mondhauses. Die Rippen-Pyramide bleibt im selben Menü wählbar.
+
 ## Glasbahnhof · Im Surreal-Test umgesetzt
 
 Eine eingeschossige Glashalle direkt neben einem ebenerdigen Bahnhof auf gleicher Höhe bildet mit ihm die Bahnhofshalle. Über dem Bahnsteig setzt sich das hohe, elliptische Gewölbe der Halle fort. Die Scheiben schimmern tagsüber aquamarin bis fliederfarben, nachts violett und apricot. Breite, elfenbeinfarbene Rippen mit roségoldenen Kanten gliedern die Glasfläche. Die schlanken Eckpfeiler weiten sich oben zu Bögen. Am geschlossenen Giebel liegt eine opale Sonne zwischen zwei Halbkreisen.
@@ -28,6 +36,8 @@ Die folgenden Entwürfe sind für später vorgemerkt.
 
 ## 1 · Wohnmodule und Wohnviertel
 
+**Im Surreal-Test umgesetzt.** [Verbundene Wohnmodule](wohn-und-ladenkomplexe.jpg) bilden im Erdgeschoss tiefe Eingangsbögen und darüber Loggien. Gleich hohe rechteckige Wohnblöcke ab 2 × 2 Feldern teilen sich einen Dachgarten mit einer flachen roséfarbenen Kuppel. Das einzelne einstöckige Haus und die Mondarkaden behalten ihre eigenen Fassaden.
+
 **Einzelhaus.** Ein kompakter Putzkörper mit zwei weich gerundeten, freien Außenecken. Als erster Versuch reicht ein Radius von etwa einem Zehntel der Feldbreite. Ein tiefer Rundbogen nimmt ungefähr die halbe Eingangsseite ein. Dahinter liegen eine zurückgesetzte Tür und ein warmes Fenster. An der Seitenwand sitzt ein einzelnes breites Fenster mit abgerundeter Laibung. Eine niedrige cremefarbene Brüstung fasst das Dach. Eine kleine Sitznische oder ein Oberlicht genügt als Dachdetail.
 
 **Gestapeltes Haus.** Bei einem freien Rücksprung entsteht eine Loggia mit einer milchigen Glasbrüstung. Ein zurückgesetztes Glasgeschoss wirkt leicht, weil seine schmale Schattenfuge vom Putz darunter abgesetzt ist. Wo bereits ein schwebendes Obergeschoss vorgesehen ist, bleibt der Luftspalt sichtbar. Die Höhe jedes Geschosses richtet sich weiterhin nach der Terrassenstufe.
@@ -38,9 +48,7 @@ Die folgenden Entwürfe sind für später vorgemerkt.
 
 ## 2 · Großer Gebäudeblock mit Oberlicht
 
-Der quadratische Block am Fluss bekommt den Charakter einer überdachten Galerie. Vor der Umsetzung den tatsächlich verwendeten Modultyp in der Karte bestimmen. Die äußere Dachfläche als breiten, niedrigen Rahmen aus hellem Stein lesen lassen. In der Mitte das vorhandene Oberlicht zu einem flachen, gerippten Glasgewölbe mit wenigen kräftigen Bögen ausbauen. An der Wegseite eine Folge tiefer Arkaden vor die dunklere Glasfront setzen. Die größte Öffnung markiert den Eingang.
-
-Im Abendlicht scheint das Oberlicht von innen. Die Arkaden bleiben dazwischen dunkel genug, um die Tiefe zu zeigen. Bei kleinen oder unregelmäßigen Gruppen die einfache Dachform verwenden. Freie Innenhöfe, vorhandene Durchgänge und höhere Nachbargeschosse aussparen. Ein zusammenhängendes Dach erhält einen gemeinsamen Akzent.
+**Im Surreal-Test umgesetzt.** [Ladenzeilen und Marktblöcke](ladengalerie-daemmerung.jpg) bekommen ein geripptes Glasgewölbe mit roségoldenen Endbögen. Hinter den Arkaden bleiben Café, Blumenladen und Kiosk an ihren Auslagen erkennbar. Tische und Stühle stehen weiterhin am Weg. Ein höheres Geschoss unterbricht das Gewölbe, das sich über gleich hohen Nachbarläden fortsetzen kann.
 
 ## 3 · Laternenpavillon
 
@@ -48,15 +56,17 @@ Vier schlanke, nach oben leicht aufgefächerte Pfeiler tragen einen flachen, abg
 
 ## 4 · Schwimmbad und Rutschen
 
+**[Poolrooms](poolrooms-daemmerung.jpg) sind umgesetzt.** Die separate Halle mit fünf Bögen, opalen Oberlichtern und einem schwebenden Ring steht auf 4 × 3 Landfeldern. Sie nutzt die zwölf Mondhausfarben. Hinter den gefliesten Säulen setzen sich die Gänge als optische Illusion fort. Die folgenden Entwürfe für die frei verlegbaren Becken und Rutschen bleiben offen.
+
 **Becken.** Die freie Wasserform mit einem hellen, schmalen Fliesenrand innerhalb der belegten Felder einfassen. Nur äußere Ecken abrunden. An Innenkanten benachbarter Felder läuft das Wasser durch. Eine etwas dunklere aquamarinfarbene Fliesenreihe unmittelbar unter der Wasserlinie zeigt die Tiefe. Wasserlicht und Lichtmuster auf dem Beckenboden bleiben der Blickfang.
 
 **Türme und Rutschen.** Den Start als kleine offene Aussichtsterrasse mit einem gerundeten Rücken aus rosigem Putz entwerfen. Breitere, in den Kurven platzierte Bogenstützen fassen die Rinne. Die offene Bahn erhält eine cremefarbene Außenkante und eine glänzende korallfarbene Innenseite. Geschlossene Röhren bestehen aus durchscheinendem Glas mit wenigen schmalen Manschetten. Die Spiralrutsche windet sich um eine opale, sanft beleuchtete Säule. Der Sprungturm bekommt dasselbe Profil mit einem deutlich lesbaren Brett.
 
 **Prüfbild.** Ein L-förmiges Becken mit Sprungturm und eine frei gezogene gemischte Rutsche über einer Terrassenstufe prüfen. Gefälle, Einlauf, automatische Ausrichtung, Wechsel zwischen Rinne und Röhre und beide Größen der Auslaufbecken beibehalten.
 
-## 5 · Mondobservatorium
+## 5 · Mondobservatorium · Beide Bauformen verfügbar
 
-Ein niedriger zylindrischer Sockel aus Kalkputz mit drei tiefen Bullaugen trägt eine perlmuttfarbene Halbkugel. Zum Horizont hin bekommt die Kuppel einen kühlen Fliederton. Ein feiner roségoldener Ring trennt sie optisch vom Sockel. Ein dunkler, klar ausgeschnittener Spalt gibt den Blick auf das bewegliche Fernrohr frei. Die Öffnung folgt seiner Bewegung. Abends leuchten die Bullaugen wie kleine Monde. Die Kuppel selbst reflektiert das vorhandene Licht. Auf der kleinen Terrasse am Fluss soll die Silhouette schon aus der Entfernung als Sternwarte lesbar bleiben.
+Die [Sichelwarte](sichelwarte-daemmerung.jpg) trägt eine schwebende Mondsichel über einer geteilten Perlmuttkuppel. Das Fernrohr schwenkt mit der Öffnung, durch die man auf einen bewegten Sternenhimmel blickt. Die zwölf Mondhausfarben, das Fensterlicht und die schmalen Metallringe verbinden sie [im Viertel](sichelwarte-viertel.jpg) mit dem Sonnenhof. Die klassische Sternwarte bleibt im selben Baumenü verfügbar.
 
 ## 6 · Fahrgeschäfte behutsam verfeinern
 

@@ -193,7 +193,7 @@ function oculusPyramid(half: number, apex: number, cut: number, holeY: number, h
   return { body, lining, top };
 }
 
-export function buildOculusSanctuary(seed: number, _level = 1, _adjacency?: AdjacencyContext, soft = false): THREE.Group {
+export function buildOculusSanctuary(seed: number, _level = 1, _adjacency?: AdjacencyContext): THREE.Group {
   const group = new THREE.Group();
   const batch = new StaticGeometryBatcher();
   const variant = seed % STYLES.length;
@@ -305,11 +305,11 @@ export function buildOculusSanctuary(seed: number, _level = 1, _adjacency?: Adja
   const foliage = groveMaterials().foliage;
   for (let k = 0; k < 4; k++) {
     const a = k * Math.PI / 2 + Math.PI / 4;
-    addGardenCypress(group, batch, soft, 0.46, 0.075,
+    addGardenCypress(group, 0.46, 0.075,
       [Math.sin(a) * 1.63, 0.02, Math.cos(a) * 1.63], (seed + k) % foliage.length);
     const [cx, cz] = turn(1.66, 1.66, k);
     box(batch, relief, [0.15, 0.07, 0.15], [cx, 0.035, cz]);
-    addGardenCypress(group, batch, soft, 0.62, 0.09, [cx, 0.07, cz], (seed + k + 1) % foliage.length);
+    addGardenCypress(group, 0.62, 0.09, [cx, 0.07, cz], (seed + k + 1) % foliage.length);
   }
   batch.flushInto(group);
 

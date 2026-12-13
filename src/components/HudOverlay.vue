@@ -12,7 +12,6 @@ import type { ToolId } from '../state/worldState';
 import { MOOD_PRESETS, describeMood } from '../engine/dreamMoods';
 import { SHOP_TYPE, SHOP_VARIANTS, type ShopVariant } from '../engine/shopVariants';
 import { designThumbnail } from '../engine/designThumbnails';
-import { hasGardenPlants } from '../engine/redesigns';
 
 export interface BuildingUiMeta {
   id: string;
@@ -104,10 +103,10 @@ const imageControls = [
   { id: 'vignette', label: 'Vignette', hint: 'Dunkelt die Bildränder sanft ab' },
 ] satisfies GraphicsControl[];
 const landscapeControls = [
-  { id: 'softMeadow', label: 'Samtiger Boden', hint: 'Ruhige Wiesen mit kleinen Blütengruppen beim Heranzoomen' },
-  { id: 'softVegetation', label: 'Sanfte Vegetation', hint: 'Runde Baumkronen, lockere Haine und kleine Gruppen von Ufergräsern' },
-  { id: 'autoVegetation', label: 'Automatische Vegetation', hint: 'Automatisch verteilte Bäume, Büsche und Ufergräser einblenden' },
-  { id: 'shoreGrass', label: 'Ufergräser', hint: 'Grasbüschel und Schilf an Flüssen, Gräben und Seen einblenden' },
+  { id: 'dreamLawn', label: 'Traumrasen', hint: 'Weicher, kurzer Rasen mit feiner Grasstruktur beim Heranzoomen und seidigem Windschimmer. Aus stellt den bisherigen Boden wieder her.' },
+  { id: 'meadowFlowers', label: 'Wiesenblüten', hint: 'Vereinzelte kleine Blütengruppen im Rasen beim Heranzoomen einblenden' },
+  { id: 'shoreGrass', label: 'Ufergräser', hint: 'Niedrige Gräser, silberblaue Halme und Schilfspitzen in lockeren Gruppen am Wasser. Gesetzte Bäume bleiben immer sichtbar.' },
+  { id: 'softMeadow', label: 'Samtiger Boden', hint: 'Weiche Wiesenflächen für die bisherige Bodendarstellung (wirkt bei ausgeschaltetem Traumrasen)' },
 ] satisfies GraphicsControl[];
 const qualityControls = [
   { id: 'antialias', label: 'Kantenglättung', hint: 'Glättet gezackte Bildkanten mit FXAA' },
@@ -132,7 +131,7 @@ const registryItems = computed<BuildingUiMeta[]>(() =>
     footprintText: `${d.footprint.w}×${d.footprint.d}`,
     placementBadge: ruleLabels[d.placementRule],
     maxLevel: d.maxLevel,
-    designs: d.designs?.map(({ id, label }) => ({ id, label }))
+    designs: d.designs?.filter(design => !design.hidden).map(({ id, label }) => ({ id, label }))
   }))
 );
 
@@ -155,14 +154,13 @@ function chosenDesignLabel(item: BuildingUiMeta): string | undefined {
 }
 function thumbnailKey(item: BuildingUiMeta, design = chosenDesign(item)): string {
   const shop = item.id === SHOP_TYPE ? props.shopVariant : '';
-  const plants = hasGardenPlants(item.id) && props.graphicsOptions.softVegetation;
-  return `${item.id}:${design ?? ''}:${shop}:${props.graphicsOptions.surrealRedesign}:${plants}`;
+  return `${item.id}:${design ?? ''}:${shop}:${props.graphicsOptions.surrealRedesign}`;
 }
 function requestThumbnail(item: BuildingUiMeta, design = chosenDesign(item)) {
   const key = thumbnailKey(item, design);
   if (thumbnails.value[key]) return;
   const shop = item.id === SHOP_TYPE ? props.shopVariant : undefined;
-  designThumbnail(item.id, props.graphicsOptions.surrealRedesign, design, shop, props.graphicsOptions.softVegetation).then(url => {
+  designThumbnail(item.id, props.graphicsOptions.surrealRedesign, design, shop).then(url => {
     if (url) thumbnails.value[key] = url;
   });
 }

@@ -26,6 +26,8 @@ export interface CoasterRoute {
   exit?: CoasterPort;
   closed: boolean;
   seed: number;
+  /** The circuit's station was built as „Schienenband“: every piece draws the rosé band. */
+  ribbon?: boolean;
   /** Station of a closed circuit: every tile from the station on, relative to the station tile. */
   circuit?: CoasterSegment[];
   /** Tiles 1..liftEnd of the circuit are the chain lift. */
@@ -263,6 +265,7 @@ export function resolveCoasterRoutes(
     order.forEach((b, i) => {
       result.set(b.id, {
         height: heights[i] - bases[i], closed, seed: (station ?? order[0]).seed, ...ports[i],
+        ribbon: station?.design === 'ribbon' || undefined,
         ...(b === station && closed ? {
           liftEnd,
           circuit: order.map((t, k) => ({

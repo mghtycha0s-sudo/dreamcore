@@ -4,6 +4,7 @@ export const indirectFx = {
   uIndirectLight: { value: false },
   // Shared by the meadow material and the surfaces receiving its reflected light.
   uSoftMeadow: { value: true },
+  uDreamLawn: { value: true },
   uLightBalance: { value: true },
   uBounceMap: { value: null as THREE.DataTexture | null },
   uBounceSpan: { value: 1 },
@@ -13,6 +14,7 @@ export const indirectFx = {
 const BOUNCE_GLSL = /* glsl */ `
   uniform bool uIndirectLight;
   uniform bool uSoftMeadow;
+  uniform bool uDreamLawn;
   uniform bool uLightBalance;
   uniform sampler2D uBounceMap;
   uniform float uBounceSpan;
@@ -39,7 +41,7 @@ const BOUNCE_GLSL = /* glsl */ `
     // pale plaster and let warm windows take over as the sky fades.
     float shade = 1.0 / (1.0 + 2.8 * dot(direct, vec3(0.3, 0.58, 0.12)));
     vec3 tint = max(vec3(0.0), light.rgb - 0.58 * min(light.r, min(light.g, light.b)));
-    vec3 grassTint = uSoftMeadow && !uLightBalance ? vec3(0.026, 0.068, 0.042) : vec3(0.022, 0.068, 0.013);
+    vec3 grassTint = (uDreamLawn || uSoftMeadow) && !uLightBalance ? vec3(0.026, 0.068, 0.042) : vec3(0.022, 0.068, 0.013);
     vec3 bounce = 0.16 * tint * wall + grassTint * grass;
     bounce *= (0.50 + 0.50 * shade) * (1.0 - 0.91 * uBounceNight);
     bounce += vec3(0.17, 0.064, 0.026) * window * smoothstep(0.05, 0.92, uBounceNight);

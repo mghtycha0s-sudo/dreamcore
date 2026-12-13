@@ -486,6 +486,9 @@ export class AudioManager {
         break;
       case 'dream_grove':
       case 'blossom_tree':
+      case 'cypress_tree':
+      case 'pine_tree':
+      case 'willow_tree':
         this.grain(at, 1380, 3500, 1.3, 0.28, 0.22, room);
         this.tone(at, { frequency: 194 * pitch, endFrequency: 242, level: 0.093, duration: 0.17, room });
         break;

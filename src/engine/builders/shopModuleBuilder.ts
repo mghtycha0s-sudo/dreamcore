@@ -5,6 +5,8 @@ import { createRng } from '../../utils/prng';
 import { DEFAULT_SHOP_VARIANT, type ShopVariant } from '../shopVariants';
 import { createRibbedGlass } from '../shaders/architectureGlass';
 import { CALM_BANDS, ensembleWallColor } from './houseModuleBuilder';
+import { addPortico, addSharedRoof } from './districtArchitecture';
+import { moonSlab } from './moonHouse';
 import { surrealMode } from '../surrealFlag';
 import { addSeat } from '../seats';
 import {
@@ -80,7 +82,7 @@ function calmCafeChimney(box: RoofBox, wall: THREE.Material, trim: THREE.Materia
 
 type ShopContext = Partial<Pick<AdjacencyContext, 'rotation' | 'shopVariants' | 'joinedStoreys' |
   'retailPassages' | 'mixedStoreys' | 'upperSection' | 'coveredSection' | 'pavedNeighborMask' |
-  'fusedStoreys' | 'hostSeed' | 'hostSlot' | 'hostTone' | 'stationCounterSides'>>;
+  'fusedStoreys' | 'hostSeed' | 'hostSlot' | 'hostTone' | 'stationCounterSides' | 'ensemble' | 'sharedRoof'>>;
 
 // Geschäftshaus: a shop fused with a house follows the house's facade line and bands.
 const HOUSE_EDGE = 0.43;   // house facades sit 0.07 inside the tile border
@@ -191,6 +193,8 @@ interface FrontKit {
   /** Ground floor facing a path: the shop spills out onto the street. */
   street: boolean;
   ground: boolean;
+  /** Distance from the shop window back out to the street arcade. */
+  recess: number;
   /** World position of a point on this wall (for loose props). */
   at: (along: number, outward: number) => [number, number];
   base: number;
@@ -218,7 +222,7 @@ function cafeFront(k: FrontKit): void {
   if (!k.ground) return;
 
   // Scalloped, striped awning over the window
-  const overhang = k.street ? 0.15 : 0.07;
+  const overhang = k.recess ? 0.06 : k.street ? 0.15 : 0.07;
   for (let i = -4; i <= 4; i++) {
     const stripe = i % 2 ? pastelMaterial(IVORY) : awning;
     place(stripe, 0.094, 0.026, overhang, i * 0.094, 0.39, overhang / 2);
@@ -233,12 +237,12 @@ function cafeFront(k: FrontKit): void {
   // Bistro tables with chairs on the pavement, and a chalkboard stand
   const metal = pastelMaterial(0x4a4450);
   for (const along of [-0.3, 0.02]) {
-    const [tx, tz] = k.at(along, 0.17);
+    const [tx, tz] = k.at(along, k.recess + 0.17);
     k.batch.add(metal, new THREE.CylinderGeometry(0.006, 0.012, 0.09, 6), { pos: [tx, k.base + 0.045, tz] });
     k.batch.add(pastelMaterial(IVORY), new THREE.CylinderGeometry(0.045, 0.045, 0.008, 14), { pos: [tx, k.base + 0.094, tz] });
     displayItem(k.batch, 'cafe', pick(k.rng, theme.goods), tx, k.base + 0.098, tz, k.rng() * 3);
     for (const s of [-1, 1]) {
-      const [cx, cz] = k.at(along + s * 0.075, 0.17);
+      const [cx, cz] = k.at(along + s * 0.075, k.recess + 0.17);
       // A chair a Träumer can sit on, looking at the table
       addSeat(k.host, {
         object: k.host, local: new THREE.Vector3(cx, k.base + 0.062, cz),
@@ -250,8 +254,8 @@ function cafeFront(k: FrontKit): void {
       k.batch.add(metal, new THREE.BoxGeometry(0.006, 0.05, 0.006), { pos: [bx, k.base + 0.085, bz] });
     }
   }
-  put(pastelMaterial(0x34303a), new THREE.BoxGeometry(0.05, 0.075, 0.03), 0.2, 0.04, 0.13);
-  put(wood, new THREE.BoxGeometry(0.058, 0.008, 0.036), 0.2, 0.081, 0.13);
+  put(pastelMaterial(0x34303a), new THREE.BoxGeometry(0.05, 0.075, 0.03), 0.2, 0.04, k.recess + 0.13);
+  put(wood, new THREE.BoxGeometry(0.058, 0.008, 0.036), 0.2, 0.081, k.recess + 0.13);
 }
 
 function floristFront(k: FrontKit, glassAt: (geo: THREE.BufferGeometry, along: number, y: number, outward: number) => void): void {
@@ -275,7 +279,7 @@ function floristFront(k: FrontKit, glassAt: (geo: THREE.BufferGeometry, along: n
   }
   // Two hanging baskets under a short mint awning
   const awning = pastelMaterial(theme.awning);
-  const overhang = k.street ? 0.11 : 0.06;
+  const overhang = k.street && !k.recess ? 0.11 : 0.06;
   place(awning, span * 0.94, 0.02, overhang, 0, 0.395, overhang / 2);
   for (const along of [-span * 0.42, span * 0.42]) {
     const [hx, hz] = k.at(along, overhang * 0.7);
@@ -288,7 +292,7 @@ function floristFront(k: FrontKit, glassAt: (geo: THREE.BufferGeometry, along: n
   // Tiered flower stands with buckets on the pavement
   for (const along of [-0.27, 0.27]) {
     for (let step = 0; step < 3; step++) {
-      const out = 0.1 + step * 0.045;
+      const out = k.recess + 0.1 + step * 0.045;
       const top = 0.105 - step * 0.035;
       put(wood, new THREE.BoxGeometry(0.16, 0.012, 0.045), along, top, out);
       for (const off of [-0.05, 0, 0.05]) {
@@ -297,7 +301,7 @@ function floristFront(k: FrontKit, glassAt: (geo: THREE.BufferGeometry, along: n
         flowerBunch(batch, rng, theme.goods, bx, k.base + top + 0.03, bz, 0.018);
       }
     }
-    for (const leg of [-0.07, 0.07]) put(wood, new THREE.BoxGeometry(0.01, 0.1, 0.1), along + leg, 0.05, 0.145);
+    for (const leg of [-0.07, 0.07]) put(wood, new THREE.BoxGeometry(0.01, 0.1, 0.1), along + leg, 0.05, k.recess + 0.145);
   }
 }
 
@@ -325,15 +329,15 @@ function kioskFront(k: FrontKit): void {
 
   // Magazine rack and a humming drinks fridge on the pavement
   const metal = pastelMaterial(0x4a4450);
-  put(metal, new THREE.BoxGeometry(0.11, 0.15, 0.012), -0.32, 0.075, 0.13);
+  put(metal, new THREE.BoxGeometry(0.11, 0.15, 0.012), -0.32, 0.075, k.recess + 0.13);
   for (let row = 0; row < 3; row++) {
     for (const off of [-0.03, 0.03]) {
-      put(pastelMaterial(pick(rng, theme.goods)), new THREE.BoxGeometry(0.045, 0.04, 0.006), -0.32 + off, 0.035 + row * 0.045, 0.138);
+      put(pastelMaterial(pick(rng, theme.goods)), new THREE.BoxGeometry(0.045, 0.04, 0.006), -0.32 + off, 0.035 + row * 0.045, k.recess + 0.138);
     }
   }
-  put(pastelMaterial(0xe8ecf4), new THREE.BoxGeometry(0.1, 0.19, 0.08), 0.33, 0.095, 0.1);
-  put(orbMaterial(theme.sign), new THREE.BoxGeometry(0.075, 0.14, 0.004), 0.33, 0.1, 0.142);
-  put(frame, new THREE.BoxGeometry(0.1, 0.015, 0.08), 0.33, 0.2, 0.1);
+  put(pastelMaterial(0xe8ecf4), new THREE.BoxGeometry(0.1, 0.19, 0.08), 0.33, 0.095, k.recess + 0.1);
+  put(orbMaterial(theme.sign), new THREE.BoxGeometry(0.075, 0.14, 0.004), 0.33, 0.1, k.recess + 0.142);
+  put(frame, new THREE.BoxGeometry(0.1, 0.015, 0.08), 0.33, 0.2, k.recess + 0.1);
 }
 
 // ---------------------------------------------------------------------------
@@ -358,6 +362,8 @@ export function buildShopModule(seed: number, level = 1, ctx?: ShopContext): THR
   const hostColor = ctx?.hostTone ?? (ctx?.hostSeed !== undefined ? ensembleWallColor(ctx.hostSeed, ctx.hostSlot) : undefined);
   const trim = pastelMaterial(0xf6ead6);
   const calm = surrealMode();
+  const district = calm && ((ctx?.ensemble?.size ?? 1) > 1 || level > 1 ||
+    !!ctx?.upperSection || !!ctx?.coveredSection || !!ctx?.fusedStoreys?.some(Boolean));
 
   const box = (material: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number) => {
     batch.add(material, new THREE.BoxGeometry(w, h, d), { pos: [x, y, z] });
@@ -376,24 +382,28 @@ export function buildShopModule(seed: number, level = 1, ctx?: ShopContext): THR
     const mixed = ctx?.mixedStoreys?.[floor] ?? 0;
     const passage = ctx?.retailPassages?.[floor] ?? 0;
     const fused = ctx?.fusedStoreys?.[floor] ?? 0;
-    const openEdge = hostColor !== undefined ? HOUSE_EDGE : 0.465;
+    const openEdge = hostColor !== undefined || district ? HOUSE_EDGE : 0.465;
     const edges = SIDES.map((_, side) => ((joined | fused) & (1 << side)) ? 0.5 : openEdge);
     const x = (edges[1] - edges[3]) / 2;
     const z = (edges[2] - edges[0]) / 2;
     const width = edges[1] + edges[3];
     const depth = edges[0] + edges[2];
-    if (hostColor !== undefined && floor === 0 && !ctx?.upperSection) {
+    if (district && floor === 0 && !ctx?.upperSection) {
+      batch.add(trim, moonSlab(edges.map(v => v < 0.5 ? v + 0.03 : v), PLINTH_H));
+    } else if (hostColor !== undefined && floor === 0 && !ctx?.upperSection) {
       // Cream plinth continuing the house's, stepping out a little on open sides
       const o = SIDES.map((_, side) => ((joined | fused) & (1 << side)) ? 0 : 0.03);
       box(trim, width + o[1] + o[3], PLINTH_H, depth + o[0] + o[2], x + (o[1] - o[3]) / 2, base + PLINTH_H / 2, z + (o[2] - o[0]) / 2);
     } else {
       box(flooring, width, PAVING_HEIGHT, depth, x, base + PAVING_HEIGHT / 2, z);
     }
-    box(wall, width, 0.037, depth, x, base + TERRACE_STEP - 0.019, z);
+    if (district) {
+      batch.add(trim, moonSlab(edges.map(v => v < 0.5 ? v + 0.018 : v), BAND_H), { pos: [0, base + TERRACE_STEP - 0.032, 0] });
+    } else box(wall, width, 0.037, depth, x, base + TERRACE_STEP - 0.019, z);
 
     const ground = floor === 0 && !ctx?.upperSection;
     const paved = ground ? (ctx?.pavedNeighborMask ?? 0) : 0;
-    const exposed = ~(joined | mixed) & 15;
+    const exposed = ~(joined | mixed | (district ? fused : 0)) & 15;
     const preferred = (paved & exposed) || (exposed & (1 << titledFront));
     const openFronts = preferred || (exposed & -exposed);
     if (floor === 0 && openFronts) roofFront = Math.log2(openFronts & -openFronts);
@@ -403,13 +413,17 @@ export function buildShopModule(seed: number, level = 1, ctx?: ShopContext): THR
       if (joined & flag) return;
       // The house next door closes this side: one building, no wall in between
       if (fused & flag) return;
+      const gallery = district && !!(openFronts & flag) && !(passage & flag) &&
+        !(ground && ((ctx?.stationCounterSides ?? 0) & flag));
+      const recess = gallery ? 0.12 : 0;
+      if (gallery) addPortico(batch, edges, side, base, recess, 'shop');
       const place: PlaceOnWall = (material, span, height, thickness, along, y, outward = 0) => {
-        const distance = edges[side] + outward;
+        const distance = edges[side] - recess + outward;
         if (dx) box(material, thickness, height, span, dx * distance, base + y, z + along);
         else box(material, span, height, thickness, x + along, base + y, dz * distance);
       };
       const at = (along: number, outward: number): [number, number] => {
-        const distance = edges[side] + outward;
+        const distance = edges[side] - recess + outward;
         return dx ? [dx * distance, z + along] : [x + along, dz * distance];
       };
       const angle = Math.atan2(dx, dz);
@@ -424,14 +438,16 @@ export function buildShopModule(seed: number, level = 1, ctx?: ShopContext): THR
         glassPanels.push(geometry);
       };
       const span = dx ? depth : width;
-      if (hostColor !== undefined) {
+      if (district) {
+        place(wall, span, 0.071, 0.04, 0, 0.435);
+      } else if (hostColor !== undefined) {
         // The house's cream storey band runs on across the shop
         place(trim, span, BAND_H, 0.036, 0, BAND_Y);
       } else {
         // Surreal-Test: the fascia band in the pastel awning tone, not the dark frame
         place(calm ? awning : frame, span, 0.066, 0.030, 0, 0.445);
       }
-      if (floor === level - 1 && !ctx?.coveredSection) {
+      if (!district && floor === level - 1 && !ctx?.coveredSection) {
         place(wall, span, 0.041, 0.045, 0, 0.505 + (hostColor !== undefined ? 0.025 : 0));
       }
       if (ground && (ctx?.stationCounterSides ?? 0) & flag) {
@@ -480,17 +496,16 @@ export function buildShopModule(seed: number, level = 1, ctx?: ShopContext): THR
       }
 
       const street = ground && (!ctx || Boolean(paved & flag));
-      const kit: FrontKit = { batch, rng, variant, theme, place, put, span, wall, frame, street, ground, at, base, host: shop };
+      const kit: FrontKit = { batch, rng, variant, theme, place, put, span, wall, frame, street, ground, recess, at, base, host: shop };
       if (variant === 'cafe') cafeFront(kit);
       else if (variant === 'florist') floristFront(kit, glassAt);
       else kioskFront(kit);
-      if (hostColor !== undefined) place(calm ? awning : frame, 0.34, 0.05, 0.016, 0, 0.445, 0.012);
+      const outer: PlaceOnWall = (mat, w, h, d, u, y, out = 0) => place(mat, w, h, d, u, y, out + recess);
+      if (gallery || hostColor !== undefined) outer(calm ? awning : frame, 0.34, 0.05, 0.016, 0, 0.445, 0.012);
+      drawSign(variant, outer, street ? sign : wall);
       if (ground) {
-        place(flooring, 0.25, PAVING_HEIGHT, 0.075, 0, PAVING_HEIGHT / 2, hostColor !== undefined ? 0.066 : 0.031);
-        drawSign(variant, place, street ? sign : wall);
+        outer(flooring, 0.25, PAVING_HEIGHT, 0.075, 0, PAVING_HEIGHT / 2, district || hostColor !== undefined ? 0.066 : 0.031);
         light.set(dx * 0.49, 0.345, dz * 0.49);
-      } else {
-        drawSign(variant, place, wall);
       }
     });
 
@@ -513,7 +528,8 @@ export function buildShopModule(seed: number, level = 1, ctx?: ShopContext): THR
     if (floor === level - 1 && !ctx?.coveredSection) {
       const roofY = base + TERRACE_STEP;
       const [fdx, fdz] = SIDES[roofFront];
-      if (variant === 'cafe') {
+      if (ctx?.sharedRoof) addSharedRoof(batch, shop, ctx.sharedRoof, roofY, true);
+      else if (variant === 'cafe') {
         const cx = -fdz * 0.26 - fdx * 0.22, cz = fdx * 0.26 - fdz * 0.22;
         if (calm) calmCafeChimney(box, wall, trim, hostColor, roofY, cx, cz);
         else originalCafeChimney(box, wall, roofY, cx, cz);

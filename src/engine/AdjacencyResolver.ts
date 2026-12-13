@@ -33,6 +33,8 @@ export interface AdjacencyContext {
   stationHallVault?: number;
   showStationClock?: boolean;
   raisedStationClock?: boolean;
+  /** Look a placed tree was clicked to (`PlacedBuilding.treeForm`). */
+  treeForm?: number;
   stationCounterSides?: number;
   parkForecourt?: boolean;
   rotation: number;
@@ -66,12 +68,20 @@ export interface AdjacencyContext {
   ensemble?: EnsembleInfo;
   /** Grid sides whose ground floor opens as a column arcade (rows, courtyards). */
   arcadeMask?: number;
+  /**
+   * Mondarkaden: this one-storey moon house stands in a straight row of at least three on one
+   * level. `front` is the grid side index (0 = N … 3 = W) of the shared arcade, `centre` marks
+   * the one house that carries the higher arch with the pearl.
+   */
+  moonArcade?: { front: number; centre: boolean };
   /** Grid sides facing an enclosed courtyard. */
   courtMask?: number;
   /** This module furnishes the empty courtyard on its south side with a fountain. */
   courtFountain?: boolean;
   /** This module carries a roof garden centred on its south-east corner. */
   roofGarden?: boolean;
+  /** One north-west owner draws the lantern or garden for a level roof. */
+  sharedRoof?: { width: number; depth: number; owner: boolean };
   /** Diagonal offsets of free inner L-corners this module plants a tree in. */
   cornerGardens?: [number, number][];
   /** Exposed upper-storey edges that carry a balcony, indexed by storey. */
@@ -253,6 +263,7 @@ export class AdjacencyResolver {
         cluster2x2: { isPartOf2x2: false, role: null, isAnchor: false, centerX: 0, centerZ: 0, variant: 0 }
       };
       if (type === 'park_fence') ctx.fenceLinks = [null, null, null, null];
+      if (b.treeForm) ctx.treeForm = b.treeForm;
       const index = cellIndex(b.gridX, b.gridZ);
       if (this.stationPaths.forecourts.has(index)) ctx.parkForecourt = true;
       ctx.station = this.stationPaths.stations.get(index);
@@ -654,22 +665,67 @@ export class AdjacencyResolver {
       : type === 'glass_hall' ? GLASS_ENSEMBLE_LABELS : ENSEMBLE_LABELS;
     const ensemble: EnsembleInfo = { seed, size: group.length, kind, label: labels[kind], floors };
 
+    // Mondarkaden: at least three one-storey moon houses in a straight row on one level read as
+    // one building. Mixed rows, taller houses and plain pastel rows keep their previous look.
+    const moonRow = kind === 'zeile' && group.length >= 3 && terraces.size === 1 &&
+      group.every(m => m.type === 'pastel_house' && m.level === 1 && !m.storeys && m.design === 'moon');
+
     // A row opens one long side as an arcade: towards paths, else towards the camera.
     let rowArcade = 0;
     if (kind === 'zeile') {
       const [a, b] = rowX ? [N, S] : [W, E];
       const towards = (side: number) => group.filter(m => (this.contexts.get(m.id)!.pathConnectMask & side) !== 0).length;
       rowArcade = towards(a) > towards(b) ? a : b;
+      // Without a path the Mondarkaden face the default camera (south-west), so the arches read.
+      if (moonRow && towards(a) === towards(b)) rowArcade = rowX ? S : W;
     }
+
+    const moonOrder = moonRow ? [...group].sort((a, b) => (a.gridX + a.gridZ) - (b.gridX + b.gridZ)) : [];
+    const moonCentre = moonOrder[Math.floor((moonOrder.length - 1) / 2)]?.id;
+    if (moonRow) ensemble.label = 'Mondarkaden';
 
     // Roof gardens on 2×2 blocks whose four roofs are level with each other
     const gardenUsed = new Set<string>();
     const top = (b: PlacedBuilding) => levelOf(b.gridX, b.gridZ) + b.level;
     const byCell = new Map(group.map(b => [key(b.gridX, b.gridZ), b]));
     const gardens = new Set<string>();
+    // Keep a single focal point on a rectangular building. Never span a
+    // courtyard, a gap, a glass penthouse or an independently floating storey.
+    const shared = surrealMode() && (type === 'pastel_house' || type === 'market_shop');
+    const roof = (members: PlacedBuilding[], origin: PlacedBuilding, width: number, depth: number) => {
+      for (const tile of members) {
+        this.contexts.get(tile.id)!.sharedRoof = { width, depth, owner: tile === origin };
+        gardenUsed.add(tile.id);
+      }
+    };
+    const levelWith = (b: PlacedBuilding, first: PlacedBuilding) =>
+      !b.storeys && top(b) === top(first) && b.level === first.level;
+    if (shared && type === 'market_shop' && (rowX || rowZ) && group.length > 1) {
+      // An apartment above one shop interrupts the vault. Each remaining
+      // run of level roofs can still form a covered shopping arcade.
+      const line = [...group].sort((a, b) => a.gridX + a.gridZ - b.gridX - b.gridZ);
+      for (let i = 0; i < line.length;) {
+        const first = line[i++];
+        if (first.storeys) continue;
+        const run = [first];
+        while (i < line.length && run.length < 5 && levelWith(line[i], first)) run.push(line[i++]);
+        if (run.length >= 2) roof(run, first, rowX ? run.length : 1, rowZ ? run.length : 1);
+      }
+    } else if (shared && blocks.length && group.every(b => levelWith(b, group[0]))) {
+      const xs = group.map(b => b.gridX), zs = group.map(b => b.gridZ);
+      const x = Math.min(...xs), z = Math.min(...zs);
+      const width = Math.max(...xs) - x + 1, depth = Math.max(...zs) - z + 1;
+      if (width * depth === group.length && Math.max(width, depth) <= 5) {
+        roof(group, byCell.get(key(x, z))!, width, depth);
+      }
+    }
     for (const b of blocks) {
       const quad = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([dx, dz]) => byCell.get(key(b.gridX + dx, b.gridZ + dz))!);
       if (quad.some(q => q.storeys || top(q) !== top(b) || gardenUsed.has(q.id))) continue;
+      if (shared && quad.every(q => q.level === b.level)) {
+        roof(quad, b, 2, 2);
+        continue;
+      }
       quad.forEach(q => gardenUsed.add(q.id));
       gardens.add(b.id);
     }
@@ -686,6 +742,7 @@ export class AdjacencyResolver {
       if (courtMask) ctx.courtMask = courtMask;
       const arcade = rowArcade | courtMask;
       if (arcade) ctx.arcadeMask = arcade;
+      if (moonRow) ctx.moonArcade = { front: Math.log2(rowArcade), centre: b.id === moonCentre };
       if ((courtMask & S) && free(b.gridX, b.gridZ + 1) && levelOf(b.gridX, b.gridZ + 1) === own) ctx.courtFountain = true;
       if (gardens.has(b.id)) ctx.roofGarden = true;
       if (group.length >= 3) {

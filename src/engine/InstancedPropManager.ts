@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { withWaterLight } from './shaders/cloudShadow';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   GRID_SIZE,
   HALF_GRID,
@@ -11,8 +10,13 @@ import {
 } from '../state/worldState';
 import { DEFAULT_WORLD_PRESET, isNaturalWaterAt, type WorldPresetId } from '../state/worldPresets';
 import { getBuildingDefinition, getEffectiveFootprint } from './buildingRegistry';
-import { LIGHT_CONIFERS, buildCypressGeometry, buildPineGeometry } from './builders/natureBuilder';
-import { LEAF_TINTS, meadowPlant, meadowReeds } from './builders/meadowPlants';
+import { LEAF_TINTS, meadowReeds } from './builders/meadowPlants';
+import {
+  createWindMaterial,
+  plantWind,
+  reedPlumesGeometry,
+  silverGrassGeometry
+} from './builders/dreamVegetationBuilder';
 import { DRY_LAND_HEIGHT, ISLAND_HALF } from './builders/terrainBuilder';
 import { createRng, hashCoords, valueNoise2D } from '../utils/prng';
 
@@ -20,52 +24,25 @@ const BANK_DIRECTIONS = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
 const TILE_COUNT = GRID_SIZE * GRID_SIZE;
 const WHITE = new THREE.Color(1, 1, 1);
 
-// Stable pockets of growth shared by shore, meadow and rim. No dependence on
-// the order of the buildings or on the number of unoccupied tiles.
+const SILVER_GRASS_TINTS = [0xcbe4f6, 0xd7ebfb, 0xc8dbf4, 0xc7e8ef] as const;
+const REED_PLUME_TINTS = [0xfbf0e4, 0xfbe6ec, 0xf1ebfa, 0xf8ecd9] as const;
+
+// Stable pockets of growth along the shore. No dependence on the order of the
+// buildings or on the number of unoccupied tiles.
 function growthAt(x: number, z: number): number {
   return valueNoise2D(x * 0.39, z * 0.39, 1967);
 }
 
-function cleanGeoAttributes(geo: THREE.BufferGeometry): THREE.BufferGeometry {
-  const g = geo.index ? geo.toNonIndexed() : geo;
-  g.computeVertexNormals();
-  if (!g.attributes.uv) {
-    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
-  }
-  for (const k of Object.keys(g.attributes)) {
-    if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
-  }
-  return g;
-}
-
-/** Conifer with a short trunk, merged into one geometry (base at y = 0). */
-function buildTreePrototype(kind: 'pine' | 'cypress'): THREE.BufferGeometry {
-  const trunk = cleanGeoAttributes(new THREE.CylinderGeometry(0.025, 0.035, 0.16, 5).translate(0, 0.08, 0));
-  const crown = cleanGeoAttributes(kind === 'pine'
-    ? buildPineGeometry(1.0, 0.24).translate(0, 0.04, 0)
-    : buildCypressGeometry(1.1, 0.13, 7).translate(0, 0.1, 0));
-  // Trunk vertices are darkened through a per-vertex colour.
-  const tint = (g: THREE.BufferGeometry, c: number) => {
-    const col = new THREE.Color(c);
-    const arr = new Float32Array(g.attributes.position.count * 3);
-    for (let i = 0; i < arr.length; i += 3) { arr[i] = col.r; arr[i + 1] = col.g; arr[i + 2] = col.b; }
-    g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-    return g;
-  };
-  return mergeGeometries([tint(trunk, 0x6a5450), tint(crown, 0xffffff)], false)!;
-}
-
-function buildGrassTuftPrototype(): THREE.BufferGeometry {
-  const rng = createRng(918273);
-  const parts: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < 7; i++) {
-    const h = 0.18 + rng() * 0.22;
-    const blade = new THREE.ConeGeometry(0.018, h, 3);
-    blade.rotateX((rng() - 0.5) * 0.5).rotateZ((rng() - 0.5) * 0.5);
-    blade.translate((rng() - 0.5) * 0.24, h * 0.5, (rng() - 0.5) * 0.24);
-    parts.push(cleanGeoAttributes(blade));
-  }
-  return mergeGeometries(parts, false)!;
+/**
+ * What grows on a bank tile: plain grass, silver grass with reeds, or nothing,
+ * so that free stretches leave the glowing water rim visible. One owner per
+ * tile, so the two kinds never double up.
+ */
+function shoreStyleAt(gx: number, gz: number, x: number, z: number): 'open' | 'grass' | 'silver' {
+  if (growthAt(x, z) < 0.48) return 'open';
+  const mix = 0.60 * valueNoise2D(x * 0.36 + 4.7, z * 0.36 - 9.2, 5303)
+    + 0.40 * ((hashCoords(gx, gz, 5309) & 0xff) / 255);
+  return mix >= 0.45 ? 'silver' : 'grass';
 }
 
 /** A tilted outcrop with a low shoulder and a sloping crest. The uneven rings
@@ -153,44 +130,36 @@ class PropSlots {
 }
 
 /**
- * All small scenery as instanced meshes: rim crags, rim forest, shore grass,
- * scattered pines, boulders and round shrubs. Signatures avoid re-uploading
- * unchanged instances on every world edit.
+ * The small scenery the world brings along, as instanced meshes: rim crags,
+ * boulders and the low shore plants. Trees and bushes are never scattered;
+ * the player places them. Signatures avoid re-uploading unchanged instances
+ * on every world edit.
  */
 export class InstancedPropManager {
   private signatures = new Map<string, string>();
   private pools = new Map<THREE.InstancedMesh, PropSlots>();
   public readonly root = new THREE.Group();
 
-  private pines: THREE.InstancedMesh;
-  private cypresses: THREE.InstancedMesh;
   private grass: THREE.InstancedMesh;
+  private silverGrass: THREE.InstancedMesh;
+  private reedPlumes: THREE.InstancedMesh;
   private crags: THREE.InstancedMesh;
   private rocks: THREE.InstancedMesh;
-  private shrubs: THREE.InstancedMesh;
 
-  private windUniforms = { uTime: { value: 0 }, uWindStrength: { value: 0.4 } };
-
-  constructor(readonly softVegetation: boolean) {
-    const treeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.92, flatShading: true });
-    this.injectGentleInstancedWind(treeMat, 0.02, 0.5);
-    // Instance colours are multiplied by the material colour (linear space): lighter conifers
-    if (!softVegetation && LIGHT_CONIFERS) treeMat.color.setRGB(3, 2.3, 2.8);
-    const grassMat = new THREE.MeshStandardMaterial({ vertexColors: softVegetation, roughness: 0.9, side: THREE.DoubleSide, flatShading: true });
+  constructor() {
+    const grassMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide, flatShading: true });
     this.injectGentleInstancedWind(grassMat, 0.04, 0.05);
+    const shoreMat = createWindMaterial(0.036, 1.05, 'shore-v3', { roughness: 0.88, side: THREE.DoubleSide });
     const rockMat = withWaterLight(new THREE.MeshStandardMaterial({
       color: 0x908ba8, roughness: 0.96
     }));
-    const shrubMat = new THREE.MeshStandardMaterial({ vertexColors: softVegetation, roughness: 0.9, flatShading: true });
 
-    const tree = softVegetation ? meadowPlant : buildTreePrototype;
-    this.pines = this.makeInstanced(tree('pine'), treeMat, TILE_COUNT);
-    this.cypresses = this.makeInstanced(tree('cypress'), treeMat, TILE_COUNT);
-    this.grass = this.makeInstanced(softVegetation ? meadowReeds() : buildGrassTuftPrototype(), grassMat, 4 * TILE_COUNT);
+    this.grass = this.makeInstanced(meadowReeds(), grassMat, TILE_COUNT);
+    this.silverGrass = this.makeInstanced(silverGrassGeometry(), shoreMat, TILE_COUNT);
+    this.reedPlumes = this.makeInstanced(reedPlumesGeometry(), shoreMat, TILE_COUNT);
     this.crags = this.makeInstanced(buildBluffPrototype(), rockMat, 260);
     this.rocks = this.makeInstanced(new THREE.DodecahedronGeometry(0.17), rockMat, TILE_COUNT * 2);
-    this.shrubs = this.makeInstanced(softVegetation ? meadowPlant('shrub') : new THREE.IcosahedronGeometry(0.16, 0), shrubMat, TILE_COUNT);
-    this.root.add(this.crags, this.rocks, this.shrubs, this.pines, this.cypresses, this.grass);
+    this.root.add(this.crags, this.rocks, this.grass, this.silverGrass, this.reedPlumes);
   }
 
   private makeInstanced(geo: THREE.BufferGeometry, mat: THREE.Material, capacity: number): THREE.InstancedMesh {
@@ -208,8 +177,8 @@ export class InstancedPropManager {
   private injectGentleInstancedWind(mat: THREE.MeshStandardMaterial, amp: number, heightStart: number): void {
     mat.customProgramCacheKey = () => `dream-prop-wind-${amp}-${heightStart}`;
     mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = this.windUniforms.uTime;
-      shader.uniforms.uWindStrength = this.windUniforms.uWindStrength;
+      shader.uniforms.uTime = plantWind.uTime;
+      shader.uniforms.uWindStrength = plantWind.uWindStrength;
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>
            uniform float uTime;
@@ -230,16 +199,16 @@ export class InstancedPropManager {
     };
   }
 
+  /** Advances the wind of every plant, the placed trees included. */
   public update(elapsed: number, windStrength: number): void {
-    this.windUniforms.uTime.value = elapsed;
-    this.windUniforms.uWindStrength.value = windStrength;
+    plantWind.uTime.value = elapsed;
+    plantWind.uWindStrength.value = windStrength;
   }
 
-  public setVegetationVisibility(visible: boolean, shoreGrass: boolean): void {
-    this.pines.visible = visible;
-    this.cypresses.visible = visible;
-    this.shrubs.visible = visible;
-    this.grass.visible = visible && shoreGrass;
+  public setShoreGrassVisible(visible: boolean): void {
+    this.grass.visible = visible;
+    this.silverGrass.visible = visible;
+    this.reedPlumes.visible = visible;
   }
 
   public rebuild(
@@ -266,12 +235,9 @@ export class InstancedPropManager {
       dummy.updateMatrix();
       this.pools.get(mesh)!.add(owner, dummy.matrix, tint);
     };
-    const soft = this.softVegetation;
-    const greens = soft ? LEAF_TINTS : [0x2a5a3e, 0x214a34, 0x356645, 0x2f4f3c];
-    const shrubGreens = soft ? LEAF_TINTS : [0x3a6a42, 0x2e5a3a, 0x4a7a4a, 0x5a7d55];
-    const reedGreens = soft ? LEAF_TINTS : [0x4d7a3e, 0x5a8a48, 0x3c6a3a, 0x6a8f5a];
 
-    // 1. Rim: crag needles on the high ground, dark forest on the gentler slopes
+    // 1. Rim: crag needles on the high ground, boulders here and there. The
+    // gentle slopes between them stay open meadow.
     for (let i = 0; i < 520; i++) {
       const rng = createRng(hashCoords(i, 7, 765));
       const x = (rng() - 0.5) * (ISLAND_HALF * 2 - 0.8);
@@ -286,31 +252,35 @@ export class InstancedPropManager {
         const s = 0.5 + rng() * 0.9;
         put(this.crags, id, x, z, rng() * 6.28, s * (0.8 + rng() * 0.4), s * (0.7 + rng() * 1.1), s, 0.2);
       } else if (slope < 0.6 && rng() < 0.75) {
-        if (soft) {
-          if (growthAt(x, z) < 0.46) continue;
-          const angle = rng() * Math.PI * 2;
-          const size = 0.82 + rng() * 0.48;
-          put(this.pines, id, x, z, angle, size, size, size, 0.04, color.setHex(greens[i % 4]));
-          // A shorter companion on the same gentle slope, never over the water or grid.
-          const tx = x + Math.cos(angle) * 0.63, tz = z + Math.sin(angle) * 0.63;
-          const rim = Math.max(Math.abs(tx), Math.abs(tz));
-          if (rim > HALF_GRID + 0.35 && rim < ISLAND_HALF - 0.3 &&
-              !isNaturalWaterAt(tx, tz, preset) && Math.abs(ground(tx, tz) - h) < 0.23) {
-            put(this.cypresses, id, tx, tz, angle, 0.84, size * 0.72, 0.84, 0.03, color.setHex(greens[(i + 1) % 4]));
-          }
-          continue;
-        }
-        const s = 0.8 + rng() * 0.9;
-        color.setHex(greens[Math.floor(rng() * 4)]);
-        put(rng() < 0.55 ? this.pines : this.cypresses, id, x, z, rng() * 6.28, s, s * (0.9 + rng() * 0.4), s, 0.02, color);
+        // Formerly rim forest. The draws stay so that no boulder moves.
+        continue;
       } else if (rng() < 0.5) {
         const s = 0.6 + rng() * 1.2;
         put(this.rocks, id, x, z, rng() * 6.28, s * 1.4, s * 0.8, s, 0.03);
       }
     }
 
-    // 2. Free meadow tiles: shore grass along every bank, occasional pines, shrubs and boulders
+    // 2. Free tiles: low plants along the banks, a few boulders on the meadow
     const wet = (x: number, z: number) => isInsideGrid(x, z) && world.waterMask[cellIndex(x, z)] > 0;
+    const level = (x: number, z: number) => isInsideGrid(x, z) ? (world.levelMask[cellIndex(x, z)] ?? 0) : 0;
+    const bridges = new Set<number>();
+    for (const b of world.buildings) {
+      const def = getBuildingDefinition(b.type);
+      if (!def || (b.type !== 'dream_bridge' && b.type !== 'wooden_pier' && def.placementRule !== 'water')) continue;
+      const fp = getEffectiveFootprint(def, b.rotation);
+      for (let dz = 0; dz < fp.d; dz++) {
+        for (let dx = 0; dx < fp.w; dx++) bridges.add(cellIndex(b.gridX + dx, b.gridZ + dz));
+      }
+    }
+    const nearBridge = (gx: number, gz: number) => {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (isInsideGrid(gx + dx, gz + dz) && bridges.has(cellIndex(gx + dx, gz + dz))) return true;
+        }
+      }
+      return false;
+    };
+
     for (let gz = 0; gz < GRID_SIZE; gz++) {
       for (let gx = 0; gx < GRID_SIZE; gx++) {
         const index = cellIndex(gx, gz);
@@ -320,97 +290,67 @@ export class InstancedPropManager {
         const banks = BANK_DIRECTIONS.filter(([dx, dz]) => wet(gx + dx, gz + dz));
         const rng = createRng(hashCoords(gx, gz, 3819));
         if (banks.length) {
-          if (!changed(id, banks.join('/') + ground(x, z).toFixed(2))) continue;
-          if (soft && growthAt(x, z) < 0.49) continue;
-          for (const [dx, dz] of banks) {
-            const offset = (rng() - 0.5) * 0.48;
-            const bx = x + dx * 0.32 + dz * offset;
-            const bz = z + dz * 0.32 + dx * offset;
-            color.setHex(reedGreens[rng() < 0.5 ? 0 : 2]);
-            put(this.grass, id, bx, bz, rng() * 6.28, 1.3, 0.9 + rng() * 0.6, 1.3, 0.02, color);
+          const style = shoreStyleAt(gx, gz, x, z);
+          // Silver grass and reeds keep off bridge heads and terrace edges
+          const clean = style !== 'silver' || nearBridge(gx, gz) ? [] : banks.filter(([dx, dz]) =>
+            level(gx, gz) === 0 || level(gx + dx, gz + dz) === level(gx, gz));
+          if (!changed(id, `${banks.join('/')}:${style}:${clean.join('/')}:${ground(x, z).toFixed(3)}`)) continue;
+          if (style === 'grass') {
+            const [dx, dz] = banks[0];
+            const offset = (rng() - 0.5) * 0.44;
+            color.setHex(LEAF_TINTS[rng() < 0.5 ? 0 : 2]);
+            put(this.grass, id, x + dx * 0.30 + dz * offset, z + dz * 0.30 + dx * offset,
+              rng() * 6.28, 1.22, 0.88 + rng() * 0.48, 1.22, 0.02, color);
+          } else if (clean.length) {
+            const shore = createRng(hashCoords(gx, gz, 5923));
+            const [dx, dz] = clean[0];
+            const tangent = (shore() - 0.5) * 0.44;
+            const kind = shore();
+            if (kind < 0.82) {
+              const s = 0.90 + shore() * 0.30;
+              color.setHex(SILVER_GRASS_TINTS[(index + Math.floor(shore() * 4)) & 3]);
+              put(this.silverGrass, id, x + dx * 0.27 + dz * tangent, z + dz * 0.27 + dx * tangent,
+                shore() * Math.PI * 2, s, s * (0.90 + shore() * 0.22), s, 0.02, color);
+            }
+            if (kind > 0.26) {
+              // Beside the grass tuft where there is one, never inside it
+              const along = kind < 0.82 ? tangent + (tangent >= 0 ? -0.32 : 0.32) : tangent;
+              const s = 0.88 + shore() * 0.28;
+              color.setHex(REED_PLUME_TINTS[(gx * 3 + gz) & 3]);
+              put(this.reedPlumes, id, x + dx * 0.23 + dz * along, z + dz * 0.23 + dx * along,
+                shore() * Math.PI * 2, s, s * (0.92 + shore() * 0.20), s, 0.02, color);
+            }
           }
-        } else if (rng() < 0.09) {
+        } else if (rng() < 0.09 && rng() >= 0.7) {
           if (!changed(id, 'dry/' + ground(x, z).toFixed(3))) continue;
-          const kind = rng();
-          if (soft && kind < 0.7) {
-            if (growthAt(x, z) < 0.46) continue;
-            const yaw = rng() * Math.PI * 2;
-            put(this.shrubs, id, x + 0.18, z + 0.14, yaw, 1.05, 0.92, 1.05, 0.02, color.setHex(greens[index % 4]));
-            if (kind > 0.28) {
-              const s = 0.61 + rng() * 0.19;
-              put(kind < 0.52 ? this.pines : this.cypresses, id, x - 0.12, z - 0.1, yaw, s, s, s, 0.02,
-                color.setHex(greens[(index + 1) % 4]));
-            }
-            continue;
-          }
-          if (kind < 0.45) {
-            color.setHex(shrubGreens[Math.floor(rng() * 4)]);
-            put(this.shrubs, id, x + (rng() - 0.5) * 0.4, z + (rng() - 0.5) * 0.4, rng() * 6.28, 1.3, 0.85, 1.3, 0.02, color);
-          } else if (kind < 0.7) {
-            color.setHex(greens[Math.floor(rng() * 4)]);
-            put(this.cypresses, id, x, z, rng() * 6.28, 0.7, 0.6 + rng() * 0.4, 0.7, 0.02, color);
-          } else {
-            for (let k = 0; k < 2; k++) {
-              const size = (0.5 + rng() * 0.7) / (1 + k * 0.5);
-              put(this.rocks, id, x + rng() * 0.4 - 0.2, z + rng() * 0.4 - 0.2, rng() * 6.28, size * 1.4, size * 0.7, size, 0.02);
-            }
+          for (let k = 0; k < 2; k++) {
+            const size = (0.5 + rng() * 0.7) / (1 + k * 0.5);
+            put(this.rocks, id, x + rng() * 0.4 - 0.2, z + rng() * 0.4 - 0.2, rng() * 6.28, size * 1.4, size * 0.7, size, 0.02);
           }
         }
       }
     }
 
-    // Release removed objects before allocating the replacements of a loaded world.
-    const activeObjects = new Set([...world.autoFlora, ...world.buildings].map(item => item.id));
-    for (const id of this.signatures.keys()) {
-      if (!next.has(id) && !activeObjects.has(id)) {
-        for (const pool of this.pools.values()) pool.remove(id);
-      }
-    }
-
-    // 3. Automatic shore pines and grass belts
-    for (const p of world.autoFlora) {
-      const center = gridToWorldCenter(p.gridX, p.gridZ, 1, 1);
-      const wx = center.x + p.offsetX;
-      const wz = center.z + p.offsetZ;
-      if (!changed(p.id, JSON.stringify(p) + ground(wx, wz).toFixed(3))) continue;
-      if (soft && growthAt(wx, wz) < (p.kind === 'pine' ? 0.52 : 0.40)) continue;
-      if (p.kind === 'pine') {
-        color.setHex(greens[p.seed & 3]);
-        const height = p.scale * (soft ? 0.87 : 1.1);
-        put((p.seed & 4) ? this.pines : this.cypresses, p.id, wx, wz, ((p.seed & 0xff) / 255) * Math.PI * 2,
-          p.scale, height, p.scale, 0.02, color);
-      } else {
-        for (let s = 0; s < 2; s++) {
-          const sh = hashCoords(p.gridX * 7 + s, p.gridZ * 13 + s, p.seed);
-          const sox = s === 0 ? 0 : (((sh & 0xff) / 255) - 0.5) * 0.34;
-          const soz = s === 0 ? 0 : ((((sh >>> 8) & 0xff) / 255) - 0.5) * 0.34;
-          color.setHex(reedGreens[(sh >>> 4) & 3]);
-          put(this.grass, p.id, wx + sox, wz + soz, ((sh & 0xffff) / 0xffff) * Math.PI * 2,
-            p.scale * (0.85 + s * 0.2), p.scale * (0.85 + s * 0.2), p.scale * (0.85 + s * 0.2), 0.03, color);
-        }
-      }
-    }
-
-    // 4. Topiary shrubs and boulders beside houses and monuments
+    // 3. Boulders beside monuments
     for (const b of world.buildings) {
       const def = getBuildingDefinition(b.type);
-      if (!def || def.placementRule === 'water' || b.type === 'dream_path' || b.type === 'dream_grove'
-        || b.type === 'park_fence' || b.type === 'park_entrance' || def.noGroundDecor) continue;
+      if (!def || def.placementRule === 'water' || b.type === 'pastel_house' || b.type === 'dream_path'
+        || b.type === 'dream_grove' || b.type === 'park_fence' || b.type === 'park_entrance' || def.noGroundDecor) continue;
       const fp = getEffectiveFootprint(def, b.rotation);
-      const eastFree = isInsideGrid(b.gridX + fp.w, b.gridZ) && !occupancyMap.has(cellIndex(b.gridX + fp.w, b.gridZ))
-        && !world.waterMask[cellIndex(b.gridX + fp.w, b.gridZ)];
-      if (!changed(b.id, [b.type, b.gridX, b.gridZ, b.rotation, b.seed, eastFree].join('/'))) continue;
+      if (!changed(b.id, [b.type, b.gridX, b.gridZ, b.rotation, b.seed].join('/'))) continue;
       const center = gridToWorldCenter(b.gridX, b.gridZ, fp.w, fp.d);
       const rng = createRng(b.seed ^ 0x9e3779b9);
-      if (b.type === 'pastel_house' && eastFree && rng() > 0.35) {
-        color.setHex(shrubGreens[b.seed & 3]);
-        put(this.shrubs, b.id, center.x + fp.w * 0.5 + 0.16, center.z + 0.25, 0, 0.9, 0.9, 0.9, 0.0, color);
-      } else if (b.type !== 'pastel_house' && rng() > 0.5) {
+      if (rng() > 0.5) {
         const s = 0.3 + rng() * 0.3;
         put(this.rocks, b.id, center.x + fp.w * 0.46, center.z + fp.d * 0.4, rng() * 6.28, s * 1.3, s * 0.6, s, 0.02);
       }
     }
 
+    for (const id of this.signatures.keys()) {
+      if (!next.has(id)) {
+        for (const pool of this.pools.values()) pool.remove(id);
+      }
+    }
     this.signatures = next;
   }
 

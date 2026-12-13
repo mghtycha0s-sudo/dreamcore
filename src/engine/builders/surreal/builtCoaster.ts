@@ -4,6 +4,10 @@ import { addSeat } from '../../seats';
 import { StaticGeometryBatcher, sharedWindowMaterial } from '../buildingBuilders';
 import { calmGlow } from './mysticKit';
 import {
+  SLIM_ARCH, addGateArch, addRibbon, addSlimPost, archFits, pairHighSupports, ribbonMaterials, ribbonUnderside,
+  type RibbonSize, type TrackFrame
+} from './coasterRibbon';
+import {
   BUILT_STYLES, CREAM, UP, box, pillar, ribbedTower, roofTone, stucco, sweepBox, type Point
 } from './builtKit';
 
@@ -14,9 +18,96 @@ import {
  * arch, climbs the east loop to its summit and drops back through the open
  * upper storey of the same tower. A level stucco track beam in the house
  * colours with a cream cap rests on plain square pillars; little stucco cars.
+ * In Surreal-Test the track is a rosé band with a pale upper edge and the high
+ * pillars are combined into slim gate arches (see coasterRibbon.ts).
  */
 
-export function buildBuiltCoaster(seed: number, _level = 1, _ctx?: AdjacencyContext): THREE.Group {
+const TRACK_W = 0.13, TRACK_H = 0.08;
+const PILLAR_STEP = 0.6;
+
+/** Track supports skip the tower (it carries the track itself) and the station. */
+function pillarKind(p: THREE.Vector3, under: number, deckH: number): 'high' | 'low' | 'skip' {
+  if (under < deckH + 0.14) return 'skip';
+  if (Math.hypot(p.x, p.z) < 0.62) return 'skip';
+  if (p.x < -1.4 && Math.abs(p.z) < 0.75) return 'skip';
+  return under > deckH + TURM_ARCH_FROM ? 'high' : 'low';
+}
+
+/** Pillars whose top is higher than this above the lawn become gate arches (two per arch). */
+export const TURM_ARCH_FROM = 0.85;
+/** The band: as wide and high as the old stucco beam, so the cars sit as before. */
+export const TURM_RIBBON: RibbonSize = { width: TRACK_W, height: TRACK_H, centre: 0, capWidth: TRACK_W - 0.012, capHeight: 0.017 };
+
+/**
+ * Surreal-Test track of the Turmbahn: one continuous rosé band with a pale
+ * upper edge (satin), level like the old beam. High pillars are combined in
+ * pairs into slim stucco gate arches with a gold line; low ones stay plain
+ * stucco pillars.
+ */
+function addRibbonTrack(batch: StaticGeometryBatcher, path: THREE.Curve<THREE.Vector3>, seed: number, wallColor: number, deckH: number): void {
+  const frame: TrackFrame = (u, point, tangent, right) => {
+    path.getPointAt(u, point);
+    path.getTangentAt(u, tangent);
+    right.crossVectors(UP, tangent).normalize();
+  };
+  addRibbon(batch, ribbonMaterials(seed), frame, TURM_RIBBON, 520, true);
+
+  const length = path.getLength();
+  const under = ribbonUnderside(TURM_RIBBON);
+  const p = new THREE.Vector3(), t = new THREE.Vector3();
+  const at = (d: number) => path.getPointAt(d / length, p);
+  const positions: number[] = [];
+  for (let d = PILLAR_STEP / 2; d < length; d += PILLAR_STEP) positions.push(d);
+  const { arches, rest } = pairHighSupports(positions, d => {
+    at(d);
+    return pillarKind(p, p.y + under - 0.008, deckH);
+  });
+  // Schienenband: porcelain everywhere, so the band and its supports stand apart from the stucco tower
+  for (const d of rest) {
+    at(d);
+    addSlimPost(batch, p.x, p.z, deckH, p.y + under - 0.004);
+  }
+  for (const d of arches) {
+    at(d);
+    path.getTangentAt(d / length, t);
+    const across = new THREE.Vector3().crossVectors(UP, t);
+    const crown = p.y + under + 0.012;
+    if (archFits(crown, SLIM_ARCH, deckH)) addGateArch(batch, p.x, p.z, deckH, crown, across, SLIM_ARCH);
+    else addSlimPost(batch, p.x, p.z, deckH, p.y + under - 0.004);
+  }
+}
+
+/**
+ * The previous track (before section 40 of optik-aenderungen.md): a level
+ * stucco beam in the wall colour (0.13 × 0.08) with a wider cream cap and a
+ * deep underside strip, on plain square pillars every 0.6. Still drawn in the
+ * "Original" view.
+ */
+export function ORIGINAL_addBuiltCoasterTrack(
+  batch: StaticGeometryBatcher, path: THREE.CatmullRomCurve3, wallColor: number,
+  wall: THREE.Material, cream: THREE.Material, deep: THREE.Material, deckH: number
+): void {
+  const length = path.getLength();
+  batch.add(wall, sweepBox(path, TRACK_W, TRACK_H, 520), {});
+  const lifted = (dy: number) => new THREE.CatmullRomCurve3(
+    path.getSpacedPoints(520).slice(0, 520).map(p => p.setY(p.y + dy)), true, 'centripetal'
+  );
+  batch.add(cream, sweepBox(lifted(TRACK_H / 2 + 0.008), TRACK_W + 0.03, 0.016, 520), {});
+  batch.add(deep, sweepBox(lifted(-TRACK_H / 2 - 0.006), TRACK_W - 0.03, 0.012, 520), {});
+
+  // Plain square pillars carry the track; the tower and the station carry their parts
+  const pillarStep = PILLAR_STEP;
+  for (let d = pillarStep / 2; d < length; d += pillarStep) {
+    const p = path.getPointAt(d / length);
+    const under = p.y - TRACK_H / 2 - 0.008;
+    if (under < deckH + 0.14) continue;
+    if (Math.hypot(p.x, p.z) < 0.62) continue;
+    if (p.x < -1.4 && Math.abs(p.z) < 0.75) continue;
+    pillar(batch, wallColor, p.x, p.z, deckH, under, 0.08);
+  }
+}
+
+export function buildBuiltCoaster(seed: number, _level = 1, _ctx?: AdjacencyContext, ribbon = false): THREE.Group {
   const root = new THREE.Group();
   const batch = new StaticGeometryBatcher();
   const style = BUILT_STYLES[seed % BUILT_STYLES.length];
@@ -53,24 +144,9 @@ export function buildBuiltCoaster(seed: number, _level = 1, _ctx?: AdjacencyCont
     new THREE.Vector3(-1.3, 0.44, 1.14)
   ], true, 'centripetal');
   const length = path.getLength();
-  const TRACK_W = 0.13, TRACK_H = 0.08;
-  batch.add(wall, sweepBox(path, TRACK_W, TRACK_H, 520), {});
-  const lifted = (dy: number) => new THREE.CatmullRomCurve3(
-    path.getSpacedPoints(520).slice(0, 520).map(p => p.setY(p.y + dy)), true, 'centripetal'
-  );
-  batch.add(cream, sweepBox(lifted(TRACK_H / 2 + 0.008), TRACK_W + 0.03, 0.016, 520), {});
-  batch.add(deep, sweepBox(lifted(-TRACK_H / 2 - 0.006), TRACK_W - 0.03, 0.012, 520), {});
-
-  // Plain square pillars carry the track; the tower and the station carry their parts
-  const pillarStep = 0.6;
-  for (let d = pillarStep / 2; d < length; d += pillarStep) {
-    const p = path.getPointAt(d / length);
-    const under = p.y - TRACK_H / 2 - 0.008;
-    if (under < deckH + 0.14) continue;
-    if (Math.hypot(p.x, p.z) < 0.62) continue;
-    if (p.x < -1.4 && Math.abs(p.z) < 0.75) continue;
-    pillar(batch, style.wall, p.x, p.z, deckH, under, 0.08);
-  }
+  // Bauform „Turmbahn · Schienenband“: rosé band and gate arches; otherwise the stucco beam
+  if (ribbon) addRibbonTrack(batch, path, seed, style.wall, deckH);
+  else ORIGINAL_addBuiltCoasterTrack(batch, path, style.wall, wall, cream, deep, deckH);
 
   // The gate tower, turned 45° so both lines pass straight through its faces:
   // four corner piers, an open ground arch, a storey with windows, an open
@@ -213,4 +289,9 @@ export function buildBuiltCoaster(seed: number, _level = 1, _ctx?: AdjacencyCont
     });
   }
   return root;
+}
+
+/** Bauform „Turmbahn · Schienenband“ (section 40 of optik-aenderungen.md). */
+export function buildBuiltRibbonCoaster(seed: number, level = 1, ctx?: AdjacencyContext): THREE.Group {
+  return buildBuiltCoaster(seed, level, ctx, true);
 }
