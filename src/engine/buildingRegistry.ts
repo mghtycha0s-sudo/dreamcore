@@ -101,6 +101,11 @@ export interface BuildingDefinition {
   retired?: boolean;
   /** A walkable gate between two solid ends: only the middle tile can be entered. */
   walkableCentreOnly?: boolean;
+  /**
+   * Open structure the player may walk into in the walk mode (temples, pavilions,
+   * playgrounds). The walk camera scans its model for floors and walls.
+   */
+  walkInside?: boolean;
   /** No decorative rocks or shrubs beside it: they would sit inside the furniture. */
   noGroundDecor?: boolean;
   autoOrientToWater?: boolean;
@@ -229,6 +234,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   },
   monolith_arch: {
     id: 'monolith_arch',
+    walkInside: true,
     label: 'Monolith-Bogen',
     description: 'Übergroßer, glatter Torbogen, aus dessen Innerem warm-oranges Licht schimmert (Land, 2×1)',
     iconSvg: ICON('M4 20V11a8 8 0 0 1 16 0v9h-4v-9a4 4 0 0 0-8 0v9H4z'),
@@ -352,6 +358,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   },
   lantern_pavilion: {
     id: 'lantern_pavilion',
+    walkInside: true,
     label: 'Laternenpavillon',
     description: 'Offener Pavillon mit Sitzbänken und einer warmen Laterne. Als Opallicht mit schwebendem Keramikring. An zwei Seiten lässt sich ein Traumpfad anschließen.',
     iconSvg: ICON('M2 9l4-4h12l4 4H2zm3 1v9m14-9v9M3 19h18M12 9v3m-2 2l2-2 2 2-2 2z'),
@@ -370,6 +377,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   },
   dream_chapel: {
     id: 'dream_chapel',
+    walkInside: true,
     label: 'Traumkapelle',
     description: 'Die Opalkapelle hat eine zarte Fensterrose und milchige Seitenfenster. In der Kapelle der Stille leuchtet auch das Dach. Beide gibt es in sechs Farben. Zum Wechseln die ausgewählte Kapelle erneut anklicken.',
     iconSvg: ICON('M12 2l3 5v3l4 3v8H5v-8l4-3V7zM10 21v-3a2 2 0 014 0v3M5 13h14'),
@@ -389,6 +397,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   },
   oculus_sanctuary: {
     id: 'oculus_sanctuary',
+    walkInside: true,
     label: 'Okulus-Sanktuarium',
     description: 'Wahrzeichen aus pfirsichrosa Stein: Auf einem gestuften Sockel mit vier Freitreppen steht eine Pyramide mit kreisrundem Durchbruch, in dessen Mitte eine leuchtende Kugel schwebt. Ringsum ein Säulengang mit Obelisken und ein stiller Wassergraben mit vier Brücken. Klick: Variante (Türkis-Gold, Korallenrosa mit Begleitkugeln, Perlmutt mit Goldring).',
     iconSvg: ICON('M12 3L4 19h16zM12 15.5a2.5 2.5 0 100-5 2.5 2.5 0 000 5M2 21h20M3 19c0-5 4-8 9-8'),
@@ -404,6 +413,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   },
   rib_pyramid: {
     id: 'rib_pyramid',
+    walkInside: true,
     label: 'Tempel',
     description: 'Im Sonnenhof schwebt eine goldene Sonne über dem offenen Dach. Auch als Rippen-Pyramide und Säulenrund wählbar. Erneut auf den ausgewählten Tempel klicken, um die Farbe zu wechseln.',
     iconSvg: ICON('M3 19V4Q7 7 7 15H17Q17 7 21 4V19M8 18h8M2 21h20M12 4v2M8 12a4 4 0 1 1 8 0'),
@@ -425,6 +435,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   },
   pillar_rotunda: {
     id: 'pillar_rotunda',
+    walkInside: true,
     label: 'Säulenrund',
     description: 'Tempel-Vorschlag B: sechs gerippte Säulen auf einer runden Plattform tragen einen flachen Ring. In der Mitte schwebt eine Kugel über einem Sockel, ringsum laden Steinbänke die Träumer zum Sitzen ein. Klick: Variante (Rosa, Lachs, Aprikose).',
     iconSvg: ICON('M4 7h16M5 7v11M9.5 7v11M14.5 7v11M19 7v11M3 19h18M12 4.5a1.2 1.2 0 100-.01'),
@@ -440,6 +451,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   },
   moon_observatory: {
     id: 'moon_observatory',
+    walkInside: true,
     label: 'Mondobservatorium',
     description: 'Die Sichelwarte trägt eine schwebende Mondsichel über einer offenen Perlmuttkuppel mit Sternenhimmel. Erneut auf die ausgewählte Sternwarte klicken, um ihre Farbe zu wechseln.',
     iconSvg: ICON('M3 21h18M5 21v-9h14v9M5 12a7 7 0 0 1 11-6M11 12l6-8 3 2-5 6m-5 9v-4h4v4'),
@@ -1015,6 +1027,7 @@ export const BUILDING_REGISTRY: Record<string, BuildingDefinition> = {
   },
   park_playground: {
     id: 'park_playground',
+    walkInside: true,
     label: 'Traum-Spielplatz',
     description: 'Kletterturm mit Rutsche, Schaukel, Wippe und Sandkasten in Pastellputz. Träumer schaukeln, wippen und ruhen auf den Bänken.',
     iconSvg: ICON('M4 21L7 6h7l3 15M8.5 6v8m4-8v8M7.5 14h2m2.5 0h2M3 21h18M17 21c0-3 2-4 4-4'),

@@ -599,10 +599,14 @@ function pickBuilding(item: BuildingUiMeta) {
             {{ dreamerInfo.following ? 'Kamera folgt' : 'Folgen' }}
           </button>
           <button v-if="!dreamerInfo.atHome" type="button" class="pill-toggle dreamer-eyes"
-            title="Mit diesem Träumer durch Haven gehen, aus seiner Sicht"
-            @click="emit('dreamer-eyes')">Durch seine Augen</button>
-          <button v-if="!dreamerInfo.atHome" type="button" class="pill-toggle dreamer-walk"
-            @click="emit('walk')">Hier spazieren</button>
+            title="Durch seine Augen sehen" aria-label="Durch seine Augen sehen"
+            @click="emit('dreamer-eyes')">
+            <svg viewBox="0 0 24 24" width="16" height="12" aria-hidden="true">
+              <path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z" fill="none"
+                stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+              <circle cx="12" cy="12" r="3" fill="currentColor" />
+            </svg>
+          </button>
           </div>
         </div>
       </transition>
@@ -836,6 +840,7 @@ function pickBuilding(item: BuildingUiMeta) {
 
 .dreamer-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .dreamer-actions .dreamer-follow { margin-top: 0; }
+.dreamer-eyes { display: inline-flex; align-items: center; padding-inline: 9px; }
 .walk-button { color: #ffceae; }
 
 .audio-controls {

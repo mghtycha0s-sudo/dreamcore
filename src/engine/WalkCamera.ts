@@ -4,6 +4,30 @@ import {
   type WorldStateManager
 } from '../state/worldState';
 import type { DreamerSystem, EyeView } from './Dreamers';
+import { getBuildingDefinition, getEffectiveFootprint } from './buildingRegistry';
+
+/** Open structures the player can walk into: their models, by building id. */
+export type OpenStructureMeshes = (buildingId: string) => THREE.Object3D | undefined;
+
+/** Floor heights scanned from an open structure's model, RES samples per tile. */
+interface OpenFloor {
+  root: THREE.Object3D;
+  x0: number;
+  z0: number;
+  cols: number;
+  rows: number;
+  height: Float32Array;
+}
+
+const OPEN_RES = 8;
+/** Scan floors from here above the terrain: anything higher is roof, not floor. */
+const OPEN_SCAN_FROM = 0.42;
+/** Highest step the player climbs without jumping inside open structures. */
+const OPEN_STEP = 0.12;
+/** Deepest step down there: never into a basin one could not jump out of again. */
+const OPEN_DROP = 0.25;
+/** Knee and chest height above the feet for the wall check. */
+const OPEN_PROBES = [0.07, 0.17];
 
 export const EYE_HEIGHT = 0.235;
 /** Third person: the camera hangs this far behind and a little above the head. */
@@ -70,15 +94,91 @@ export class WalkCamera {
   private jumpV = 0;
   private jumpBuffer = 0;
   private dip = 0;
+  /** Open structures by building id, with their scanned floors. */
+  private readonly open = new Map<string, OpenFloor>();
+  private readonly ray = new THREE.Raycaster();
+  private readonly hits: THREE.Intersection[] = [];
+  private readonly rayFrom = new THREE.Vector3();
+  private readonly rayDir = new THREE.Vector3();
 
   constructor(
     world: WorldStateManager,
     private readonly paths: DreamerSystem,
-    private readonly ground: (x: number, z: number) => number
+    private readonly ground: (x: number, z: number) => number,
+    openMeshes?: OpenStructureMeshes
   ) {
     this.cells = world.buildOccupancySet();
     this.data = world.getData();
     this.camera.rotation.order = 'YXZ';
+    this.ray.params.Line = { threshold: 0 };
+    this.ray.params.Points = { threshold: 0 };
+    if (openMeshes) {
+      for (const b of this.data.buildings) {
+        const def = getBuildingDefinition(b.type);
+        const root = def?.walkInside ? openMeshes(b.id) : undefined;
+        if (def && root) this.scanOpenFloor(b.id, root, b.gridX, b.gridZ, getEffectiveFootprint(def, b.rotation));
+      }
+    }
+  }
+
+  /**
+   * Casts rays down from just above head height over the structure's footprint:
+   * the first solid surface below is the floor there (roofs stay above the rays).
+   * Walls are not found this way; moveTo() feels for them while walking.
+   */
+  private scanOpenFloor(id: string, root: THREE.Object3D, gx: number, gz: number, fp: { w: number; d: number }): void {
+    root.updateWorldMatrix(true, true);
+    const cols = fp.w * OPEN_RES, rows = fp.d * OPEN_RES;
+    const floor: OpenFloor = {
+      root, x0: gx - HALF_GRID, z0: gz - HALF_GRID, cols, rows, height: new Float32Array(cols * rows)
+    };
+    this.rayDir.set(0, -1, 0);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const x = floor.x0 + (c + 0.5) / OPEN_RES, z = floor.z0 + (r + 0.5) / OPEN_RES;
+        const terrain = this.ground(x, z);
+        this.rayFrom.set(x, terrain + OPEN_SCAN_FROM, z);
+        this.ray.set(this.rayFrom, this.rayDir);
+        this.ray.far = OPEN_SCAN_FROM + 0.2;
+        const hit = this.firstSolid(root, true);
+        floor.height[r * cols + c] = hit ? Math.max(terrain, hit.point.y) : terrain;
+      }
+    }
+    this.open.set(id, floor);
+  }
+
+  /** First hit on something solid; floors skip see-through surfaces such as water. */
+  private firstSolid(root: THREE.Object3D, floorOnly: boolean): THREE.Intersection | null {
+    this.hits.length = 0;
+    this.ray.intersectObject(root, true, this.hits);
+    for (const hit of this.hits) {
+      const m = (hit.object as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      const mat = Array.isArray(m) ? m[0] : m;
+      if (!mat || !mat.visible) continue;
+      if (floorOnly && mat.transparent && mat.opacity < 0.6) continue;
+      return hit;
+    }
+    return null;
+  }
+
+  private openAt(i: number): OpenFloor | undefined {
+    const b = i < 0 ? undefined : this.cells.get(i);
+    return b ? this.open.get(b.id) : undefined;
+  }
+
+  /** Something in the way between here and there, at knee or chest height. */
+  private openBlocked(root: THREE.Object3D, fromX: number, fromZ: number, x: number, z: number, feet: number): boolean {
+    const dx = x - fromX, dz = z - fromZ;
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-6) return false;
+    this.rayDir.set(dx / len, 0, dz / len);
+    this.ray.far = len + RADIUS;
+    for (const h of OPEN_PROBES) {
+      this.rayFrom.set(fromX, feet + h, fromZ);
+      this.ray.set(this.rayFrom, this.rayDir);
+      if (this.firstSolid(root, false)) return true;
+    }
+    return false;
   }
 
   private index(x: number, z: number): number {
@@ -96,7 +196,13 @@ export class WalkCamera {
       const y = this.ground(x, z);
       return y > 0.025 ? y : NaN;
     }
-    if (!this.paths.isWalkableCell(i)) return NaN;
+    if (!this.paths.isWalkableCell(i)) {
+      const open = this.open.get(b.id);
+      if (!open) return NaN;
+      const c = Math.min(open.cols - 1, Math.max(0, Math.floor((x - open.x0) * OPEN_RES)));
+      const r = Math.min(open.rows - 1, Math.max(0, Math.floor((z - open.z0) * OPEN_RES)));
+      return open.height[r * open.cols + c];
+    }
     // Keep inside the rails or doorposts, even where a tile borders open grass.
     const bridge = b.type === 'dream_bridge', pier = b.type === 'wooden_pier';
     if (bridge || pier || isParkGateType(b.type)) {
@@ -313,10 +419,18 @@ export class WalkCamera {
       const paved = this.paths.isWalkableCell(from) && this.paths.isWalkableCell(to);
       if (paved ? !this.paths.hasPathEdge(from, to) : this.data.levelMask[from] !== this.data.levelMask[to]) return;
     }
-    if (this.canStand(x, z)) {
-      p.x = x;
-      p.z = z;
+    if (!this.canStand(x, z)) return;
+    // Inside open structures: climb low steps only, and bump into walls, pillars and swings
+    const openFrom = this.openAt(from), openTo = this.openAt(to);
+    if (openFrom || openTo) {
+      const feet = p.y - EYE_HEIGHT + this.dip;
+      const next = this.floor(x, z);
+      if (next > feet + OPEN_STEP || next < feet - OPEN_DROP) return;
+      if (openTo && this.openBlocked(openTo.root, p.x, p.z, x, z, feet)) return;
+      if (openFrom && openFrom !== openTo && this.openBlocked(openFrom.root, p.x, p.z, x, z, feet)) return;
     }
+    p.x = x;
+    p.z = z;
   }
 
   setThirdPerson(on: boolean): void {

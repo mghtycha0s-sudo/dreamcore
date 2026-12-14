@@ -183,6 +183,18 @@ function sunArcAngle(t: number): number {
   return a0 + (a1 - a0) * (u - t0) / (t1 - t0);
 }
 
+/** The pole the sun's arc, and with it the starry sky, turns around. */
+const SKY_POLE = new THREE.Vector3().crossVectors(RISE, NOON).normalize();
+const skyTurn = new THREE.Matrix4();
+
+/**
+ * World to star frame at mood time t: the heavens turn with the sun, so the stars
+ * rise and set like on Earth and stand the same way at the same hour every night.
+ */
+export function starRotation(t: number, out: THREE.Matrix3): THREE.Matrix3 {
+  return out.setFromMatrix4(skyTurn.makeRotationAxis(SKY_POLE, -sunArcAngle(t)));
+}
+
 function arcPoint(angle: number, out: THREE.Vector3): THREE.Vector3 {
   return out.copy(RISE).multiplyScalar(Math.cos(angle)).addScaledVector(NOON, Math.sin(angle));
 }

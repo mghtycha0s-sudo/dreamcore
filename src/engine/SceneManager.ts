@@ -93,7 +93,7 @@ import { DreamerSystem, type DreamerInfo, type DreamerStats } from './Dreamers';
 import { EYE_HEIGHT, WalkCamera } from './WalkCamera';
 import { RIDE_PROFILES, RideSession, boardingSeat } from './rides/rideProfiles';
 import type { RailLine, SeatAnchor } from './seats';
-import { moodLook, moodProgress } from './dreamMoods';
+import { moodLook, moodProgress, starRotation } from './dreamMoods';
 import { cloudFx } from './shaders/cloudShadow';
 import type { ActionSound, ActionSoundDetails, RailSound } from './AudioManager';
 
@@ -848,7 +848,7 @@ export class SceneManager {
   public beginWalk(): boolean {
     if (this.walk) return true;
     if (this.stroke || this.draggingBuilding) return false;
-    const walk = new WalkCamera(this.world, this.dreamers, (x, z) => this.groundAt(x, z));
+    const walk = new WalkCamera(this.world, this.dreamers, (x, z) => this.groundAt(x, z), id => this.buildingMeshes.get(id));
     const origin = this.dreamers.selectedPosition(this.followPoint) ?? this.logicalTarget;
     if (!walk.place(origin, this.camera.getWorldDirection(new THREE.Vector3()))) return false;
     this.enterWalk(walk);
@@ -859,7 +859,7 @@ export class SceneManager {
   public beginEyes(): boolean {
     if (this.walk || this.stroke || this.draggingBuilding) return false;
     if (!this.dreamers.watchSelected()) return false;
-    const walk = new WalkCamera(this.world, this.dreamers, (x, z) => this.groundAt(x, z));
+    const walk = new WalkCamera(this.world, this.dreamers, (x, z) => this.groundAt(x, z), id => this.buildingMeshes.get(id));
     walk.attachEyes(() => this.dreamers.getEyeView());
     this.enterWalk(walk);
     this.emitEyeInfo();
@@ -2943,6 +2943,13 @@ export class SceneManager {
     this.skyUniforms.uMoonDir.value.copy(look.moonPosition);
     this.skyUniforms.uSunColor.value.copy(look.sunColor);
     this.skyUniforms.uNight.value = look.night;
+    starRotation(timeOfDay, this.skyUniforms.uStarRot.value);
+    this.skyUniforms.uMoonGlow.value = look.moonIllumination * THREE.MathUtils.smoothstep(look.moonPosition.y, -0.03, 0.15);
+    // Each night of the lunar month has its own weather: some hazy, a few new moons bring a meteor shower
+    const night = Math.floor(lunarDay);
+    const nightHash = (k: number) => { const x = Math.sin((night + 1) * 12.9898 + k * 78.233) * 43758.5453; return x - Math.floor(x); };
+    this.skyUniforms.uHalo.value = nightHash(1) > 0.55 ? 1 : 0;
+    this.skyUniforms.uShower.value = look.moonIllumination < 0.2 && nightHash(2) > 0.35 ? 1 : 0;
     indirectFx.uLightBalance.value = this.graphicsOptions.lightBalance;
 
     this.currentGlow = look.glow;
