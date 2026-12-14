@@ -111,7 +111,7 @@ export function buildSurrealSwingRide(seed: number, _level: number, _ctx?: Adjac
   for (const swing of swings) {
     addSeat(root, {
       object: swing, local: new THREE.Vector3(0, -chain + 0.012, 0), face: new THREE.Vector3(0, 0, 1),
-      pose: 'ride', gate: ride.gate
+      pose: 'ride', gate: ride.gate, kind: 'rotor'
     });
   }
   return root;

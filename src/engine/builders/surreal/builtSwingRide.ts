@@ -107,7 +107,7 @@ export function buildBuiltSwingRide(seed: number, _level: number, _ctx?: Adjacen
   for (const swing of swings) {
     addSeat(root, {
       object: swing, local: new THREE.Vector3(0, seatY + 0.015, 0), face: new THREE.Vector3(0, 0, 1),
-      pose: 'ride', gate: ride.gate
+      pose: 'ride', gate: ride.gate, kind: 'rotor'
     });
   }
   return root;

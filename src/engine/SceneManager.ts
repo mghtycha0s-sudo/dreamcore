@@ -91,7 +91,7 @@ import { AtmosphereParticles } from './AtmosphereParticles';
 import { AmbientMotion } from './AmbientMotion';
 import { DreamerSystem, type DreamerInfo, type DreamerStats } from './Dreamers';
 import { EYE_HEIGHT, WalkCamera } from './WalkCamera';
-import { RIDE_PROFILES, RideSession, boardingSeat } from './rides/rideProfiles';
+import { RIDE_PROFILES, RIDE_TEXTS, RideSession, boardingSeat } from './rides/rideProfiles';
 import type { RailLine, SeatAnchor } from './seats';
 import { moodLook, moodProgress, starRotation } from './dreamMoods';
 import { cloudFx } from './shaders/cloudShadow';
@@ -202,6 +202,9 @@ export interface RideInfo {
   riding: boolean;
   /** Riding and low enough to step off. */
   canLeave: boolean;
+  /** Ride bar text for the moment, and why stepping off must wait. */
+  status: string;
+  wait: string;
 }
 
 export interface RenderStats {
@@ -276,6 +279,8 @@ export class SceneManager {
   private ride: RideSession | null = null;
   /** Rideable building the player stands next to in the free walk. */
   private rideNearby: string | null = null;
+  /** Name of the seat on offer when it is not the whole ride's (Schaukel, Wippe ...). */
+  private rideNearbyLabel: string | null = null;
   private rideInfoKey = '';
   /** Walk camera behind the player's figure instead of in its eyes; kept between walks. */
   private thirdPerson = false;
@@ -958,9 +963,7 @@ export class SceneManager {
     const ride = this.ride;
     if (ride) {
       if (!ride.canLeave()) {
-        this.callbacks.onNotice?.(ride.profile.kind === 'gondola'
-          ? 'Aussteigen geht, sobald die Gondel unten ist. Esc führt jederzeit zum Diorama.'
-          : 'Aussteigen geht, sobald die Fahrt hält. Esc führt jederzeit zum Diorama.');
+        this.callbacks.onNotice?.(`${ride.profile.texts?.wait ?? RIDE_TEXTS[ride.profile.kind].wait} Esc führt jederzeit zum Diorama.`);
         return;
       }
       walk.leaveTo(ride.exit);
@@ -972,15 +975,18 @@ export class SceneManager {
     const building = this.world.getData().buildings.find(b => b.id === id);
     const profile = building && RIDE_PROFILES[building.type];
     if (!profile) return;
-    const seat = boardingSeat(this.dreamers.seatsOf(id), profile.kind, s => this.dreamers.isSeatTaken(s));
+    const seat = boardingSeat(this.dreamers.seatsOf(id), profile.kind, s => this.dreamers.isSeatTaken(s), walk.head, profile.reach);
     if (!seat) {
-      this.callbacks.onNotice?.(profile.kind === 'gondola' ? 'Alle Gondeln sind gerade besetzt.' : 'Gerade ist kein Platz frei.');
+      this.callbacks.onNotice?.(profile.noSeat ?? (profile.kind === 'gondola' ? 'Alle Gondeln sind gerade besetzt.'
+        : profile.kind === 'track' ? 'Gerade kann niemand einsteigen. Warte, bis der nächste Zug in der Station hält.'
+          : 'Gerade ist kein Platz frei.'));
       return;
     }
     // Look out of the side of the cabin the player already faces
     const face = seat.face.clone().transformDirection(seat.object.matrixWorld);
     const look = walk.camera.getWorldDirection(new THREE.Vector3());
-    const facing = face.x * look.x + face.z * look.z >= 0 ? 1 : -1;
+    // Swings and roundabouts are ridden facing forward
+    const facing = profile.kind !== 'gondola' || face.x * look.x + face.z * look.z >= 0 ? 1 : -1;
     const session = new RideSession(id, profile, seat, facing, walk.head.clone(), walk.camera.rotation.y);
     this.ride = session;
     this.dreamers.reserveSeat(seat);
@@ -1002,12 +1008,20 @@ export class SceneManager {
     if (!walk || walk.watching) return null;
     const p = walk.head;
     let best: string | null = null, bestDist = 2.4 * 2.4;
+    this.rideNearbyLabel = null;
     for (const b of this.world.getData().buildings) {
       const profile = RIDE_PROFILES[b.type];
       if (!profile) continue;
-      // Any seat of the ride marks where to stand; the lowest one for a wheel
-      const seat = boardingSeat(this.dreamers.seatsOf(b.id), profile.kind === 'gondola' ? 'gondola' : 'rotor', () => false);
+      // Any seat of the ride marks where to stand; the lowest one for a wheel,
+      // the nearest free one on a playground
+      const seat = profile.reach !== undefined
+        ? boardingSeat(this.dreamers.seatsOf(b.id), 'rotor', s => this.dreamers.isSeatTaken(s), p, profile.reach)
+        : boardingSeat(this.dreamers.seatsOf(b.id), profile.kind === 'gondola' ? 'gondola' : 'rotor', () => false);
       if (!seat) continue;
+      if (profile.reach !== undefined) {
+        this.rideNearbyLabel = seat.label ?? profile.label;
+        return b.id;
+      }
       const at = seat.object.getWorldPosition(this.followPoint);
       const dist = (at.x - p.x) ** 2 + (at.z - p.z) ** 2;
       if (dist < bestDist && Math.abs(at.y - p.y) < 1.2) {
@@ -1021,11 +1035,17 @@ export class SceneManager {
   private emitRideInfo(): void {
     const ride = this.ride;
     let info: RideInfo | null = null;
-    if (ride) info = { label: ride.profile.label, riding: true, canLeave: ride.canLeave() };
+    if (ride) {
+      const canLeave = ride.canLeave(), base = RIDE_TEXTS[ride.profile.kind], own = ride.profile.texts;
+      info = {
+        label: ride.seat.label ?? ride.profile.label, riding: true, canLeave,
+        status: canLeave ? own?.resting ?? base.resting : own?.moving ?? base.moving, wait: own?.wait ?? base.wait
+      };
+    }
     else if (this.rideNearby && this.walk && !this.walk.watching) {
       const type = this.world.getData().buildings.find(b => b.id === this.rideNearby)?.type;
       const profile = type ? RIDE_PROFILES[type] : undefined;
-      if (profile) info = { label: profile.label, riding: false, canLeave: false };
+      if (profile) info = { label: this.rideNearbyLabel ?? profile.label, riding: false, canLeave: false, status: '', wait: '' };
     }
     const key = info ? `${info.label}|${info.riding}|${info.canLeave}` : '';
     if (key === this.rideInfoKey) return;

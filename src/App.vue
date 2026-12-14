@@ -139,7 +139,7 @@ const dreamerInfo = ref<DreamerInfo | null>(null);
 const walking = ref(false);
 const eyeInfo = ref<{ name: string; activity: string } | null>(null);
 const walkThirdPerson = ref(false);
-const rideInfo = ref<{ label: string; riding: boolean; canLeave: boolean } | null>(null);
+const rideInfo = ref<{ label: string; riding: boolean; canLeave: boolean; status: string; wait: string } | null>(null);
 const fps = ref<number | null>(null);
 const toastMessage = ref('');
 

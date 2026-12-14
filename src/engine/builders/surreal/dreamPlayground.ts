@@ -282,7 +282,7 @@ export function buildDreamPlayground(seed: number, _level: number, _ctx?: Adjace
     parts.add(i ? toyB : toyA, roundedPlate(0.15, 0.07, 0.025, 0.022), { pos: [0, -(topY - 0.13), 0] });
     parts.flushInto(swing);
     root.add(swing);
-    addSeat(root, { object: swing, local: new THREE.Vector3(0, -(topY - 0.13) + 0.035, 0), face: new THREE.Vector3(0, 0, 1), pose: 'ride' });
+    addSeat(root, { object: swing, local: new THREE.Vector3(0, -(topY - 0.13) + 0.035, 0), face: new THREE.Vector3(0, 0, 1), pose: 'ride', label: 'Schaukel' });
     return swing;
   });
 
@@ -309,7 +309,7 @@ export function buildDreamPlayground(seed: number, _level: number, _ctx?: Adjace
   plankParts.flushInto(plank);
   root.add(plank);
   for (const s of [-1, 1]) {
-    addSeat(root, { object: plank, local: new THREE.Vector3(s * 0.24, 0.04, 0), face: new THREE.Vector3(-s, 0, 0), pose: 'ride' });
+    addSeat(root, { object: plank, local: new THREE.Vector3(s * 0.24, 0.04, 0), face: new THREE.Vector3(-s, 0, 0), pose: 'ride', label: 'Wippe' });
   }
 
   // Roundabout (south, middle): a disc in two toy colours, a centre post and a
@@ -336,7 +336,7 @@ export function buildDreamPlayground(seed: number, _level: number, _ctx?: Adjace
   root.add(roundabout);
   for (const a of [0, Math.PI]) {
     const at = new THREE.Vector3(Math.cos(a) * 0.15, 0.035, Math.sin(a) * 0.15);
-    addSeat(root, { object: roundabout, local: at, face: at.clone().setY(0).negate().normalize(), pose: 'ride' });
+    addSeat(root, { object: roundabout, local: at, face: at.clone().setY(0).negate().normalize(), pose: 'ride', label: 'Drehscheibe' });
   }
 
   // Spring duck (middle north): a round body on a coiled spring, bobbing
@@ -363,7 +363,7 @@ export function buildDreamPlayground(seed: number, _level: number, _ctx?: Adjace
   dParts.add(brass, grip, { pos: [0, 0.14, -0.035] });
   dParts.flushInto(duck);
   root.add(duck);
-  addSeat(root, { object: duck, local: new THREE.Vector3(0, 0.09, 0.01), face: new THREE.Vector3(0, 0, -1), pose: 'ride' });
+  addSeat(root, { object: duck, local: new THREE.Vector3(0, 0.09, 0.01), face: new THREE.Vector3(0, 0, -1), pose: 'ride', label: 'Federente' });
 
   // Bench seats: walk there and sit
   for (const [x, z] of benches) {

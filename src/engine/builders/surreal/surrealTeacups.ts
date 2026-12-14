@@ -135,7 +135,7 @@ export function buildSurrealTeacups(seed: number, _level: number, _ctx?: Adjacen
     for (const side of [-1, 1]) {
       addSeat(root, {
         object: cup, local: new THREE.Vector3(side * 0.025, 0.115, side * 0.132), face: new THREE.Vector3(0, 0, -side),
-        pose: 'ride', gate: ride.gate
+        pose: 'ride', gate: ride.gate, kind: 'rotor'
       });
     }
   }

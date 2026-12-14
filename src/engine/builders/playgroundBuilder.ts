@@ -133,7 +133,8 @@ export function buildPlayground(seed: number, _level: number, _ctx?: AdjacencyCo
     parts.flushInto(swing);
     root.add(swing);
     addSeat(root, {
-      object: swing, local: new THREE.Vector3(0, -(topY - 0.13) + 0.015, 0), face: new THREE.Vector3(0, 0, 1), pose: 'ride'
+      object: swing, local: new THREE.Vector3(0, -(topY - 0.13) + 0.015, 0), face: new THREE.Vector3(0, 0, 1), pose: 'ride',
+      label: 'Schaukel'
     });
     return swing;
   });
@@ -155,7 +156,7 @@ export function buildPlayground(seed: number, _level: number, _ctx?: AdjacencyCo
   plankParts.flushInto(plank);
   root.add(plank);
   for (const s of [-1, 1]) {
-    addSeat(root, { object: plank, local: new THREE.Vector3(s * 0.3, 0.04, 0), face: new THREE.Vector3(-s, 0, 0), pose: 'ride' });
+    addSeat(root, { object: plank, local: new THREE.Vector3(s * 0.3, 0.04, 0), face: new THREE.Vector3(-s, 0, 0), pose: 'ride', label: 'Wippe' });
   }
   // Bench seats: walk there and sit
   for (const side of [-1, 1]) {

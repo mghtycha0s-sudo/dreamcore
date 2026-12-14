@@ -5,7 +5,7 @@ defineProps<{
   /** Whose eyes the camera looks through; null while walking freely. */
   eye?: { name: string; activity: string } | null;
   /** A ride to board nearby, or the one the player rides. */
-  ride?: { label: string; riding: boolean; canLeave: boolean } | null;
+  ride?: { label: string; riding: boolean; canLeave: boolean; status: string; wait: string } | null;
   /** Camera behind the figure instead of in its eyes. */
   thirdPerson?: boolean;
 }>();
@@ -94,9 +94,9 @@ function stop(event: PointerEvent) {
     <div v-if="ride?.riding" class="eye ride-bar">
       <span class="eye-dot" aria-hidden="true"></span>
       <span class="eye-text"><strong>{{ ride.label }}</strong>
-        {{ ride.canLeave ? 'Die Gondel ist unten.' : 'Die Gondel steigt über Haven.' }}</span>
+        {{ ride.status }}</span>
       <button type="button" class="free" :disabled="!ride.canLeave" @mousedown.prevent
-        :title="ride.canLeave ? 'Aussteigen (E)' : 'Aussteigen geht, sobald die Gondel unten ist'"
+        :title="ride.canLeave ? 'Aussteigen (E)' : ride.wait"
         @click="emit('ride')">
         Aussteigen <kbd>E</kbd>
       </button>

@@ -253,7 +253,7 @@ export function buildPorcelainTeacups(seed: number, _level: number, _ctx?: Adjac
       const a = k * Math.PI * 2 / 3 + Math.PI / 3;
       addSeat(root, {
         object: c, local: new THREE.Vector3(Math.cos(a) * 0.135, SEAT_Y, Math.sin(a) * 0.135),
-        face: new THREE.Vector3(-Math.cos(a), 0, -Math.sin(a)), pose: 'ride', gate: ride.gate
+        face: new THREE.Vector3(-Math.cos(a), 0, -Math.sin(a)), pose: 'ride', gate: ride.gate, kind: 'rotor'
       });
     }
   }

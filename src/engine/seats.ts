@@ -12,11 +12,15 @@ export interface SeatAnchor {
   face: THREE.Vector3;
   /** sit: walk there and sit down; ride: appear on a moving seat; pod: stand in a cabin. */
   pose: 'sit' | 'ride' | 'pod';
+  /** Name of the ride seat for the player's boarding prompt (Schaukel, Wippe ...). */
+  label?: string;
   /**
    * Rides that load at a station: riders walk to the car while `boarding()`,
    * climb in while it is `docked()` and get out once `lap()` has moved on.
    */
   gate?: { boarding(): boolean; docked(): boolean; lap(): number };
+  /** Gated seats that are not coaster cars (swing ride, teacups): ride them as a rotor. */
+  kind?: 'rotor';
 }
 
 /**
