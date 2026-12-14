@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { filmGlowFx } from './filmGlow';
+import type { Prisma } from '../Prisma';
+import { PRISMA_GRADE } from './prismaGrade';
 
 export interface DreamGradeUniforms {
   [uniform: string]: THREE.IUniform;
@@ -59,6 +61,8 @@ const GRADE_FRAG = /* glsl */ `
   uniform float uWavePixels;
   uniform bool uFilmGlow;
   varying vec2 vUv;
+
+  ${PRISMA_GRADE}
 
   float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 
@@ -136,6 +140,7 @@ const GRADE_FRAG = /* glsl */ `
     }
 
     col *= uTint;
+    if (uPrisma > 0.0) col = prismaGrade(col, src.rgb, sceneUv);
     if (uFilmGlow) col = filmLight(col);
 
     vec2 v = c * vec2(uAspect, 1.0);
@@ -145,7 +150,7 @@ const GRADE_FRAG = /* glsl */ `
   }
 `;
 
-export function createDreamGradePass(): { pass: ShaderPass; uniforms: DreamGradeUniforms } {
+export function createDreamGradePass(prisma: Prisma['uniforms']): { pass: ShaderPass; uniforms: DreamGradeUniforms } {
   const uniforms: DreamGradeUniforms = {
     tDiffuse: { value: null },
     uTime: { value: 0 },
@@ -172,5 +177,6 @@ export function createDreamGradePass(): { pass: ShaderPass; uniforms: DreamGrade
   });
   // ShaderPass clones uniforms. Link the same ones as the emitting materials.
   pass.uniforms.uFilmGlow = filmGlowFx.uFilmGlow;
+  Object.assign(pass.uniforms, prisma);
   return { pass, uniforms: pass.uniforms as DreamGradeUniforms };
 }

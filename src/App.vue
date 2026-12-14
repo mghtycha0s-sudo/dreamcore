@@ -8,10 +8,12 @@ import { reflectionLabels, type ReflectionQuality } from './engine/WaterReflecti
 import { AudioManager, DEFAULT_MUSIC_STYLE, type MusicStyle } from './engine/AudioManager';
 import type { WakingMode } from './audio/wakingScore';
 import type { DreamerInfo } from './engine/Dreamers';
+import type { PrismaState } from './engine/Prisma';
 import { SURREAL_ALWAYS_ON } from './engine/surrealFlag';
 import { DEFAULT_SHOP_VARIANT, type ShopVariant } from './engine/shopVariants';
 import HudOverlay, { FloatingTooltipState } from './components/HudOverlay.vue';
 import WalkOverlay from './components/WalkOverlay.vue';
+import PrismaPanel from './components/PrismaPanel.vue';
 import WorldMapPreview from './components/WorldMapPreview.vue';
 
 const canvasContainer = ref<HTMLElement | null>(null);
@@ -34,6 +36,8 @@ let unsubscribeWorld: (() => void) | null = null;
 let toastTimer: number | null = null;
 
 const activeTool = ref<ToolId | null>(null);
+const prisma = ref<PrismaState | null>(null);
+const prismaOpen = ref(true);
 const shopVariant = ref<ShopVariant>(DEFAULT_SHOP_VARIANT);
 // Design picked per building type in the build menu (Riesenrad, Achterbahn), remembered per browser
 const DESIGN_KEY = 'dreamcore_design_choices_v1';
@@ -474,6 +478,9 @@ onMounted(() => {
     onWalkingChange(active) {
       walking.value = active;
     },
+    onPrismaChange(state) {
+      prisma.value = state;
+    },
     onEyeInfo(info) {
       eyeInfo.value = info;
     },
@@ -550,7 +557,10 @@ onBeforeUnmount(() => {
       @look="(dx, dy) => sceneManager?.lookAround(dx, dy)"
       @move="(right, forward) => sceneManager?.walkInput(right, forward)"
       @jump="sceneManager?.walkJump()"
-    />
+    >
+      <PrismaPanel v-if="prisma" v-model:open="prismaOpen" :state="prisma" standalone
+        @control="sceneManager?.controlPrisma($event)" />
+    </WalkOverlay>
     <HudOverlay
       v-show="!walking"
       @walk="beginWalk"
@@ -602,7 +612,10 @@ onBeforeUnmount(() => {
       @dreamer-follow="(on: boolean) => sceneManager?.setDreamerFollow(on)"
       @dreamer-close="sceneManager?.clearDreamerSelection()"
       @dreamer-eyes="beginEyes"
-    />
+    >
+      <PrismaPanel v-if="prisma && !walking" v-model:open="prismaOpen" :state="prisma"
+        @control="sceneManager?.controlPrisma($event)" />
+    </HudOverlay>
     <dialog ref="worldsDialog" class="world-picker" aria-labelledby="world-picker-title">
       <header class="world-picker-header">
         <h2 id="world-picker-title">Karten</h2>

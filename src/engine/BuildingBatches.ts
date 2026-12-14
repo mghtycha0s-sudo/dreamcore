@@ -96,11 +96,12 @@ function plainAttributes(geometry: THREE.BufferGeometry): boolean {
   return !geometry.index || !(geometry.index as unknown as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute;
 }
 
-/** Position and normals are all the occlusion and shadow passes read. */
+/** The occlusion pass also follows the visual displacement of architecture. */
 function slimGeometry(source: THREE.BufferGeometry): THREE.BufferGeometry {
   const slim = new THREE.BufferGeometry();
   slim.setAttribute('position', source.attributes.position);
   slim.setAttribute('normal', source.attributes.normal);
+  if (source.attributes.aPrismaBase) slim.setAttribute('aPrismaBase', source.attributes.aPrismaBase);
   if (source.index) slim.setIndex(source.index);
   return slim;
 }
@@ -128,7 +129,8 @@ function positionVersion(geometry: THREE.BufferGeometry): number {
 
 function geometryKey(part: Part): string {
   const kind = part.userData.instanceKind as string | undefined;
-  return kind ? `kind:${kind}` : part.geometry.uuid;
+  // Reuse a prototype across a terrace, keeping the anchor of each level.
+  return kind ? `kind:${kind}/${part.geometry.attributes.aPrismaBase?.getX(0) ?? 0}` : part.geometry.uuid;
 }
 
 /** Whether the original would be drawn at all (the proxies skip it when not). */

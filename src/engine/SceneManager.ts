@@ -3,6 +3,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { DreamBloomPass } from './shaders/dreamBloomPass';
+import { Prisma, type PrismaAction, type PrismaState } from './Prisma';
+import { bindPrismaMotion, preparePrismaBuilding } from './shaders/prismaArchitecture';
 import { filmGlowFx } from './shaders/filmGlow';
 import { WaterReflection, type ReflectionQuality } from './WaterReflection';
 import { WaterLightField } from './WaterLightField';
@@ -232,6 +234,7 @@ export interface SceneCallbacks {
   onRideInfo?: (info: RideInfo | null) => void;
   /** First or third person in the walk (V). */
   onWalkViewChange?: (thirdPerson: boolean) => void;
+  onPrismaChange?: (state: PrismaState | null) => void;
   /** A short note for the player, e.g. why the camera let go of a Träumer. */
   onNotice?: (text: string) => void;
 }
@@ -300,6 +303,7 @@ export class SceneManager {
   private gradePass: ShaderPass;
   private readonly fxaaPass = new ShaderPass(FXAAShader);
   private gradeUniforms: DreamGradeUniforms;
+  private readonly prisma: Prisma;
 
   private bloomEnabled = true;
   private bloomStrength = 0.5;
@@ -477,6 +481,7 @@ export class SceneManager {
     this.container = container;
     this.world = world;
     this.callbacks = callbacks;
+    this.prisma = new Prisma(callbacks.onPrismaChange);
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
@@ -745,6 +750,7 @@ export class SceneManager {
 
     // Soft ambient occlusion grounds the miniature buildings.
     this.gtaoPass = new DreamGTAOPass(this.scene, this.camera, width, height);
+    bindPrismaMotion(this.gtaoPass.normalMaterial, this.prisma.uniforms);
     this.gtaoPass.updateGtaoMaterial({
       radius: 0.45,
       distanceExponent: 1.4,
@@ -761,10 +767,11 @@ export class SceneManager {
       new THREE.Vector2(Math.max(1, width >> 1), Math.max(1, height >> 1)),
       0.5,
       0.65,
-      1.05
+      1.05,
+      this.prisma.uniforms
     );
 
-    const gradeObj = createDreamGradePass();
+    const gradeObj = createDreamGradePass(this.prisma.uniforms);
     this.gradePass = gradeObj.pass;
     this.gradeUniforms = gradeObj.uniforms;
 
@@ -1600,7 +1607,12 @@ export class SceneManager {
     e.preventDefault();
   };
 
+  public controlPrisma(action: PrismaAction): void {
+    this.prisma.control(action);
+  }
+
   private onKeyDown = (e: KeyboardEvent): void => {
+    if (this.prisma.handleKey(e)) return;
     const key = e.key.toLowerCase();
     if (this.walk) {
       if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
@@ -2942,6 +2954,7 @@ export class SceneManager {
     const baseY = this.baseYFor(def, b.gridX, b.gridZ);
     group.position.set(center.x, baseY, center.z);
     group.rotation.y = -b.rotation * (Math.PI * 0.5);
+    preparePrismaBuilding(group, b.type, this.prisma.uniforms);
     return group;
   }
 
@@ -2959,6 +2972,7 @@ export class SceneManager {
   private applyAtmosphere(): void {
     const { timeOfDay, windStrength, lunarDay } = this.world.getData().atmosphere;
     const look = moodLook(timeOfDay, this.graphicsOptions.lightBalance, lunarDay);
+    this.prisma.setMood(look.palettePosition);
     this.skyUniforms.uSunDir.value.copy(look.sunPosition);
     this.skyUniforms.uMoonDir.value.copy(look.moonPosition);
     this.skyUniforms.uSunColor.value.copy(look.sunColor);
@@ -3229,6 +3243,7 @@ export class SceneManager {
 
     const wind = this.world.getData().atmosphere.windStrength;
     this.gradeUniforms.uTime.value = elapsed;
+    this.prisma.update(dt);
     if (this.graphicsOptions.dreamWaves) this.updateWaveStrength(wind);
     const waveMoved = this.refreshWavePointer();
     if (this.hasPointer && (panned || (waveMoved && (this.activeTool !== null || this.draggingBuilding)))) {
@@ -3414,6 +3429,7 @@ export class SceneManager {
   };
 
   public dispose(): void {
+    this.prisma.dispose();
     this.finishStroke();
     this.cancelHoldGrab();
     cancelAnimationFrame(this.animFrameId);

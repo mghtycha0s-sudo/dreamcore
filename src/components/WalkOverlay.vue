@@ -73,6 +73,7 @@ function stop(event: PointerEvent) {
 <template>
   <div class="hud-layer walk" @contextmenu.prevent @lostpointercapture="stop" @pointercancel="stop">
     <div class="view" @pointerdown="beginLook" @pointermove="look"></div>
+    <slot />
     <button class="back" type="button" aria-label="Zurück zum Diorama" @click="emit('exit')">
       <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
         <path d="M17 10H3m6-6-6 6 6 6" fill="none" stroke="currentColor"

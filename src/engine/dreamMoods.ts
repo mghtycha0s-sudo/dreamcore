@@ -10,6 +10,8 @@ import { LUNAR_DAYS, MOOD_CYCLE_END } from '../state/worldState';
  * (1.25) it is morning again, like 0.
  */
 export interface MoodLook {
+  /** Eased palette position, from morning (0) through night (4) to the next morning (5). */
+  palettePosition: number;
   night: number;
   glow: number;
   exposure: number;
@@ -249,6 +251,7 @@ export function moodLook(t: number, lightBalance: boolean, lunarDay = 0): MoodLo
       * THREE.MathUtils.smoothstep(-sunElevation, 0, MOON_FADE) * THREE.MathUtils.smoothstep(moonElevation, 0, MOON_FADE)
     : lerpN(a.sunIntensity, b.sunIntensity, f) * THREE.MathUtils.smoothstep(sunElevation, 0, SUN_FADE);
   return {
+    palettePosition: i + f,
     night: lerpN(a.night, b.night, f),
     glow: lerpN(a.glow, b.glow, f),
     exposure: lerpN(a.exposure, b.exposure, f),

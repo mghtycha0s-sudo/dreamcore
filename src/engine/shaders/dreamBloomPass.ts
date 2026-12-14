@@ -1,9 +1,11 @@
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import type { Vector2, WebGLRenderer, WebGLRenderTarget } from 'three';
 import { filmGlowFx } from './filmGlow';
+import type { Prisma } from '../Prisma';
+import { PRISMA_UNIFORMS } from './prismaGrade';
 
 export class DreamBloomPass extends UnrealBloomPass {
-  constructor(resolution: Vector2, strength: number, radius: number, threshold: number) {
+  constructor(resolution: Vector2, strength: number, radius: number, threshold: number, prisma: Prisma['uniforms']) {
     super(resolution, strength, radius, threshold);
     // Keep invalid HDR texels out of the blur. Even one can spread across
     // several hundred pixels in the coarsest bloom level.
@@ -37,8 +39,9 @@ export class DreamBloomPass extends UnrealBloomPass {
     // Reuse the blurred light at three scales. Spread the smallest highlights
     // sideways at half resolution, before the final grade distorts the image.
     const composite = this.compositeMaterial;
-    Object.assign(composite.uniforms, filmGlowFx);
+    Object.assign(composite.uniforms, filmGlowFx, prisma);
     composite.fragmentShader = /* glsl */ `
+      ${PRISMA_UNIFORMS}
       uniform bool uFilmGlow;
       uniform float uFilmNight;
       vec3 wings(sampler2D map, vec2 uv, vec2 spread) {
@@ -55,6 +58,14 @@ export class DreamBloomPass extends UnrealBloomPass {
                    + 0.16 * wings(blurTexture2, vUv, dx * 8.0);
         vec3 glow = (0.62 * core + flare) * vec3(1.0, 0.79, 0.77)
                   + (0.90 * halo + 0.72 * haze) * vec3(1.0, 0.42, 0.68);
+        if (uPrisma > 0.0) {
+          // Separate the warm inner light from its cooler, wider shell using
+          // the existing blur levels. Keep the same peak limiter below.
+          vec3 inner = mix(vec3(1.0), uPrismaLight, 0.72);
+          vec3 outer = mix(uPrismaShade, uPrismaPearl, 0.64 + 0.22 * sin(uPrismaPhase));
+          vec3 opal = (0.60 * core + flare) * inner + halo * uPrismaPearl + haze * outer * 1.35;
+          glow = mix(glow, opal, uPrisma);
+        }
         // Keep the soft fringe around a single window, but cap the combined
         // light of whole facades and the large, hot cores of the portals.
         float peak = max(glow.r, max(glow.g, glow.b));

@@ -652,6 +652,7 @@ function pickBuilding(item: BuildingUiMeta) {
         </button>
       </div>
 
+      <slot />
       <Transition name="atmo-fold">
         <div v-show="atmoOpen" id="atmo-options" class="atmo-options" :inert="!atmoOpen">
           <label class="slider-row atmo-drift" title="Regelt die Bewegung von Wasser, Pflanzen, Nebel und aktivierten Bildwellen">
