@@ -1,3 +1,9 @@
+import { FoldScore } from './foldScore';
+import { WakingScore, type WakingMode } from '../audio/wakingScore';
+
+export type MusicStyle = 'waking' | 'fold' | 'original';
+export const DEFAULT_MUSIC_STYLE: MusicStyle = 'waking';
+
 export type ActionSound = 'build' | 'upgrade' | 'canal' | 'demolish' | 'rotate' | 'invalid';
 export type RailSound = 'brake' | 'departure';
 
@@ -42,8 +48,12 @@ const CHORD_FADE = 10;
 const PAD_FILTER_RATE = 0.063;
 const PAD_FILTER_DEPTH = 130;
 const TAPE_DELAY = [0.010, 0.013];
-const TAPE_RATE = 0.15;
-const TAPE_DEPTH = 0.00055;
+const ORIGINAL_TAPE_RATE = 0.15;
+const ORIGINAL_TAPE_DEPTH = 0.00055;
+// A VHS wobble for the fold score: about ±5 cents, slowly
+const FOLD_TAPE_RATE = 0.32;
+const FOLD_TAPE_DEPTH = 0.0016;
+const STYLE_FADE = 1.2;
 const AMBIENCE_LEVEL = 0.022;
 const WATER_LEVEL = 0.064;
 const AMBIENCE_FILTER_RATE = 0.054;
@@ -82,6 +92,13 @@ export class AudioManager {
   private waterAmount = 0;
   private sanctuary = false;
   private chord = 0;
+  private score: FoldScore | null = null;
+  private waking: WakingScore | null = null;
+  private wakingMode: WakingMode = 'still';
+  private musicStyle: MusicStyle = DEFAULT_MUSIC_STYLE;
+  private originalGain!: GainNode;
+  private tapeFlutter!: OscillatorNode;
+  private readonly tapeDepths: GainNode[] = [];
   private activeBank = 0;
   private nextChord = 0;
   private scoreTimer: number | null = null;
@@ -90,6 +107,8 @@ export class AudioManager {
   private nextBrushContact = 0;
   private nearMachineSince: number | null = null;
   private nextJingle = 0;
+
+  constructor(private readonly onScoreError: (layer: 'still' | 'beat') => void = () => {}) {}
 
   public start(): void {
     if (this.muted) return;
@@ -150,6 +169,64 @@ export class AudioManager {
   public setMusicVolume(value: number): void {
     this.musicVolume = unit(value);
     if (this.ctx) this.setBusVolume(this.music, this.musicVolume);
+    this.syncWaking();
+  }
+
+  public setWakingMode(mode: WakingMode): void {
+    this.wakingMode = mode;
+    this.syncWaking();
+  }
+
+  private syncWaking(): void {
+    if (!this.ctx || this.musicStyle !== 'waking') return;
+    if (!this.waking && !this.muted && this.musicVolume > 0) {
+      // The recording already contains tape drift and reverb.
+      this.waking = new WakingScore(this.ctx, this.master, this.onScoreError);
+    }
+    this.waking?.setVolume(this.musicVolume);
+    this.waking?.setMix(this.wakingMode, this.mood);
+  }
+
+  public setMusicStyle(style: MusicStyle): void {
+    if (style === this.musicStyle) return;
+    this.musicStyle = style;
+    if (this.ctx) this.applyMusicStyle(false);
+  }
+
+  /** Only the two synthesised pieces need the note scheduler. */
+  private applyMusicStyle(immediate: boolean): void {
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const fold = this.musicStyle === 'fold';
+    const original = this.musicStyle === 'original';
+    if (this.musicStyle === 'waking') {
+      this.stopScoreTimer();
+      this.syncWaking();
+    } else {
+      this.waking?.dispose();
+      this.waking = null;
+    }
+    if (fold && !this.score) {
+      this.score = new FoldScore(ctx, this.music.dry);
+      this.score.setMood(this.mood);
+    }
+    if (original && this.padBanks.length === 0) {
+      this.padBanks.push(this.createPadBank(ctx, 1), this.createPadBank(ctx, 0));
+      this.chord = this.activeBank = 0;
+      this.nextChord = now + CHORD_INTERVAL;
+      this.setMood(this.mood);
+    }
+    if (original) this.nextPhrase = Math.max(this.nextPhrase, now + 2);
+    const fade = immediate ? 0.01 : STYLE_FADE / 3;
+    this.originalGain.gain.cancelScheduledValues(now);
+    this.originalGain.gain.setTargetAtTime(original ? 1 : 0, now, fade);
+    this.score?.setActive(fold, immediate);
+    this.tapeFlutter.frequency.setTargetAtTime(fold ? FOLD_TAPE_RATE : ORIGINAL_TAPE_RATE, now, fade);
+    this.tapeDepths.forEach((depth, side) => {
+      const amount = fold ? FOLD_TAPE_DEPTH : ORIGINAL_TAPE_DEPTH;
+      depth.gain.setTargetAtTime(side === 0 ? amount : -amount, now, fade);
+    });
+    if (!immediate) this.runScore();
   }
 
   public setSfxVolume(value: number): void {
@@ -167,7 +244,8 @@ export class AudioManager {
     if (this.muted) {
       this.stopScoreTimer();
       this.nearMachineSince = null;
-    } else if (ctx?.state === 'running') {
+    } else {
+      this.syncWaking();
       this.runScore();
     }
   }
@@ -185,6 +263,8 @@ export class AudioManager {
     const now = ctx.currentTime;
     const darkness = this.mood ** 2;
     this.padFilter.frequency.setTargetAtTime(2450 - 1650 * darkness, now, 1.25);
+    this.score?.setMood(this.mood);
+    if (this.wakingMode === 'auto') this.waking?.setMix('auto', this.mood);
     for (const { voices } of this.padBanks) {
       voices.forEach(({ pitch, wobble, volume }, i) => {
         pitch.setTargetAtTime(NIGHT_DETUNE[i] * darkness, now, 0.7);
@@ -229,12 +309,14 @@ export class AudioManager {
     const splitter = ctx.createChannelSplitter(2);
     const merger = ctx.createChannelMerger(2);
     const flutter = ctx.createOscillator();
-    flutter.frequency.value = TAPE_RATE;
+    flutter.frequency.value = ORIGINAL_TAPE_RATE;
+    this.tapeFlutter = flutter;
     TAPE_DELAY.forEach((time, side) => {
       const delay = ctx.createDelay(0.03);
       delay.delayTime.value = time;
       const depth = ctx.createGain();
-      depth.gain.value = side === 0 ? TAPE_DEPTH : -TAPE_DEPTH;
+      depth.gain.value = side === 0 ? ORIGINAL_TAPE_DEPTH : -ORIGINAL_TAPE_DEPTH;
+      this.tapeDepths.push(depth);
       flutter.connect(depth).connect(delay.delayTime);
       splitter.connect(delay, side);
       delay.connect(merger, 0, side);
@@ -250,11 +332,13 @@ export class AudioManager {
     this.padFilter.Q.value = LOWPASS_Q;
     this.padFilter.frequency.value = 2450 - 1650 * this.mood ** 2;
     this.modulate(ctx, this.padFilter.frequency, PAD_FILTER_RATE, PAD_FILTER_DEPTH);
-    this.connect(this.padFilter, null, 0.32, this.music);
-    this.padBanks.push(this.createPadBank(ctx, 1), this.createPadBank(ctx, 0));
+    this.originalGain = ctx.createGain();
+    this.padFilter.connect(this.originalGain);
+    this.connect(this.originalGain, null, 0.32, this.music);
     this.chord = this.activeBank = 0;
     this.nextChord = ctx.currentTime + CHORD_INTERVAL;
     this.startAmbience(ctx);
+    this.applyMusicStyle(true);
     this.setMood(this.mood);
 
     this.machineGain = ctx.createGain();
@@ -358,11 +442,14 @@ export class AudioManager {
   }
 
   private runScore(): void {
+    if (this.musicStyle === 'waking') return;
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running' || this.muted || this.scoreTimer !== null) return;
     const now = ctx.currentTime;
-    if (now + 0.12 >= this.nextChord) this.advanceChord(Math.max(now + 0.018, this.nextChord));
-    if (now + 0.12 >= this.nextPhrase) {
+    const fold = this.musicStyle === 'fold';
+    if (fold) this.score?.schedule(now);
+    if (!fold && this.padBanks.length && now + 0.12 >= this.nextChord) this.advanceChord(Math.max(now + 0.018, this.nextChord));
+    if (!fold && now + 0.12 >= this.nextPhrase) {
       const at = Math.max(now + 0.018, this.nextPhrase);
       const notes = MOTIFS[this.phrase++ % MOTIFS.length];
       const dark = Math.max(0, (this.mood - 0.4) / 0.6);
@@ -644,6 +731,8 @@ export class AudioManager {
 
   public dispose(): void {
     this.stopScoreTimer();
+    this.waking?.dispose();
+    this.waking = null;
     const ctx = this.ctx;
     this.ctx = null;
     this.padBanks.length = 0;

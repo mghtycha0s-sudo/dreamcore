@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { AdjacencyContext } from '../../AdjacencyResolver';
 import { addSeat } from '../../seats';
 import { StaticGeometryBatcher, dreamFxUniforms, sharedWindowMaterial } from '../buildingBuilders';
+import { moonPalette } from '../moonHouse';
 import { calmGlow } from './mysticKit';
 import {
   BUILT_STYLES, CREAM, PEARL_STYLE, annulus, beam, box, nacreMaterial, plinth, ribbedTower, roofTone, stucco
@@ -27,6 +28,26 @@ const watersideStyles: { wall: number; rim: number; deep: number; accent: number
   // ring and caps, rosé booth and cabins, pale rosé lights in the portholes
   { wall: 0xf7eee6, rim: 0xfdf6f0, deep: 0xc9b6de, accent: 0xeeb6b0, pearl: true }
 ];
+
+/**
+ * Bogenrad colours by seed, like the other Moon buildings (Mondwiege,
+ * Mondspirale): the twelve Mondhaus palettes, then Perlmutt. Rings in the
+ * house's light roof colour, inner ring, tower caps and every other cabin in
+ * its wall colour drawn a little towards the roof colour, towers, plinth, booth and the other cabins in the roof
+ * colour softened towards cream. A click moves on by one.
+ */
+// Perlmutt as on the Mondwiege: rosé mother-of-pearl rings, a lilac pearl
+// inner ring and caps, ivory towers, blush cabins and booth
+const ARCH_PEARL: typeof watersideStyles[number] = { wall: 0xf8efe8, rim: 0xf0d4df, deep: 0xc8b0d8, accent: 0xf2d9e1, pearl: true };
+export function archWheelStyle(seed: number): typeof watersideStyles[number] {
+  const count = 13;
+  const i = ((Math.trunc(seed) % count) + count) % count;
+  if (i === 12) return ARCH_PEARL;
+  const p = moonPalette(i);
+  // Light like the houses' roofs: no dark accent on the wheel
+  const deep = new THREE.Color(p.wall).lerp(new THREE.Color(p.roof), 0.3).getHex();
+  return { wall: roofTone(p.roof, 0.45), rim: p.roof, deep, accent: roofTone(p.roof, 0.3) };
+}
 
 export function buildWatersideWheel(seed: number, big: boolean): THREE.Group {
   return buildArchWheel(seed, big, watersideStyles[seed % watersideStyles.length]);
@@ -70,7 +91,8 @@ function buildArchWheel(seed: number, big: boolean, waterside?: typeof waterside
   const style = waterside ?? styles[seed % styles.length];
   const pearl = style === PEARL_STYLE;
   const rim = waterside?.pearl ? nacreMaterial(waterside.rim) : stucco(waterside?.rim ?? style.wall);
-  const deep = stucco(style.deep), cream = stucco(CREAM);
+  // Perlmutt: the lilac inner ring and caps shimmer like the rings
+  const deep = waterside?.pearl ? nacreMaterial(style.deep) : stucco(style.deep), cream = stucco(CREAM);
   const roof = stucco(roofTone(style.wall)), accent = stucco(style.accent);
   const light = calmGlow(0xfff0d6);
   const porthole = waterside ? calmGlow(waterside.pearl ? 0xffe8e4 : 0xffdfac) : sharedWindowMaterial;
@@ -237,9 +259,18 @@ function buildArchWheel(seed: number, big: boolean, waterside?: typeof waterside
 }
 
 export function buildBuiltFerrisWheel(seed: number, _level: number, _ctx?: AdjacencyContext): THREE.Group {
-  return buildArchWheel(seed, false);
+  return buildArchWheel(seed, false, archWheelStyle(seed));
 }
 
 export function buildBuiltGrandFerrisWheel(seed: number, _level: number, _ctx?: AdjacencyContext): THREE.Group {
+  return buildArchWheel(seed, true, archWheelStyle(seed));
+}
+
+/** First Bogenrad colours (salmon, peach, pink and a pale pearl stucco); kept for rollback. */
+export function ORIGINAL_buildBuiltFerrisWheel(seed: number, _level: number, _ctx?: AdjacencyContext): THREE.Group {
+  return buildArchWheel(seed, false);
+}
+
+export function ORIGINAL_buildBuiltGrandFerrisWheel(seed: number, _level: number, _ctx?: AdjacencyContext): THREE.Group {
   return buildArchWheel(seed, true);
 }

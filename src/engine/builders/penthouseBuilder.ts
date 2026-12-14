@@ -14,6 +14,7 @@ import {
 } from './buildingBuilders';
 import { CALM_BANDS, CALM_HATCH, ensembleWallColor } from './houseModuleBuilder';
 import { surrealMode } from '../surrealFlag';
+import { buildFloatingPenthouse, type PenthousePane } from './floatingPenthouse';
 
 // ---------------------------------------------------------------------------
 // Penthouse: a glass storey set on a Wohnmodul becomes a set-back glass pavilion
@@ -57,7 +58,10 @@ function originalPavilionRoof(b: Batch, trim: THREE.Material, frame: THREE.Mater
   }
 }
 
-/** Surreal-Test: one round hatch per joined row (lead unit only) with a light lid, no flue. */
+/**
+ * Surreal-Test over a shop: one round hatch per joined row (lead unit only) with
+ * a light lid, no flue. Penthouses on houses use the floating flat instead.
+ */
 function calmPavilionRoof(b: Batch, trim: THREE.Material, xz: At, aMid: number, oMid: number, roofY: number, lead: boolean): void {
   if (!lead) return;
   const [sx, sz] = xz(aMid - 0.1, oMid);
@@ -82,7 +86,7 @@ export function buildPenthouse(
   seed: number,
   level: number,
   ctx: AdjacencyContext,
-  pane: (w: number, h: number, x: number, y: number, z: number, yaw?: number) => void
+  pane: PenthousePane
 ): void {
   const step = TERRACE_STEP;
   const batch = new StaticGeometryBatcher();
@@ -109,6 +113,12 @@ export function buildPenthouse(
   const joinedAny = [0, 1, 2, 3].some(i => joinedAt(i, 0));
   let front = (2 + (ctx.rotation ?? 0)) % 4;
   if (joinedAny || !openAt(front)) front = [2, 1, 3, 0].find(openAt) ?? front;
+  // Surreal-Test on a house: the floating flat (floatingPenthouse.ts). Shop
+  // winter gardens and the original look keep the pavilion below.
+  if (calm && !onShop) {
+    buildFloatingPenthouse({ host, seed, level, ctx, pane, front, joinedAt, openAt, wall, wallTone, sofa, deck, frame });
+    return;
+  }
   const f = SIDES[front];
   const plusSide = SIDES.findIndex(s => s.dx === f.dz && s.dz === f.dx);
   const minusSide = (plusSide + 2) % 4;

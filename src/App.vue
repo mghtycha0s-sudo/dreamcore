@@ -4,10 +4,13 @@ import { ToolId, WorldStateManager } from './state/worldState';
 import { DEFAULT_GENERATOR_SETTINGS, DEFAULT_WORLD_PRESET, WORLD_PRESETS, type WorldPresetId } from './state/worldPresets';
 import { DEFAULT_GRAPHICS_OPTIONS, type GraphicsOption, type GridMode, HoverInfo, SceneManager } from './engine/SceneManager';
 import { reflectionLabels, type ReflectionQuality } from './engine/WaterReflection';
-import { AudioManager } from './engine/AudioManager';
+import { AudioManager, DEFAULT_MUSIC_STYLE, type MusicStyle } from './engine/AudioManager';
+import type { WakingMode } from './audio/wakingScore';
 import type { DreamerInfo } from './engine/Dreamers';
+import { SURREAL_ALWAYS_ON } from './engine/surrealFlag';
 import { DEFAULT_SHOP_VARIANT, type ShopVariant } from './engine/shopVariants';
 import HudOverlay, { FloatingTooltipState } from './components/HudOverlay.vue';
+import WalkOverlay from './components/WalkOverlay.vue';
 import WorldMapPreview from './components/WorldMapPreview.vue';
 
 const canvasContainer = ref<HTMLElement | null>(null);
@@ -76,6 +79,8 @@ for (const key of Object.keys(DEFAULT_GRAPHICS_OPTIONS) as GraphicsOption[]) {
   const v = storedGraphics.options?.[key];
   if (typeof v === 'boolean') graphicsOptions.value[key] = v;
 }
+// The Surreal-Test toggle is retired: older saves that had it off show the surreal look too
+if (SURREAL_ALWAYS_ON) graphicsOptions.value.surrealRedesign = true;
 const oldMistMode = storedGraphics.mistMode;
 if (oldMistMode === 'off' || oldMistMode === 'original' ||
     (oldMistMode === undefined && storedGraphics.mist === false)) {
@@ -99,6 +104,8 @@ interface AudioPreferences {
   muted: boolean;
   musicVolume: number;
   sfxVolume: number;
+  soundtrack: MusicStyle;
+  wakingMode: WakingMode;
 }
 function loadAudioPreferences(): Partial<AudioPreferences> {
   try {
@@ -114,8 +121,13 @@ const storedAudio = loadAudioPreferences();
 const isMuted = ref(storedAudio.muted === true);
 const musicVolume = ref(storedVolume(storedAudio.musicVolume));
 const sfxVolume = ref(storedVolume(storedAudio.sfxVolume));
-watch([isMuted, musicVolume, sfxVolume], ([muted, musicVolume, sfxVolume]) => {
-  const prefs: AudioPreferences = { muted, musicVolume, sfxVolume };
+// Start existing worlds with the new score once, keeping the old mixer levels.
+const musicStyle = ref<MusicStyle>(storedAudio.soundtrack === 'original' || storedAudio.soundtrack === 'fold'
+  ? storedAudio.soundtrack : DEFAULT_MUSIC_STYLE);
+const wakingMode = ref<WakingMode>(storedAudio.wakingMode === 'beat' || storedAudio.wakingMode === 'auto'
+  ? storedAudio.wakingMode : 'still');
+watch([isMuted, musicVolume, sfxVolume, musicStyle, wakingMode], ([muted, musicVolume, sfxVolume, soundtrack, wakingMode]) => {
+  const prefs: AudioPreferences = { muted, musicVolume, sfxVolume, soundtrack, wakingMode };
   try {
     localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify(prefs));
   } catch { /* Audio stays usable when storage is unavailable. */ }
@@ -123,6 +135,10 @@ watch([isMuted, musicVolume, sfxVolume], ([muted, musicVolume, sfxVolume]) => {
 const drawCalls = ref(0);
 const dreamers = ref<{ residents: number; outside: number } | null>(null);
 const dreamerInfo = ref<DreamerInfo | null>(null);
+const walking = ref(false);
+const eyeInfo = ref<{ name: string; activity: string } | null>(null);
+const walkThirdPerson = ref(false);
+const rideInfo = ref<{ label: string; riding: boolean; canLeave: boolean } | null>(null);
 const fps = ref<number | null>(null);
 const toastMessage = ref('');
 
@@ -153,6 +169,14 @@ function syncHistoryFlags() {
   if (!worldState) return;
   canUndo.value = worldState.canUndo();
   canRedo.value = worldState.canRedo();
+}
+
+function beginEyes() {
+  if (!sceneManager?.beginEyes()) showToast('Dieser Träumer ist gerade drinnen.');
+}
+
+function beginWalk() {
+  if (!sceneManager?.beginWalk()) showToast('Hier gibt es keinen freien Platz zum Spazieren.');
 }
 
 function handleSelectTool(tool: ToolId | null) {
@@ -292,6 +316,16 @@ function handleToggleMute() {
   isMuted.value = audioManager.toggleMute();
 }
 
+function handleMusicStyle(style: MusicStyle) {
+  musicStyle.value = style;
+  audioManager?.setMusicStyle(style);
+}
+
+function handleWakingMode(mode: WakingMode) {
+  wakingMode.value = mode;
+  audioManager?.setWakingMode(mode);
+}
+
 function handleMusicVolume(value: number) {
   musicVolume.value = value;
   audioManager?.setMusicVolume(value);
@@ -382,9 +416,19 @@ function startAudio() {
 onMounted(() => {
   if (!canvasContainer.value) return;
 
-  audioManager = new AudioManager();
+  audioManager = new AudioManager((layer) => {
+    if (layer === 'beat') {
+      handleWakingMode('still');
+      showToast('Beat konnte nicht geladen werden. Die ruhige Fassung läuft weiter.');
+    } else {
+      handleMusicStyle('original');
+      showToast('Musik konnte nicht geladen werden. Klassisch ist aktiv.');
+    }
+  });
   audioManager.setMuted(isMuted.value);
   audioManager.setMusicVolume(musicVolume.value);
+  audioManager.setMusicStyle(musicStyle.value);
+  audioManager.setWakingMode(wakingMode.value);
   audioManager.setSfxVolume(sfxVolume.value);
   worldState = new WorldStateManager();
   const atmo = worldState.getData().atmosphere;
@@ -422,6 +466,21 @@ onMounted(() => {
     },
     onDreamerInfo(info) {
       dreamerInfo.value = info;
+    },
+    onWalkingChange(active) {
+      walking.value = active;
+    },
+    onEyeInfo(info) {
+      eyeInfo.value = info;
+    },
+    onWalkViewChange(third) {
+      walkThirdPerson.value = third;
+    },
+    onRideInfo(info) {
+      rideInfo.value = info;
+    },
+    onNotice(text) {
+      showToast(text);
     }
   });
 
@@ -476,7 +535,21 @@ onBeforeUnmount(() => {
       </div>
     </transition>
 
+    <WalkOverlay v-if="walking"
+      :eye="eyeInfo"
+      :ride="rideInfo"
+      :third-person="walkThirdPerson"
+      @view="sceneManager?.toggleThirdPerson()"
+      @ride="sceneManager?.toggleRide()"
+      @exit="sceneManager?.endWalk()"
+      @free="sceneManager?.releaseEyes()"
+      @look="(dx, dy) => sceneManager?.lookAround(dx, dy)"
+      @move="(right, forward) => sceneManager?.walkInput(right, forward)"
+      @jump="sceneManager?.walkJump()"
+    />
     <HudOverlay
+      v-show="!walking"
+      @walk="beginWalk"
       :active-tool="activeTool"
       :shop-variant="shopVariant"
       :design-choices="designChoices"
@@ -491,6 +564,8 @@ onBeforeUnmount(() => {
       :can-redo="canRedo"
       :is-muted="isMuted"
       :music-volume="musicVolume"
+      :music-style="musicStyle"
+      :waking-mode="wakingMode"
       :sfx-volume="sfxVolume"
       :draw-calls="drawCalls"
       :dreamers="dreamers"
@@ -510,6 +585,8 @@ onBeforeUnmount(() => {
       @screenshot="handleScreenshot"
       @toggle-mute="handleToggleMute"
       @update-music-volume="handleMusicVolume"
+      @update-music-style="handleMusicStyle"
+      @update-waking-mode="handleWakingMode"
       @update-sfx-volume="handleSfxVolume"
       @update-time="handleUpdateTime"
       @update-wind="handleUpdateWind"
@@ -520,6 +597,7 @@ onBeforeUnmount(() => {
       @update-mood-cycle="handleUpdateMoodCycle"
       @dreamer-follow="(on: boolean) => sceneManager?.setDreamerFollow(on)"
       @dreamer-close="sceneManager?.clearDreamerSelection()"
+      @dreamer-eyes="beginEyes"
     />
     <dialog ref="worldsDialog" class="world-picker" aria-labelledby="world-picker-title">
       <header class="world-picker-header">

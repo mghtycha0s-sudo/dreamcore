@@ -1546,3 +1546,316 @@ Umsetzung von „6 · Fahrgeschäfte behutsam verfeinern“ (Achterbahn) aus `do
 **Bilder:** `docs/the-fold/natur-menue.jpg`, `natur-pavillon-am-fluss.png`.
 
 **Rückgängig:** Die harten Formen und die alte Zufallsverteilung stehen im Git-Stand `ab98528` (`natureBuilder.ts`, `InstancedPropManager.ts`). Die nie committete Traumvegetation liegt als Kopie in `docs/legacy/dreamVegetationBuilder.ts.txt`.
+
+## 45. Bogenrad: Farben der Mondhaus-Paletten und Perlmutt
+
+**Datei:** `src/engine/builders/surreal/builtFerrisWheel.ts`. Gilt für die Bauform `arch` „Bogenrad“ von `park_ferris_wheel` und `park_ferris_wheel_large`.
+
+**Vorher:** vier Farben nach `seed % 4`, aus `BUILT_STYLES` (Lachs, Pfirsich, Rosa) und `PEARL_STYLE` (heller Putz, kein echtes Perlmutt).
+
+**Jetzt:** dreizehn Farben nach `seed % 13` (neue Funktion `archWheelStyle`), wie bei Mondwiege und Mondspirale. Ein Klick auf ein gebautes Rad schaltet eine Farbe weiter.
+- **0–11, die zwölf Mondhaus-Paletten aus `moonPalette`:** hell gehalten wie die Dächer, ohne die dunkle Akzentfarbe. Eine erste Fassung mit dunklen Akzenten war dem Nutzer zu dunkel.
+  - Ringe in der hellen Dachfarbe
+  - Innenring, Turmspitzen und jede zweite Gondel in der Wandfarbe, um 30 % zur Dachfarbe gezogen
+  - Türme und Sockel in der Dachfarbe, zu Creme aufgehellt (`roofTone(roof, 0.45)`)
+  - übrige Gondeln und Kassenhäuschen ebenso (`roofTone(roof, 0.3)`)
+  - Bullaugen mit warmem Licht (`calmGlow(0xffdfac)`)
+- **12, Perlmutt:**
+  - Ringe in roséfarbenem Perlmutt (`nacreMaterial(0xf0d4df)`)
+  - Innenring und Turmspitzen in fliederfarbenem Perlmutt (`nacreMaterial(0xc8b0d8)`)
+  - Türme in Elfenbein `0xf8efe8`
+  - Gondeln und Kassenhäuschen in Blush `0xf2d9e1` und Flieder
+  - Bullaugen mit blassem Roséschein
+- **Bestehende Bogenräder** bekommen durch ihren Seed eine der neuen Farben.
+
+**Rückgängig:** In `buildBuiltFerrisWheel` und `buildBuiltGrandFerrisWheel` wieder `buildArchWheel(seed, big)` ohne Stil aufrufen. Die alten Farben sind fertig als `ORIGINAL_buildBuiltFerrisWheel` und `ORIGINAL_buildBuiltGrandFerrisWheel` vorhanden.
+
+## 46. Neuer Spielplatz „Kindheitsgarten“ (Bauform `garden`)
+
+**Dateien:**
+- neu: `src/engine/builders/surreal/dreamPlayground.ts` mit `buildDreamPlayground` und `gardenStyle`
+- `src/engine/buildingRegistry.ts`: `park_playground` hat jetzt Bauformen
+  - `classic` „Traum-Spielplatz“: das Bisherige, unverändert
+  - `garden` „Kindheitsgarten“: neu
+
+**Idee:** Der Spielplatz soll klar ein Kindheitsspielplatz bleiben, in der weichen Formsprache des Mondhauses, mit nur einem einzigen Mond.
+
+**Von weitem:** ein Spielturm mit runder Kuppel und gewellter Rutsche, ein Schaukelgerüst, eine Wippe, ein runder Sandkasten und eine Drehscheibe. Alles steht auf einem hellen Boden mit runden Ecken (1,82 × 1,82, Eckradius 0,24), umgeben von einem niedrigen Rand. Der Rand ist im Süden in der Mitte offen und hat dort zwei Torpfosten mit Roségoldkugeln.
+
+**Aus der Nähe:**
+- Spielturm: Deck auf 0,34, Brüstungen, ein rundes Fenster mit Roségoldrahmen, das abends schwach leuchtet, eine Leiter im Westen und eine Kuppel mit Radius 0,22.
+- Rutsche: glasiert, 0,16 breit, mit zwei sanften Wellen und Seitenwangen.
+- Federwippe: eine Ente auf einer Spiralfeder, die wippt.
+- Sandkasten: Sandburg, Eimer, Schaufel und vier kleine Fußspuren im Sand, die in der Mitte aufhören.
+- Drehscheibe: in zwei Spielzeugfarben, mit Haltering, dreht sich langsam.
+- Wippe: mit Roségoldgriffen.
+- Sonst: zwei Bänke und eine Laterne am Tor (Nachtlicht).
+- Einziges Mondmotiv: eine kleine Roségold-Mondsichel als Wetterfahne auf der Kuppel.
+
+**Farben, 13 Stück nach `seed % 13`, ein Klick schaltet weiter:**
+- **0–11, Mondhaus-Paletten:**
+  - Gestelle in der Dachfarbe
+  - Brüstungen, Boden und Rand in dieser Farbe zu Creme aufgehellt (`roofTone` 0,45 / 0,62 / 0,2)
+  - Rutsche, Kuppel und Wippe in der Wandfarbe, um 30 % zur Dachfarbe gezogen
+  - Spielzeug (Schaukelsitze, Ente, Drehscheibe, Eimer, Bänke) in den Dachfarben der Paletten +4 und +8, damit es bunt wie ein echter Spielplatz wirkt
+  - Jeder Ton wird auf mindestens Pastellhelligkeit angehoben (HSL-Helligkeit ≥ 0,74, bei Rutsche und Kuppel ≥ 0,68) und bekommt etwas Sättigung (≥ 0,3 bis 0,5). So wird Mitternacht nicht dunkel und Vanille nicht grau.
+- **12, Perlmutt:**
+  - Rutsche, Wippe und Kuppel in Perlmutt (`0xf0d4df` rosé, Kuppel `0xc8b0d8` flieder)
+  - Gestelle in `0xf3e6e2`, Spielzeug in Blush `0xf2d9e1` und Flieder `0xd9c8e8`
+  - Randkappen, Ketten und Leitersprossen in hellem Perlmutt
+- **Materialien:** Rutsche und Spielzeug als Satin (`satin`), Gestelle als Putz (`stucco`), Akzente in `moonBrass`, Licht über `calmGlow`. Keine Punktlichter.
+
+**Bewegung:** Schaukeln wie bisher; die Wippe ±0,16 rad; die Drehscheibe mit 0,45 rad/s; die Ente nickt ±0,14 rad und schwankt ±0,06 rad.
+
+**Sitze für Träumer:** 2 Schaukeln, 2 auf der Wippe, 2 auf der Drehscheibe, 1 auf der Ente, 4 auf den Bänken.
+
+**Rückgängig:** Den Eintrag `garden` aus `designs` von `park_playground` entfernen. Gebaute Kindheitsgärten fallen dann auf den Traum-Spielplatz zurück. Der alte Builder `playgroundBuilder.ts` ist unverändert.
+
+## 47. Neue Teetassen „Teekränzchen“ (Bauform `porcelain`)
+
+**Dateien:**
+- neu: `src/engine/builders/surreal/porcelainTeacups.ts` (`buildPorcelainTeacups`, `teaPalette`)
+- geändert: `src/engine/buildingRegistry.ts`, nur der Eintrag `park_teacups` (Bauformen, Beschreibung) und drei Imports
+- unverändert: `buildTeacups` (`flatRideBuilders.ts`), `builtTeacups.ts`, `surrealTeacups.ts`, `redesigns.ts`
+
+**Konzept:**
+- Von weitem: eine große weiße Untertasse als Drehscheibe mit farbigem Rand und Roségold-Lippe. Darauf stehen vier große glasierte Tassen mit Henkel auf eigenen kleinen Untertassen. In der Mitte steht eine hohe Teekanne, darüber schwebt ein leuchtender Dampfring. Es gibt keine Eckpfosten.
+- Aus der Nähe: Die Kanne steht auf einem Stövchen, einem Porzellankäfig aus acht Stäben mit einem Teelicht. Der Deckelknauf ist eine kleine Perle, die knapp über dem Deckel schwebt. Das ist das einzige Mondhaus-Detail. Auf der Lippe der Untertasse sitzen zwölf kleine Lichter, auf dem Boden ist eine gemalte Rosette aus zwölf Blättern.
+
+**Farben und Materialien** (nach `seed % 12`, ein Klick auf ein gebautes Fahrgeschäft schaltet eine Farbe weiter):
+- **0–10:** die elf hellen Mondhaus-Paletten aus `moonPalette` (Vanille bis Malve). Mitternacht ist hier zu dunkel und entfällt.
+  - Hauptfarbe ist die Dachfarbe: Rand der Untertasse, jede zweite Tasse, Kannendeckel
+  - Zweitfarbe ist die Wandfarbe, um 30 % zur Dachfarbe gezogen: übrige Tassen, Kannenkörper, Ausguss, Henkel
+  - Vanille: Zweitfarbe ist die Akzentfarbe, zur Hälfte zu Creme aufgehellt (`roofTone(accent, 0.5)`)
+  - keine dunklen Akzentfarben
+- **11, Perlmutt:** Rosé `0xf0d4df`, Flieder `0xd9c8ea`, Porzellan `0xfaf2ee`, jeweils über `nacreMaterial` mit Wolkenschatten und Keramikschimmer. Das Licht ist blass rosé `0xffe8f0`.
+- Porzellan `0xfcf5ec` für Boden, Tasseninnenwände, kleine Untertassen und Stövchen
+- Glasur über `satin(farbe)`. Tassenboden und Sitzring sind in der Tassenfarbe glasiert, damit man die Farbe auch von oben sieht.
+- Roségold `moonBrass()` sparsam: Tassenrand, Lippe und Innenlinie der Untertasse, Band am Kannendeckel
+- Licht über `calmGlow(0xffe2bc)`: Dampfring, Perlenknauf, Teelicht, zwölf Lippenlichter. Tagsüber ein schwacher Schein, abends glühen sie. Es gibt keine eigenen Punktlichter. Das Nachtlicht ist über `userData.nightLightOffset` (Teelicht) angemeldet, `nightLightColor 0xffd9a8`, Priorität 0,8.
+
+**Maße** (Feld = 1):
+- Untertasse: Radius 0,965, Lippe auf 0,19, Boden auf 0,115
+- Tassen: 4 Stück auf Radius 0,57, Randradius 0,29, Randhöhe 0,26 über dem Boden. Die Henkel reichen bis Radius 0,97. Kleine Untertassen: Radius 0,29.
+- Stövchen: Radius 0,15, Höhe 0,24
+- Teekanne: Radius 0,235, Oberkante etwa 0,81
+- Perle: Radius 0,038 auf 0,86
+- Dampfring: Radius 0,22 auf etwa 0,995, wippt um ±0,035
+- Gesamthöhe: etwa 1,04, die alten Fassungen sind etwa 0,7 hoch
+- 12 Sitze für Träumer, drei je Tasse, Blick zur Tassenmitte (bisher 10). Gleicher Fahrzyklus `rideCycle(seed, 3, 12, 3.5)`.
+- Draw-Calls: 18 Meshes (Untertasse mit Kanne 5, je Tasse 3, Dampfring 1). Zum Vergleich: Original 20, Teehaus-Tassen 19, Mondschalen 25. Etwa 21 000 Dreiecke, das Original hat 13 700.
+
+**Bauformen von `park_teacups`** (neu angelegt):
+1. `classic` „Teetassen“: genau das Bisherige. Im Surreal-Test die Teehaus-Tassen (`buildBuiltTeacups`), im Original die lackierten Tassen (`buildTeacups`). Gebäude ohne Bauform sehen über `REDESIGNS` unverändert aus.
+2. `moon_bowls` „Mondschalen“ (`buildSurrealTeacups`)
+3. `porcelain` „Teekränzchen“ (`buildPorcelainTeacups`), nicht an den Surreal-Test gekoppelt
+
+**Rückgängig:** In `buildingRegistry.ts` beim Eintrag `park_teacups` den Block `designs` und die drei Imports `buildBuiltTeacups`, `buildSurrealTeacups` und `buildPorcelainTeacups` entfernen, dann die Beschreibung auf den ersten Satz kürzen. Danach `porcelainTeacups.ts` löschen oder liegen lassen. Bereits gebaute Teekränzchen zeigen dann wieder die Standardfassung, weil die Bauform unbekannt ist.
+
+## 48. Neue Wellenrutsche „Porzellanwellen“ (Bauform `porcelain`)
+
+Zusätzliche Bauform der Wellenrutschen (`park_wave_slides`, 2×3, Schwimmbad). Die bisherige Fassung bleibt unverändert und wählbar.
+
+**Konzept.** Von weitem: ein breites, gerades Band aus drei nebeneinanderliegenden Bahnen, das in drei ruhigen Wellen von einem Starthäuschen auf einem gerundeten Putzturm in ein breites, eckig-gerundetes Becken gleitet. Seitlich führt eine gerade Treppe mit roségoldenen Handläufen hinauf. Aus der Nähe: glasierte Bahnen mit hellen Porzellanstegen und laufendem Wasserfilm, ein Starthäuschen mit weichen Ecken, Bogenfront und Bogentür zur Treppe, auf dem Dach das opale Oberlicht des Mondhauses (einziges Mond-Detail). Das Becken hat weiße Fliesen, einen Perlmuttrand, eine roségoldene Leiter und zwei Perlenleuchten auf Porzellanpollern.
+
+**Dateien**
+- `src/engine/builders/surreal/porcelainWaveSlides.ts` (neu): `buildPorcelainWaveSlides`, `waveSlidePalette`.
+- `src/engine/buildingRegistry.ts`: Import und `designs` im Eintrag `park_wave_slides`, Beschreibung ergänzt.
+- Unverändert: `parkBuilders.ts` (`buildWaveSlides`), `redesigns.ts` (kein Surreal-Eintrag für die Wellenrutschen).
+
+**Farben und Materialien**
+- Farbe über `seed`, ein Klick schaltet um eins weiter: zehn helle Mondhaus-Paletten in der Reihenfolge Kirschblüte, Lagune, Aprikose, Flieder, Mimose, Himmelblau, Salbei, Koralle, Blauregen, Malve, danach Perlmutt (11 Varianten). Vanille (zu nah am Porzellan) und Mitternacht (zu dunkel) fehlen bewusst.
+- Bahnen: Dachfarbe zu 40 % zur Wandfarbe gezogen, `satin()` (glasiertes Porzellan). Stege, Wandkronen und Endkappen: Porzellan `0xfbf3ea` (`satin`). Turm und Häuschen: Dachfarbe zu 40 % Richtung Creme (`roofTone`, `pastelMaterial`). Deck, Dach, Stufen, Sockel: Creme `0xfbf1e6`.
+- Perlmutt: Bahnen `nacreMaterial(0xf0d4df)` mit Wolkenschatten und Keramikschimmer, Turm Elfenbein `0xf8efe8`.
+- Beckenrand in allen Varianten Perlmutt `nacreMaterial(0xfbf3ec)`, Becken außen `poolTileMaterial()`, Wasser `poolWaterMaterial(true)`.
+- Roségold `moonBrass()` für Handläufe, Leiter, Stützenkragen und Oberlichtring, Oberlichtkuppel `stationRose()`.
+- Lichter: `calmGlow(0xffdcb8)` für die Perlenlampe im Häuschen, zwei Fensterschlitze im Turm und zwei Pollerperlen. `nightLightOffset` am Häuschen, `nightLightColor 0xffd9b4`, Priorität 1. Keine Punktlichter, keine neuen globalen Effekte.
+- Wasserfilm auf den Bahnen: eigenes kleines Shader-Material (hell aqua, ruhige Schlieren), ein Mesh für alle drei Bahnen.
+
+**Maße (lokal, Ursprung Mitte, Becken im Süden)**
+- Bahnen: 3 × 0,32 breit, Mitte bei x = 0,14, Gesamtbreite ca. 1,02 m, Start auf 1,25, drei Wellen (Amplitude 0,075) bis z = 0,70 auf 0,19, Auslauf bis z = 0,92 über dem Wasser.
+- Turm 1,16 × 1,20 × 0,50, Häuschen 0,34 hoch mit Dach bis ca. 1,63, Oberlicht bis ca. 1,70.
+- Treppe: 11 Stufen, 0,25 breit, auf der Westseite von z = 0,22 bis −0,90.
+- Becken: 1,80 × 1,04, Eckenradius 0,22, Wasser auf 0,128, Rand bis 0,16.
+- Mit Schwimmbecken südlich laufen die Bahnen wie bei der alten Fassung bis z = 1,78 ins Becken, mit drei Spritzern und ohne eigenes Becken.
+
+**Funktion wie bisher.** `slidePath` auf der mittleren Bahn (Träumer rutschen), `bubbleEmitter` über dem eigenen Becken, `animateRide` für die Spritzer beim Anschluss an ein Schwimmbecken.
+
+**Leistung.** 11 Meshes je Exemplar (alte Fassung: 10), statische Teile über `StaticGeometryBatcher`, alle Materialien je Farbe zwischengespeichert.
+
+**Bauformen von `park_wave_slides`**
+- `classic` „Wellenrutschen“: `buildWaveSlides`, genau das Bisherige (auch für Rutschen ohne gespeicherte Bauform).
+- `porcelain` „Porzellanwellen“: `buildPorcelainWaveSlides`, nicht an den Surreal-Test gekoppelt.
+
+**Rückgängig machen.** In `buildingRegistry.ts` den Import `buildPorcelainWaveSlides` und den Block `designs: [...]` im Eintrag `park_wave_slides` entfernen und die Beschreibung auf „Zwei nebeneinanderliegende Wasserbahnen mit gemeinsamem Auslaufbecken.“ zurücksetzen, dann `src/engine/builders/surreal/porcelainWaveSlides.ts` löschen. Gebaute Porzellanwellen fallen dann auf die klassische Fassung zurück (`validDesign` verwirft die unbekannte Bauform).
+
+## 49. Neue Spiralrutsche „Porzellanschnecke“ (Bauform `porcelain`)
+
+Die Spiralrutsche (`park_spiral_slide`, 2×3, Schwimmbad) hat eine zweite Bauform. Die bisherige Rutsche bleibt unverändert als erste Bauform `classic` („Spiralrutsche“) wählbar. Die neue Bauform ist nicht an den Surreal-Test gekoppelt und sieht in beiden Ansichten gleich aus.
+
+**Konzept.** Von weitem: ein weich gerundeter Putzturm in einer hellen Mondhaus-Farbe mit einem kleinen opalen Dach auf vier schlanken Porzellansäulen. Eine breite, halb offene Porzellanröhre schraubt sich in gut eineinhalb gleichmäßigen Windungen um den Turm und läuft gerade in ein rundes, türkisfarbenes Becken mit Perlmuttrand aus. Aus der Nähe: Perlmutt in der Röhre, kurze Porzellanarme tragen sie vom Turm, Schlitzfenster steigen wie die Treppe im Inneren nach oben, unten eine Tür mit roségoldenem Bogen, an der Südseite unter der Startplattform ein rundes Fenster mit einer ruhig leuchtenden Perle (das einzige Mond-Detail). Abends leuchten die Perle, eine Lampe unter dem Dach, die Treppenfenster und zwei kleine Lampen am Beckenrand.
+
+**Kurve.** Wie bei der Mondspirale wird der Grundriss aus der Krümmung entlang der Bogenlänge aufgebaut (kurze Gerade, Klothoide, Kreis mit Radius 0,55 über 1,62 Windungen, Klothoide, Gerade). Der Radius springt nie, die Röhre neigt sich in den Kurven sanft nach innen (bis 0,26 rad). Die Höhe wird getrennt darübergelegt: waagerecht an der Plattform, gleichmäßiges Gefälle, waagerechter Auslauf über dem Wasser. Röhre, Träger und die Rutschbahn der Träumer nutzen dieselbe Kurve.
+
+### Dateien
+
+- `src/engine/builders/surreal/porcelainSpiralSlide.ts` (neu): `buildPorcelainSpiralSlide`, `porcelainSlidePalette`, `porcelainSlideTrack`.
+- `src/engine/buildingRegistry.ts`: Import und Eintrag `park_spiral_slide` (Beschreibung ergänzt, `designs` mit `classic` und `porcelain`).
+- `parkBuilders.ts` und `moonSpiralCoaster.ts` sind unverändert.
+
+### Farben und Materialien
+
+- 12 Farbvarianten über `seed`, ein Klick auf eine gebaute Rutsche geht eine weiter (Bauform bleibt):
+  - 0–10: die Mondhaus-Paletten Vanille, Lagune, Aprikose, Flieder, Mimose, Himmelblau, Kirschblüte, Salbei, Koralle, Blauregen, Malve. „Mitternacht“ ist ausgelassen, weil sie zu dunkel ist.
+  - Turm und Dachplatte: Dachfarbe der Palette, 30 % zu Creme aufgehellt (Hauptfarbe).
+  - Röhre außen: Dachfarbe, 35 % zur Wandfarbe hin, als `satin()` (glasiertes Porzellan).
+  - Tür, Sockelband, Lampenpfosten: Wandfarbe der Palette. Der dunkle Türakzent der Mondhaus-Paletten wird nicht benutzt.
+  - 11: Perlmutt. Turm Elfenbein `0xf8efe8`, Röhre außen rosé Perlmutt `0xf0d4df`, Tür und Sockel helles Flieder `0xd8c6e6`.
+- Röhre innen und Beckenrand: `nacreMaterial(0xfbf1ee)` mit Wolkenschatten, Keramikschimmer und schwachem Eigenlicht (0,2), damit es im Schatten hell bleibt. Eine Materialvariante für alle Perlmuttteile.
+- Säulen und Tragarme: `satin(0xfbf3ea)`. Kanten, Geländer, Fensterring, Leiter: `moonBrass()`. Dach-Kuppel und Fensterscheibe: `stationRose()`. Becken: `poolTileMaterial()`, Wasser `poolBasinWaterMaterial()` (wie die Schwimmbecken).
+- Licht: `calmGlow(0xffdcb6)` für Perle, Dachlampe und Beckenlampen, `sharedWindowMaterial` für die Treppenfenster. `nightLightOffset` unter dem Dach, `nightLightColor` `0xffd9a8`. Keine eigenen Punktlichter.
+
+### Maße (lokal, Feld = 1)
+
+- Turm: Mitte (−0,31 | −0,74), halbe Breite 0,235, Eckradius 0,11, Plattform 1,86, Dach auf 2,26, Kuppel bis etwa 2,43.
+- Röhre: Innenradius 0,10, Wand 0,022, Öffnung ±1,86 rad (etwas mehr als eine Halbschale), Länge im Grundriss etwa 7,7. Start auf 1,87 an der Südseite des Turms, Ende 0,24 über dem Becken.
+- Becken: Mitte (0,06 | 0,80), Halbachsen 0,80 × 0,60, Wasser auf 0,137.
+- Grenzt im Süden ein Schwimmbecken an, entfällt das eigene Becken wie bei der alten Fassung. Die Röhre läuft dann bis z = 1,78 ins Nachbarbecken, mit Spritzwasser (`addSplash`).
+- Funktional wie die alte Fassung: `userData.slidePath` für die Träumer, `bubbleEmitter`, Wasserfläche mit `waterSurface`/`noAO`, Eingänge weiter Ost/West.
+
+### Bauformen
+
+| id | Name | Builder |
+| --- | --- | --- |
+| `classic` | Spiralrutsche | `buildSpiralSlide` (bisherige Fassung, Standard für alte Spielstände) |
+| `porcelain` | Porzellanschnecke | `buildPorcelainSpiralSlide` |
+
+### Leistung
+
+13 Meshes je Rutsche (alte Fassung: 9). Zwei davon sind die glatten Röhrenschalen. Sie laufen nicht durch den Batcher, der die Normalen flach machen würde, sind aber als `batchStatic` markiert und werden inselweit gebündelt. Gemessen mit `renderer.info.render.calls` in der Testwelt: Die erste Porzellanschnecke kostet etwa 9 Draw-Calls, jede weitere etwa 3. Die erste alte Rutsche kostet etwa 5, jede weitere etwa 2.
+
+### Rückgängig machen
+
+1. In `buildingRegistry.ts` beim Eintrag `park_spiral_slide` die Zeile `{ id: 'porcelain', … }` entfernen, dazu den Import von `buildPorcelainSpiralSlide`. Die Beschreibung auf den ersten Satz kürzen. Den `designs`-Block kann man ganz entfernen.
+2. `src/engine/builders/surreal/porcelainSpiralSlide.ts` löschen oder als Studie behalten.
+3. Gespeicherte Rutschen mit `design: 'porcelain'` fallen danach auf den Standard-Builder zurück (`meshBuilder` in `redesigns.ts`), sobald die Bauform unbekannt ist.
+
+## 50. Baumenü: Okulus-Sanktuarium heraus, Säulenrund wird eine Tempel-Bauform
+
+**Datei:** `src/engine/buildingRegistry.ts`.
+- **`oculus_sanctuary`** (Okulus-Sanktuarium) hat jetzt `retired: true`. Es steht nicht mehr im Baumenü, gebaute Sanktuarien bleiben unverändert.
+- **`rib_pyramid`** (Tempel) hat die neue Bauform `rotunda` „Säulenrund“ mit `buildPillarRotunda` aus `templeProposals.ts`, unverändert. Die Beschreibung des Tempels nennt sie jetzt mit.
+- **`pillar_rotunda`** (eigenständiges Säulenrund) hat `retired: true`. Bereits gebaute bleiben unverändert stehen.
+
+**Rückgängig:** die beiden `retired: true` entfernen und den Eintrag `rotunda` aus den Tempel-Bauformen streichen.
+
+**Nachtrag zu §48 und §49: hellere Türme.** Auf Wunsch des Nutzers aufgehellt. Die Kamera sieht die Türme meist von ihrer Schattenseite, deshalb wirkten sie grau.
+- **Neu in `src/engine/builders/buildingBuilders.ts`:** `shadeLiftedPastel(color, lift)`, gleicher Putz wie `pastelMaterial`, dazu ein schwaches Eigenlicht in der eigenen Farbe (`emissive = color`, Stärke `lift`).
+- **Porzellanschnecke** (`porcelainSpiralSlide.ts`): Der Turm nutzt `shadeLiftedPastel(palette.tower, 0.16)`, bei Perlmutt 0,22.
+- **Porzellanwellen** (`porcelainWaveSlides.ts`):
+  - Turm und Starthäuschen nutzen `shadeLiftedPastel(style.wall, 0.16)`, bei Perlmutt 0,22.
+  - Die Wandfarbe ist stärker zu Creme gezogen (`roofTone(roof, 0.5)` statt 0,4).
+- **Geprüft:** bei Tag deutlich heller; in der Dämmerung kein sichtbares Leuchten.
+- **Rückgängig:** an beiden Stellen wieder `pastelMaterial(…)`, bei den Porzellanwellen wieder `roofTone(p.roof, 0.4)`.
+
+**Nachtrag 2 zu §48 und §49: Rutschen enden über dem Wasser.** Auf Wunsch des Nutzers: Die Bahnen liefen vorher lange flach über der Wiese und endeten kurz hinter dem Beckenrand. Jetzt reicht das Becken weiter unter die Rutsche, und das Ende ragt deutlich über das Wasser.
+- **Porzellanwellen** (`porcelainWaveSlides.ts`):
+  - Becken `POOL` vorher `{ x: 0, z: 0.89, hx: 0.9, hz: 0.52 }`, jetzt `{ x: 0.2, z: 0.7, hx: 0.72, hz: 0.71 }`. Es reicht damit bis unter die letzte Welle und liegt neben dem Treppenfuß.
+  - Bahnende ohne Nachbarbecken bei z 0,86 statt 0,92.
+- **Porzellanschnecke** (`porcelainSpiralSlide.ts`):
+  - Becken vorher `BX 0.06, BZ 0.8, BRX 0.8, BRZ 0.6`, jetzt `BX 0.08, BZ 0.64, BRX 0.78, BRZ 0.76`.
+  - Der Auslauf endet bei `BZ + 0.06` statt `BZ − 0.12`, also etwa in der Beckenmitte.
+  - Das Röhrenende liegt 0,06 über dem Wasser statt 0,1.
+- **Unverändert:** Mit einem Schwimmbecken im Süden laufen die Rutschen wie bisher ins Nachbarbecken.
+- **Rückgängig:** die alten Werte oben wieder eintragen.
+
+## 51. Baumenü: Tempel der Morgenröte heraus
+
+Die Bauform `dawn` („Tempel der Morgenröte“) des Tempels ist nicht mehr im Baumenü wählbar. Zur Auswahl bleiben Sonnenhof, Rippen-Pyramide und Säulenrund. Die Beschreibung des Tempels nennt sie nicht mehr. Bereits gebaute Tempel der Morgenröte bleiben unverändert stehen, `buildDawnTemple` bleibt im Code.
+
+**Rückgängig:** in `buildingRegistry.ts` beim Eintrag `dawn` das `hidden: true` entfernen und den Namen wieder in die Beschreibung aufnehmen.
+
+## 52. Neuer Soundtrack „The Fold“ (kein Grafikthema, aber zum Rückgängigmachen notiert)
+
+**Dateien:**
+- neu: `src/engine/foldScore.ts`
+- `src/engine/AudioManager.ts`: Schalter `MUSIC_STYLE`, Tape-Wobble
+
+**Stück:**
+- 72 bpm, D-Dur, keine Drums, live im Browser synthetisiert, ohne Audiodateien.
+- Ein Zyklus dauert etwa 2:40 Minuten und wiederholt sich dann:
+  1. Intro: Flächen und Klavier
+  2. Hook A
+  3. Antwort B
+  4. Hook A noch einmal, mit leiser Terz-Begleitung im E-Piano
+  5. ruhige Atempause nur mit Flächen
+- Harmonien A: Dmaj9 · F♯m7 · Gmaj7 · Asus4 · Bm11 · F♯m7 · Gmaj7 · A7sus4
+- Harmonien B: Gmaj7 · A6/9 · F♯m7 · Bm11 · Em9 · F♯m7 · Gmaj7 · Asus4
+
+**Klänge:**
+- Juno-artige Flächen: zwei um ±7 Cent verstimmte Sägezähne je Ton, Tiefpass, langsamer Stereo-Chorus
+- weicher Sinus-Bass
+- Vintage-E-Piano: FM mit Verhältnis 1, gebrochene Akkorde, leichtes Tremolo
+- Glocken-Lead: FM mit Verhältnis 3,5 und leiser Oktave, punktiertes Achtel-Echo, spätes Vibrato
+- eigener dunkler Hall von 5,2 s
+- Tape-Wobble des Musikkanals für diesen Stil: 0,32 Hz, etwa ±5 Cent; vorher 0,15 Hz und unter 1 Cent
+
+**Abends** (Tageszeit gegen Nacht): Die Flächen werden dunkler gefiltert, Glocke und Klavier leiser. Spät abends spielt der wiederholte Hook eine Oktave tiefer.
+
+**Geprüft:**
+- Offline-Rendering über 165 s: Spitze 0,28, keine ungültigen Werte. RMS: Intro 0,047, Hooks 0,063, Atempause 0,032.
+- Im Spiel läuft die Musik ohne Konsolenfehler.
+
+**Umschalter:** Im Lautstärke-Fenster gibt es die Zeile „Stück“ mit den Optionen „The Fold“ und „Klassisch“. Sie blendet ohne Neuladen um und wird in `dreamcore_audio_prefs_v1` als `musicStyle` gespeichert.
+- „Klassisch“ spielt die alten Flächen in D-Lydisch, die Dreitonmotive und den alten Tape-Wobble (`ORIGINAL_TAPE_RATE`, `ORIGINAL_TAPE_DEPTH`) unverändert.
+- „The Fold“ beginnt beim Zurückschalten wieder mit dem Intro.
+- Voreinstellung ist `DEFAULT_MUSIC_STYLE = 'fold'` in `AudioManager.ts`.
+
+**Rückgängig:** Bei der Voreinstellung `DEFAULT_MUSIC_STYLE` reicht es, `'original'` einzutragen.
+
+## 53. Surreal-Test-Schalter entfernt
+
+**Dateien:**
+- `src/engine/surrealFlag.ts`: neue Konstante `SURREAL_ALWAYS_ON = true`. `setSurrealFlag` lässt den Schalter damit immer an.
+- `src/components/HudOverlay.vue`: Die Zeile „Gebäude-Redesign · Surreal-Test / Original“ unter „Grafik & Anzeige“ ist entfernt.
+- `src/App.vue`: Ältere Spielstände, in denen der Schalter auf „Original“ stand, zeigen jetzt ebenfalls den surrealen Look.
+- `src/engine/buildingRegistry.ts`: In der Beschreibung des Bahnhofs ist „Im Surreal-Test“ gestrichen.
+
+**Originale:** Nichts ist gelöscht. Die Original-Builder, Paletten und `ORIGINAL_*`-Werte stehen unverändert im Code, ebenso die `REDESIGNS` in `redesigns.ts` und alle Abfragen von `surrealMode()`. Sie werden nur nicht mehr erreicht. Das Verschieben in eigene Legacy-Dateien steht noch aus.
+
+**Rückgängig:**
+1. In `surrealFlag.ts` `SURREAL_ALWAYS_ON = false` setzen.
+2. In `HudOverlay.vue` unter „Grafik & Anzeige“ vor „Leistungsdaten“ wieder einfügen:
+```html
+<div class="toggle-row">
+  <span>Gebäude-Redesign</span>
+  <button type="button" class="pill-toggle" :class="{ on: graphicsOptions.surrealRedesign }"
+    aria-label="Gebäude-Redesign" :aria-pressed="graphicsOptions.surrealRedesign"
+    @click="emit('update-graphics', 'surrealRedesign', !graphicsOptions.surrealRedesign)">
+    {{ graphicsOptions.surrealRedesign ? 'Surreal-Test' : 'Original' }}
+  </button>
+</div>
+```
+
+## 54. Original-Bauwerke in Legacy-Dateien verschoben
+
+Der surreale Look ist seit §53 der Standard. Jetzt liegen die ganzen Original-Bauwerke aus dem alten „Original“-Modus in eigenen Dateien unter `src/engine/builders/legacy/`. Sie sind nicht mehr registriert und werden deshalb auch nicht mit ausgeliefert. Am heutigen Look ändert sich nichts.
+
+| Bauwerk | Originaler Builder (jetzt Legacy) | Standard-Builder |
+|---|---|---|
+| Karussell (`park_carousel`, auch Bauform „Karussell“) | `ORIGINAL_buildParkCarousel` in `legacy/originalParkCarousel.ts` | `buildBuiltCarousel` |
+| Kettenkarussell (`park_swing_ride`, auch Bauform „Kettenkarussell“) | `buildSwingRide` in `legacy/originalFlatRides.ts` | `buildBuiltSwingRide` |
+| Teetassen (`park_teacups`, auch Bauform „Teetassen“) | `buildTeacups` in `legacy/originalFlatRides.ts` | `buildBuiltTeacups` |
+| Wassersäule mit Wolke (`water_column`) | `ORIGINAL_buildWaterColumnMesh` in `legacy/originalWaterColumn.ts` | `buildPlainWaterColumn` |
+| Achterbahn ohne gewählte Bauform | `buildBuiltCoaster` (bleibt als Bauform „Turmbahn“) | `buildSurrealCoaster` |
+| Kapelle ohne gewählte Bauform | `buildDreamChapel` (bleibt als Bauform „Klassische Kapelle“) | `buildSurrealChapel` |
+
+**Weitere Änderungen:**
+- `REDESIGNS` in `redesigns.ts` ist leer. Ein Kommentar dort nennt die frühere Zuordnung.
+- `flatRideBuilders.ts` enthält nur noch den gemeinsamen Fahrzyklus `rideCycle`.
+- Damit die Legacy-Datei sie nutzen kann, werden aus `parkBuilders.ts` jetzt `lacquer`, `cylinder`, `glow`, `beam` und `setMotion` exportiert.
+- Aus `liminalBuilders.ts` wird jetzt `waterColumn` exportiert.
+
+**Noch nicht verschoben:** einzelne Farbwerte (`ORIGINAL_*`) und eingebaute Code-Zweige mit `surrealMode()`/`calm` in Häusern, Läden, Penthouse, Bahnhof, Gleisen, Toren, Sprungturm, Rutschen und Portalbahn. Sie sind abgeschaltet, aber im Code erhalten.
+
+**Rückgängig:** Die Legacy-Builder wieder importieren und in `buildingRegistry.ts` als `buildMesh` der Typen bzw. Bauform `classic` eintragen. Oder sie mit der alten Zuordnung wieder in `REDESIGNS` aufnehmen und `SURREAL_ALWAYS_ON = false` setzen.

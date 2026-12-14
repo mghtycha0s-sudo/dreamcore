@@ -4,10 +4,26 @@ import {
   COURT_RADIUS, COURT_RIM_RADIUS, COURT_RIM_Y, COURT_WATER_Y, SUN_HEIGHT, SUN_RADIUS, courtSun, courtWater
 } from '../shaders/sunCourt';
 import { pastelMaterial, sharedLampMaterial, sharedWindowMaterial, StaticGeometryBatcher } from './buildingBuilders';
-import { moonPalette } from './moonHouse';
 import { moonBrass, stationCream, stationRose } from './stationArchitecture';
 
 type Point = [number, number, number];
+
+// Keep the twelve seed slots, alternating warm and cool stone. The existing
+// plaster finish adds a fine pearly rim when material shimmer is enabled.
+const COURT_PALETTES = [
+  { name: 'Elfenbein',   wall: 0xf4e4c9, roof: 0xfff1dc, accent: 0xc3a38e },
+  { name: 'Opal',        wall: 0xbcded8, roof: 0xd8eee7, accent: 0x829fa4 },
+  { name: 'Morgenröte',  wall: 0xf4c6b7, roof: 0xffdfd1, accent: 0xbf8d86 },
+  { name: 'Mondstein',   wall: 0xd1c9e6, roof: 0xe7dff4, accent: 0x9e91b3 },
+  { name: 'Champagner',  wall: 0xefd8ab, roof: 0xfce9c4, accent: 0xbd997a },
+  { name: 'Porzellan',   wall: 0xd5e3ed, roof: 0xe8f2f7, accent: 0x92a2b9 },
+  { name: 'Rosenquarz',  wall: 0xecc5d0, roof: 0xf9dce6, accent: 0xb78b9b },
+  { name: 'Salbei',      wall: 0xc8d7bf, roof: 0xe1ead5, accent: 0x8c9f8d },
+  { name: 'Aprikose',    wall: 0xf2c69f, roof: 0xffdfbf, accent: 0xc18e75 },
+  { name: 'Alabaster',   wall: 0xeeeae3, roof: 0xfaf8f1, accent: 0xb3a7a5 },
+  { name: 'Sandstein',   wall: 0xe1c8b3, roof: 0xf2dfcb, accent: 0xab8b7d },
+  { name: 'Perlmutt',    wall: 0xf1dce0, roof: 0xfcebed, accent: 0xb59ba7 }
+] as const;
 
 /** A rounded canopy with an open centre. The brass dial sits on the plaster,
  * so the changing sky and the inside of the court can be seen through it. */
@@ -34,7 +50,8 @@ function canopy(): THREE.BufferGeometry {
 export function buildSunCourt(seed: number): THREE.Group {
   const root = new THREE.Group();
   const batch = new StaticGeometryBatcher();
-  const { wall, roof, accent } = moonPalette(seed);
+  const count = COURT_PALETTES.length;
+  const { wall, roof, accent } = COURT_PALETTES[((Math.trunc(seed) % count) + count) % count];
   const plaster = pastelMaterial(wall);
   const cap = pastelMaterial(roof);
   const shade = pastelMaterial(accent);

@@ -81,6 +81,24 @@ export function pastelMaterial(color: number): THREE.MeshStandardMaterial {
   return mat;
 }
 
+const liftedCache = new Map<string, THREE.MeshStandardMaterial>();
+/**
+ * Pastel plaster with a faint light of its own colour, so tall walls that the
+ * camera mostly sees from their shaded side stay pale instead of turning grey.
+ */
+export function shadeLiftedPastel(color: number, lift = 0.16): THREE.MeshStandardMaterial {
+  const key = `${color}/${lift}`;
+  let mat = liftedCache.get(key);
+  if (!mat) {
+    mat = withMaterialShimmer(withCloudShadow(new THREE.MeshStandardMaterial({
+      map: getDreamTexture('pastelStucco'), color, roughness: 0.86, metalness: 0,
+      emissive: color, emissiveIntensity: lift
+    })), 'plaster');
+    liftedCache.set(key, mat);
+  }
+  return mat;
+}
+
 const houseWallCache = new Map<string, THREE.MeshStandardMaterial>();
 
 /** Wall plaster of a house (or a shop fused to one), `toCream` paler for upper storeys. */

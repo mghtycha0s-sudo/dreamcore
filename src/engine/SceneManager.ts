@@ -90,6 +90,8 @@ import { InstancedPropManager } from './InstancedPropManager';
 import { AtmosphereParticles } from './AtmosphereParticles';
 import { AmbientMotion } from './AmbientMotion';
 import { DreamerSystem, type DreamerInfo, type DreamerStats } from './Dreamers';
+import { EYE_HEIGHT, WalkCamera } from './WalkCamera';
+import { RIDE_PROFILES, RideSession, boardingSeat } from './rides/rideProfiles';
 import type { RailLine, SeatAnchor } from './seats';
 import { moodLook } from './dreamMoods';
 import { cloudFx } from './shaders/cloudShadow';
@@ -194,6 +196,14 @@ export interface FloatingTooltipData {
   info?: string;
 }
 
+export interface RideInfo {
+  label: string;
+  /** Riding now; otherwise standing close enough to board. */
+  riding: boolean;
+  /** Riding and low enough to step off. */
+  canLeave: boolean;
+}
+
 export interface RenderStats {
   fps: number | null;
   calls: number;
@@ -212,6 +222,15 @@ export interface SceneCallbacks {
   onRailSound?: (cue: RailSound, level: number, pan: number) => void;
   /** The selected Träumer's info card (null when nobody is selected). */
   onDreamerInfo?: (info: DreamerInfo | null) => void;
+  onWalkingChange?: (active: boolean) => void;
+  /** Whose eyes the walk camera looks through (null: walking freely or not at all). */
+  onEyeInfo?: (info: { name: string; activity: string } | null) => void;
+  /** A ride to board nearby, or the ride the player is on (null: neither). */
+  onRideInfo?: (info: RideInfo | null) => void;
+  /** First or third person in the walk (V). */
+  onWalkViewChange?: (thirdPerson: boolean) => void;
+  /** A short note for the player, e.g. why the camera let go of a Träumer. */
+  onNotice?: (text: string) => void;
 }
 
 const MAX_BURST_PARTICLES = 220;
@@ -246,6 +265,18 @@ export class SceneManager {
   private lawnPatterns!: LawnPatterns;
   private scene: THREE.Scene;
   private camera: THREE.OrthographicCamera;
+  private walk: WalkCamera | null = null;
+  /** The ride the player sits in, while walking. */
+  private ride: RideSession | null = null;
+  /** Rideable building the player stands next to in the free walk. */
+  private rideNearby: string | null = null;
+  private rideInfoKey = '';
+  /** Walk camera behind the player's figure instead of in its eyes; kept between walks. */
+  private thirdPerson = false;
+  private playerPhase = 0;
+  private playerFeet = new THREE.Vector3();
+  /** Fog of the current mood before the walk camera thickens it. */
+  private fogBase = 0.006;
   private controls: OrbitControls;
 
   private composer: EffectComposer;
@@ -330,12 +361,13 @@ export class SceneManager {
   private railSoundPosition = new THREE.Vector3();
   private playRailSound = (cue: RailSound, source: THREE.Object3D): void => {
     source.getWorldPosition(this.railSoundPosition);
-    const dx = this.railSoundPosition.x - this.logicalTarget.x;
-    const dz = this.railSoundPosition.z - this.logicalTarget.z;
-    const distance = Math.hypot(dx, dz) * 1.65 / this.camera.zoom;
+    const listener = this.walk?.camera.position ?? this.logicalTarget;
+    const dx = this.railSoundPosition.x - listener.x;
+    const dz = this.railSoundPosition.z - listener.z;
+    const distance = Math.hypot(dx, dz) * (this.walk ? 1 : 1.65 / this.camera.zoom);
     const range = 6;
     if (distance >= range) return;
-    const right = this.camera.matrixWorld.elements;
+    const right = this.renderPass.camera.matrixWorld.elements;
     const pan = THREE.MathUtils.clamp((dx * right[0] + dz * right[2]) / range, -0.8, 0.8);
     this.callbacks.onRailSound?.(cue, (1 - distance / range) ** 2, pan);
   };
@@ -736,6 +768,7 @@ export class SceneManager {
     this.applyAtmosphere();
 
     this.unsubscribeWorld = this.world.subscribe((ev) => {
+      if (this.walk && (ev.worldChanged || ev.terrainChanged || ev.buildingsChanged)) this.endWalk();
       if (ev.worldChanged) {
         this.finishStroke();
         this.cancelHoldGrab();
@@ -801,6 +834,214 @@ export class SceneManager {
   public rotateCameraStep(direction: 1 | -1): void {
     this.pendingYawRemaining += direction * (Math.PI * 0.5);
     this.callbacks.onActionSound?.('rotate');
+  }
+
+  public beginWalk(): boolean {
+    if (this.walk) return true;
+    if (this.stroke || this.draggingBuilding) return false;
+    const walk = new WalkCamera(this.world, this.dreamers, (x, z) => this.groundAt(x, z));
+    const origin = this.dreamers.selectedPosition(this.followPoint) ?? this.logicalTarget;
+    if (!walk.place(origin, this.camera.getWorldDirection(new THREE.Vector3()))) return false;
+    this.enterWalk(walk);
+    return true;
+  }
+
+  /** Looks through the selected Träumer's eyes while it goes about its day. */
+  public beginEyes(): boolean {
+    if (this.walk || this.stroke || this.draggingBuilding) return false;
+    if (!this.dreamers.watchSelected()) return false;
+    const walk = new WalkCamera(this.world, this.dreamers, (x, z) => this.groundAt(x, z));
+    walk.attachEyes(() => this.dreamers.getEyeView());
+    this.enterWalk(walk);
+    this.emitEyeInfo();
+    return true;
+  }
+
+  /** From a Träumer's eyes into the free walk, right where it stands. */
+  public releaseEyes(notice?: string): void {
+    const walk = this.walk;
+    if (!walk?.watching || this.ride) return;
+    this.dreamers.stopWatching(false);
+    if (!walk.releaseEyes(!!notice)) {
+      this.endWalk();
+      return;
+    }
+    this.emitEyeInfo();
+    if (notice) this.callbacks.onNotice?.(notice);
+  }
+
+  private emitEyeInfo(): void {
+    this.callbacks.onEyeInfo?.(this.walk?.watching && !this.ride ? this.dreamers.getWatchedInfo() : null);
+  }
+
+  private enterWalk(walk: WalkCamera): void {
+    walk.setThirdPerson(this.thirdPerson);
+    this.dreamers.showWatched(this.thirdPerson);
+    walk.camera.aspect = this.gradeUniforms.uAspect.value;
+    walk.camera.updateProjectionMatrix();
+    this.cancelHoldGrab();
+    this.selectedBuildingId = this.pendingSelectId = this.hoveredBuildingId = null;
+    this.clearDreamerSelection();
+    this.onPointerLeave();
+    this.pendingYawRemaining = 0;
+    this.setWalkCamera(walk);
+  }
+
+  public endWalk(): void {
+    if (!this.walk) return;
+    const watching = this.walk.watching && !this.ride;
+    this.leaveRideState();
+    this.setWalkCamera(null);
+    if (watching) {
+      // Back in the diorama with the Träumer still picked out, its card open again
+      this.dreamers.stopWatching(true);
+      this.emitEyeInfo();
+      this.emitDreamerInfo();
+    }
+  }
+
+  public lookAround(dx: number, dy: number): void {
+    const scale = 2.4 / Math.max(320, this.container.clientHeight);
+    this.walk?.look(dx * scale, dy * scale);
+  }
+
+  public walkInput(right: number, forward: number): void {
+    this.walk?.stick.set(right, forward);
+  }
+
+  public walkJump(): void {
+    this.walk?.jump();
+  }
+
+  /** V in the walk: first person, or looking on from just behind. */
+  public toggleThirdPerson(): void {
+    this.thirdPerson = !this.thirdPerson;
+    this.walk?.setThirdPerson(this.thirdPerson);
+    this.dreamers.showWatched(this.thirdPerson);
+    this.callbacks.onWalkViewChange?.(this.thirdPerson);
+  }
+
+  /** The player's own figure, seen in third person: on foot or in the ride seat. */
+  private placePlayerFigure(dt: number): void {
+    const walk = this.walk;
+    if (!walk || walk.boomLength < 0.2 || (walk.watching && !this.ride)) {
+      this.dreamers.placePlayer(null);
+      return;
+    }
+    const feet = this.playerFeet;
+    if (this.ride) {
+      const view = this.ride.pose();
+      feet.copy(view.position);
+      feet.y -= this.ride.profile.eyeLift;
+      this.dreamers.placePlayer(feet, view.heading, 0.85);
+      return;
+    }
+    feet.copy(walk.head);
+    feet.y -= EYE_HEIGHT;
+    this.playerPhase = walk.moving ? this.playerPhase + dt * (this.panKeys.has('shift') ? 15 : 9) : 0;
+    this.dreamers.placePlayer(feet, walk.camera.rotation.y + Math.PI, 1.3, walk.moving ? this.playerPhase : -1);
+  }
+
+  /** E in the walk: board the ride nearby, or step off once the seat is low enough. */
+  public toggleRide(): void {
+    const walk = this.walk;
+    if (!walk) return;
+    const ride = this.ride;
+    if (ride) {
+      if (!ride.canLeave()) {
+        this.callbacks.onNotice?.(ride.profile.kind === 'gondola'
+          ? 'Aussteigen geht, sobald die Gondel unten ist. Esc führt jederzeit zum Diorama.'
+          : 'Aussteigen geht, sobald die Fahrt hält. Esc führt jederzeit zum Diorama.');
+        return;
+      }
+      walk.leaveTo(ride.exit);
+      this.leaveRideState();
+      return;
+    }
+    if (walk.watching || !this.rideNearby) return;
+    const id = this.rideNearby;
+    const building = this.world.getData().buildings.find(b => b.id === id);
+    const profile = building && RIDE_PROFILES[building.type];
+    if (!profile) return;
+    const seat = boardingSeat(this.dreamers.seatsOf(id), profile.kind, s => this.dreamers.isSeatTaken(s));
+    if (!seat) {
+      this.callbacks.onNotice?.(profile.kind === 'gondola' ? 'Alle Gondeln sind gerade besetzt.' : 'Gerade ist kein Platz frei.');
+      return;
+    }
+    // Look out of the side of the cabin the player already faces
+    const face = seat.face.clone().transformDirection(seat.object.matrixWorld);
+    const look = walk.camera.getWorldDirection(new THREE.Vector3());
+    const facing = face.x * look.x + face.z * look.z >= 0 ? 1 : -1;
+    const session = new RideSession(id, profile, seat, facing, walk.head.clone(), walk.camera.rotation.y);
+    this.ride = session;
+    this.dreamers.reserveSeat(seat);
+    walk.attachEyes(() => session.pose(), true);
+    this.rideNearby = null;
+    this.emitRideInfo();
+  }
+
+  private leaveRideState(): void {
+    if (!this.ride) return;
+    this.ride = null;
+    this.dreamers.reserveSeat(null);
+    this.emitRideInfo();
+  }
+
+  /** Looks for a rideable building beside the player in the free walk. */
+  private findRideNearby(): string | null {
+    const walk = this.walk;
+    if (!walk || walk.watching) return null;
+    const p = walk.head;
+    let best: string | null = null, bestDist = 2.4 * 2.4;
+    for (const b of this.world.getData().buildings) {
+      const profile = RIDE_PROFILES[b.type];
+      if (!profile) continue;
+      // Any seat of the ride marks where to stand; the lowest one for a wheel
+      const seat = boardingSeat(this.dreamers.seatsOf(b.id), profile.kind === 'gondola' ? 'gondola' : 'rotor', () => false);
+      if (!seat) continue;
+      const at = seat.object.getWorldPosition(this.followPoint);
+      const dist = (at.x - p.x) ** 2 + (at.z - p.z) ** 2;
+      if (dist < bestDist && Math.abs(at.y - p.y) < 1.2) {
+        bestDist = dist;
+        best = b.id;
+      }
+    }
+    return best;
+  }
+
+  private emitRideInfo(): void {
+    const ride = this.ride;
+    let info: RideInfo | null = null;
+    if (ride) info = { label: ride.profile.label, riding: true, canLeave: ride.canLeave() };
+    else if (this.rideNearby && this.walk && !this.walk.watching) {
+      const type = this.world.getData().buildings.find(b => b.id === this.rideNearby)?.type;
+      const profile = type ? RIDE_PROFILES[type] : undefined;
+      if (profile) info = { label: profile.label, riding: false, canLeave: false };
+    }
+    const key = info ? `${info.label}|${info.riding}|${info.canLeave}` : '';
+    if (key === this.rideInfoKey) return;
+    this.rideInfoKey = key;
+    this.callbacks.onRideInfo?.(info);
+  }
+
+  private setWalkCamera(walk: WalkCamera | null): void {
+    this.walk = walk;
+    this.panKeys.clear();
+    this.controls.enabled = !walk;
+    this.renderPass.camera = walk?.camera ?? this.camera;
+    // These passes reconstruct depth or mirror the original orthographic camera.
+    // Keep the material contact shade, water's sky reflection and colour passes.
+    this.mistPass.enabled = !walk && this.graphicsOptions.extendedMist;
+    this.gtaoPass.enabled = !walk && this.graphicsOptions.contactShadows;
+    this.waterUniforms.uReflectionActive.value = false;
+    this.reflection.invalidate();
+    if (walk) this.terrainUniforms.uGridOpacity.value = 0;
+    else this.setGridMode(this.gridMode);
+    this.applyAtmosphere();
+    this.rideNearby = null;
+    this.emitRideInfo();
+    if (!walk) this.dreamers.placePlayer(null);
+    this.callbacks.onWalkingChange?.(!!walk);
   }
 
   public setDreamerFollow(on: boolean): void {
@@ -1009,7 +1250,7 @@ export class SceneManager {
     try {
       this.updateBuildingDrawMatrices();
       this.renderer.shadowMap.needsUpdate = true; // exact shadows for the picture
-      this.reflection.render(this.renderer, this.scene, this.camera, this.clock.elapsedTime, true);
+      if (!this.walk) this.reflection.render(this.renderer, this.scene, this.camera, this.clock.elapsedTime, true);
       this.renderComposedScene();
       return this.renderer.domElement.toDataURL('image/png');
     } finally {
@@ -1332,6 +1573,26 @@ export class SceneManager {
 
   private onKeyDown = (e: KeyboardEvent): void => {
     const key = e.key.toLowerCase();
+    if (this.walk) {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      if (key === 'escape') {
+        this.endWalk();
+        e.preventDefault();
+      } else if (key === ' ') {
+        if (!e.repeat) this.walkJump();
+        e.preventDefault();
+      } else if (key === 'e') {
+        if (!e.repeat) this.toggleRide();
+        e.preventDefault();
+      } else if (key === 'v') {
+        if (!e.repeat) this.toggleThirdPerson();
+        e.preventDefault();
+      } else if (KEYBOARD_PAN_KEYS.has(key) || key.startsWith('arrow') || key === 'shift') {
+        this.panKeys.add(key);
+        e.preventDefault();
+      }
+      return;
+    }
     const focused = document.activeElement;
     if (KEYBOARD_PAN_KEYS.has(key)) {
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing ||
@@ -1366,6 +1627,7 @@ export class SceneManager {
   private clearPanKeys = (): void => {
     this.finishStroke();
     this.panKeys.clear();
+    this.walk?.stick.set(0, 0);
   };
 
   private onVisibilityChange = (): void => {
@@ -1593,6 +1855,7 @@ export class SceneManager {
   }
 
   private onPointerMove = (e: PointerEvent): void => {
+    if (this.walk) return;
     if (this.stroke && this.stroke.pointerId !== e.pointerId) return;
     this.updatePointerNdc(e);
     if (this.holdGrab && this.pointerDistance(e) > HOLD_MOVE_TOLERANCE) {
@@ -1648,6 +1911,7 @@ export class SceneManager {
   }
 
   private onPointerDown = (e: PointerEvent): void => {
+    if (this.walk) return;
     this.updatePointerNdc(e);
     this.pointerDownPos = { x: e.clientX, y: e.clientY, button: e.button };
 
@@ -1740,6 +2004,7 @@ export class SceneManager {
   }
 
   private onPointerUp = (e: PointerEvent): void => {
+    if (this.walk) return;
     this.cancelHoldGrab();
     if (this.stroke) {
       if (this.stroke.pointerId === e.pointerId && e.button === 0) {
@@ -1902,6 +2167,7 @@ export class SceneManager {
   }
 
   private updateHoverAndPreview(): void {
+    if (this.walk) return;
     // 1. Selection & Drag-to-Move Mode (activeTool === null)
     if (this.activeTool === null) {
       this.ghostRoot.visible = false;
@@ -2678,7 +2944,8 @@ export class SceneManager {
     this.hemiLight.groundColor.copy(look.hemiGround);
     this.hemiLight.intensity = look.hemiIntensity;
     this.fog.color.copy(look.fogColor);
-    this.fog.density = look.fogDensity;
+    this.fogBase = look.fogDensity;
+    this.fog.density = look.fogDensity * (this.walk ? 15 : 1);
     this.renderer.toneMappingExposure = look.exposure;
 
     sharedWindowMaterial.emissiveIntensity = look.glow * 2.6;
@@ -2745,7 +3012,7 @@ export class SceneManager {
     const lightRight = new THREE.Vector3().crossVectors(lightForward, lightUp).normalize();
     const lightOrthoUp = new THREE.Vector3().crossVectors(lightRight, lightForward).normalize();
 
-    const targetCenter = this.logicalTarget.clone();
+    const targetCenter = this.walk?.camera.position ?? this.logicalTarget;
     const lx = Math.round(targetCenter.dot(lightRight) / shadowTexel) * shadowTexel;
     const ly = Math.round(targetCenter.dot(lightOrthoUp) / shadowTexel) * shadowTexel;
     const lz = targetCenter.dot(lightForward);
@@ -2827,13 +3094,14 @@ export class SceneManager {
     const range = 4.5;
     let nearest = range;
     let pan = 0;
-    const right = this.camera.matrixWorld.elements;
+    const right = this.renderPass.camera.matrixWorld.elements;
+    const listener = this.walk?.camera.position ?? this.logicalTarget;
     for (const building of this.world.getData().buildings) {
       if (building.type !== 'vending_machine') continue;
       const { x, z } = gridToWorldCenter(building.gridX, building.gridZ);
-      const dx = x - this.logicalTarget.x;
-      const dz = z - this.logicalTarget.z;
-      const distance = Math.hypot(dx, dz) * 1.65 / this.camera.zoom;
+      const dx = x - listener.x;
+      const dz = z - listener.z;
+      const distance = Math.hypot(dx, dz) * (this.walk ? 1 : 1.65 / this.camera.zoom);
       if (distance >= nearest) continue;
       nearest = distance;
       pan = THREE.MathUtils.clamp((dx * right[0] + dz * right[2]) / range, -0.8, 0.8);
@@ -2850,12 +3118,17 @@ export class SceneManager {
       : 0;
   }
 
-  private animate = (): void => {
-    this.animFrameId = requestAnimationFrame(this.animate);
-
-    const frameSeconds = this.clock.getDelta();
-    const dt = Math.min(0.05, frameSeconds);
-    const elapsed = this.clock.elapsedTime;
+  private updateCamera(dt: number): boolean {
+    if (this.walk) {
+      // Walking keys take over from the watched Träumer
+      if (this.walk.watching && !this.ride && (this.walk.stick.lengthSq() > 0.04 ||
+          this.panKeys.has('w') || this.panKeys.has('a') || this.panKeys.has('s') || this.panKeys.has('d'))) {
+        this.releaseEyes();
+      }
+      this.walk.update(dt, this.panKeys);
+      this.walk.camera.updateMatrixWorld();
+      return false;
+    }
 
     if (this.hasLogicalCamState) {
       this.camera.position.copy(this.logicalCamPos);
@@ -2886,6 +3159,16 @@ export class SceneManager {
 
     this.logicalCamPos.copy(this.camera.position);
     this.logicalTarget.copy(this.controls.target);
+    return panned;
+  }
+
+  private animate = (): void => {
+    this.animFrameId = requestAnimationFrame(this.animate);
+
+    const frameSeconds = this.clock.getDelta();
+    const dt = Math.min(0.05, frameSeconds);
+    const elapsed = this.clock.elapsedTime;
+    const panned = this.updateCamera(dt);
     this.applyCameraAndShadowTexelSnapping();
     this.updateVendingAudio(elapsed);
 
@@ -2923,7 +3206,7 @@ export class SceneManager {
     this.terrainUniforms.uWindTime.value = this.lawnWindClock;
     this.terrainUniforms.uWindStrength.value = wind;
     // Orthographic zoom controls apparent size regardless of camera distance or device DPR.
-    this.terrainUniforms.uMeadowDetail.value = THREE.MathUtils.smoothstep(this.camera.zoom, 1.35, 3.15);
+    this.terrainUniforms.uMeadowDetail.value = this.walk ? 1 : THREE.MathUtils.smoothstep(this.camera.zoom, 1.35, 3.15);
     this.waterUniforms.uTime.value = elapsed;
     if (waterLightFx.uWaterLight.value) {
       waterLightFx.uWaterLightTime.value = this.cloudClock * 0.55;
@@ -2975,9 +3258,25 @@ export class SceneManager {
     this.atmosphere.update(elapsed, wind);
     this.ambient.update(elapsed);
     this.dreamers.update(dt, elapsed);
+    if (this.walk?.watching) {
+      // After the Träumer has moved and been drawn, so the eyes ride exactly with its seat
+      if (this.walk.followEyes(dt)) this.walk.camera.updateMatrixWorld();
+      else this.releaseEyes(`${this.dreamers.getWatchedInfo()?.name ?? 'Der Träumer'} ist hineingegangen. Du gehst allein weiter.`);
+    }
+    if (this.walk) {
+      this.placePlayerFigure(dt);
+      // The walk's close haze thins out high up, so the wheel's top shows the whole island
+      const high = this.ride ? THREE.MathUtils.smoothstep(this.walk.head.y, 0.8, 3.4) : 0;
+      this.fog.density = this.fogBase * (15 - 11.5 * high);
+    }
     if (elapsed >= this.nextDreamerInfo) {
       this.nextDreamerInfo = elapsed + 0.3;
       if (this.dreamers.hasSelection()) this.emitDreamerInfo();
+      if (this.walk?.watching && !this.ride) this.emitEyeInfo();
+      if (this.walk) {
+        this.rideNearby = this.ride ? null : this.findRideNearby();
+        this.emitRideInfo();
+      }
       // Träumer walk in and out from under a resting pointer
       if (this.activeTool === null && this.hasPointer && !this.draggingBuilding) this.updateHoverAndPreview();
     }
@@ -2990,7 +3289,7 @@ export class SceneManager {
     this.updateBuildingDrawMatrices();
     this.updateSunShadowMap(elapsed);
     this.renderer.info.reset();
-    this.reflection.render(this.renderer, this.scene, this.camera, elapsed);
+    if (!this.walk) this.reflection.render(this.renderer, this.scene, this.camera, elapsed);
     this.lastRenderStats.reflectionCalls = this.renderer.info.render.calls;
     this.renderComposedScene();
     this.lastRenderStats.calls = this.renderer.info.render.calls;
@@ -3031,6 +3330,10 @@ export class SceneManager {
     this.camera.top = ISO_FRUSTUM_HALF_H;
     this.camera.bottom = -ISO_FRUSTUM_HALF_H;
     this.camera.updateProjectionMatrix();
+    if (this.walk) {
+      this.walk.camera.aspect = aspect;
+      this.walk.camera.updateProjectionMatrix();
+    }
 
     const pixelRatio = Math.min(window.devicePixelRatio, 2);
     if (this.renderer.getPixelRatio() !== pixelRatio) {

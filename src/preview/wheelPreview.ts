@@ -9,6 +9,7 @@ import { buildLightFerrisWheel, buildLightGrandFerrisWheel, buildLightWheelWithS
 import { buildArchLightWheel, buildBuiltFerrisWheel, buildBuiltGrandFerrisWheel, buildWatersideLightWheel, buildWatersideWheel } from '../engine/builders/surreal/builtFerrisWheel';
 import { buildSurrealFerrisWheel, buildSurrealGrandFerrisWheel } from '../engine/builders/surreal/surrealFerrisWheel';
 import { buildBlossomWheel } from '../engine/builders/surreal/blossomWheel';
+import { buildReturnWheel, returnWheelColors } from '../engine/builders/surreal/returnWheel';
 
 /*
  * Riesenrad-Vorschau (dev page `riesenrad-vorschau.html`): every wheel design
@@ -44,6 +45,11 @@ const blossom: Model = {
   colors: ['Lachs', 'Pfirsich', 'Rosa', 'Perlmutt'],
   build: buildBlossomWheel
 };
+const returnWheel: Model = {
+  name: 'Saturnrad', note: 'Ein offener Perlmuttring über den Arkaden. Ein Lichtpunkt umkreist die schwebende Perle.',
+  colors: returnWheelColors,
+  build: buildReturnWheel
+};
 const MODELS: Model[] = [
   {
     name: 'Original', note: 'Im Spiel: das ursprüngliche Riesenrad.', colors: ['Rosa/Flieder', 'Flieder/Blau', 'Mint/Pfirsich'],
@@ -70,6 +76,7 @@ const MODELS: Model[] = [
   waterside,
   watersideLight,
   archLight,
+  returnWheel,
 ];
 
 const stage = document.getElementById('stage')!;
@@ -209,7 +216,8 @@ function renderPanel(): void {
     ['Alle zeigen', state.focus < 0, () => { frameAll(); renderPanel(); }]
   ]);
 
-  const order = [archLight, blossom, waterside, watersideLight, ...MODELS.filter(model => ![archLight, blossom, waterside, watersideLight].includes(model))];
+  const featured = [returnWheel, archLight, blossom, waterside, watersideLight];
+  const order = [...featured, ...MODELS.filter(model => !featured.includes(model))];
   order.forEach(model => {
     const i = MODELS.indexOf(model);
     const card = document.createElement('div');
@@ -250,6 +258,7 @@ MODELS.forEach((_, i) => rebuild(i));
 setLight();
 function openView(): void {
   if (location.hash === '#bluetenrad') frame(MODELS.indexOf(blossom));
+  else if (location.hash === '#saturnrad' || location.hash === '#wiederkehr') frame(MODELS.indexOf(returnWheel));
   else if (location.hash === '#ufer') frame(MODELS.indexOf(waterside));
   else if (location.hash === '#ufer-leicht') frame(MODELS.indexOf(watersideLight));
   else if (location.hash === '#bogen-leicht') frame(MODELS.indexOf(archLight));

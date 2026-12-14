@@ -1,12 +1,5 @@
 import type { BuildingDefinition } from './buildingRegistry';
 import { setSurrealFlag, surrealMode } from './surrealFlag';
-import { buildBuiltCarousel } from './builders/surreal/builtCarousel';
-import { buildSurrealChapel } from './builders/surreal/surrealChapel';
-import { buildSurrealCoaster } from './builders/surreal/surrealCoaster';
-import { buildPlainWaterColumn } from './builders/liminalBuilders';
-import { buildBuiltTeacups } from './builders/surreal/builtTeacups';
-import { buildBuiltSwingRide } from './builders/surreal/builtSwingRide';
-
 /*
  * Non-destructive A/B preview: in "Surreal-Test" mode a few building types are
  * drawn by alternative builders. Only the 3D look changes; types, positions,
@@ -16,19 +9,13 @@ import { buildBuiltSwingRide } from './builders/surreal/builtSwingRide';
 
 type BuildMesh = BuildingDefinition['buildMesh'];
 
-const REDESIGNS: Record<string, BuildMesh> = {
-  park_coaster: buildSurrealCoaster,
-  // Built like the houses; the mystical versions stay in surrealCarousel/-Teacups/-SwingRide.ts
-  park_carousel: buildBuiltCarousel,
-  dream_chapel: buildSurrealChapel,
-  // The water column without its cloud (the lighthouse is its own building now)
-  water_column: buildPlainWaterColumn,
-  // Riesenrad: the original in both views (user's choice). Blütenrad and Ufer-Rad
-  // are their own buildings. Studies kept as files: "Lichterrad" (lightFerrisWheel.ts),
-  // "Laternenrad" (lanternWheel.ts), "Bogenrad" (builtFerrisWheel.ts), "Mondrad" (surrealFerrisWheel.ts)
-  park_teacups: buildBuiltTeacups,
-  park_swing_ride: buildBuiltSwingRide
-};
+// Empty since the Surreal-Test toggle was retired (2026-12-13): the surreal
+// builders are now each type's own buildMesh in buildingRegistry.ts. Before:
+// park_coaster → buildSurrealCoaster, park_carousel → buildBuiltCarousel,
+// dream_chapel → buildSurrealChapel, water_column → buildPlainWaterColumn,
+// park_teacups → buildBuiltTeacups, park_swing_ride → buildBuiltSwingRide.
+// The original builders are in builders/legacy/ (see docs/optik-aenderungen.md §54).
+const REDESIGNS: Record<string, BuildMesh> = {};
 
 export { surrealMode } from './surrealFlag';
 

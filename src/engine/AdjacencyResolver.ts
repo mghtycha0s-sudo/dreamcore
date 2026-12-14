@@ -82,6 +82,13 @@ export interface AdjacencyContext {
   roofGarden?: boolean;
   /** One north-west owner draws the lantern or garden for a level roof. */
   sharedRoof?: { width: number; depth: number; owner: boolean };
+  /**
+   * Role of this roof in a building of several heights. `overlooked`: a taller
+   * part of the building looks onto it, so it is a terrace. `bench`: side of a
+   * taller wall to sit against, or -1. `lead`: the one module of this level
+   * roof that carries its skylight.
+   */
+  stepRoof?: { overlooked: boolean; bench: number; lead: boolean };
   /** Diagonal offsets of free inner L-corners this module plants a tree in. */
   cornerGardens?: [number, number][];
   /** Exposed upper-storey edges that carry a balcony, indexed by storey. */
@@ -111,6 +118,8 @@ export interface AdjacencyContext {
   penthouse?: boolean;
   /** The penthouse sits on a shop: a roof winter garden with café tables instead of a pool. */
   penthouseOnShop?: boolean;
+  /** First unit of a joined group of house penthouses: furnishes the shared flat (Surreal-Test). */
+  penthouseLead?: boolean;
   /** Doors that join a shop to a glass hall at the same physical height. */
   retailPassages?: number[];
   shopVariants?: readonly (ShopVariant | null)[];
@@ -590,6 +599,36 @@ export class AdjacencyResolver {
       ctx.sections = sections;
     }
 
+    // Joined penthouses on houses form one flat with one shared roof. The first
+    // unit in reading order leads it: only that one furnishes the flat.
+    const flats = new Map<string, { x: number; z: number; floor: number; joined: number; ctx: AdjacencyContext }>();
+    for (const { b } of modules) {
+      for (const section of this.contexts.get(b.id)!.sections ?? []) {
+        if (!section.context.penthouse || section.context.penthouseOnShop) continue;
+        const floor = levelOf(b.gridX, b.gridZ) + section.offset;
+        flats.set(`${b.gridX},${b.gridZ},${floor}`, {
+          x: b.gridX, z: b.gridZ, floor, joined: section.context.joinedStoreys?.[0] ?? 0, ctx: section.context
+        });
+      }
+    }
+    const visited = new Set<string>();
+    for (const [key, first] of [...flats].sort(([, a], [, b]) => a.z - b.z || a.x - b.x)) {
+      if (visited.has(key)) continue;
+      first.ctx.penthouseLead = true;
+      visited.add(key);
+      const open = [first];
+      for (let flat = open.pop(); flat; flat = open.pop()) {
+        for (const [side, [dx, dz]] of sides.entries()) {
+          if (!(flat.joined & (1 << side))) continue;
+          const next = `${flat.x + dx},${flat.z + dz},${flat.floor}`;
+          const other = flats.get(next);
+          if (!other || visited.has(next)) continue;
+          visited.add(next);
+          open.push(other);
+        }
+      }
+    }
+
     // Visit potential intersections in reading order. Four distinct owners also
     // handles rotated rectangular footprints meeting at the same vertex.
     tiles.sort((a, b) => (a.b.gridZ + a.d) - (b.b.gridZ + b.d) || (a.b.gridX + a.w) - (b.b.gridX + b.w));
@@ -728,6 +767,46 @@ export class AdjacencyResolver {
       }
       quad.forEach(q => gardenUsed.add(q.id));
       gardens.add(b.id);
+    }
+
+    // A building of several modules gets one focal point per level roof
+    // instead of one per module, also around a courtyard. Level roofs are
+    // taken in reading order. The Mondarkaden keep their own centre.
+    const tops = new Set(group.map(top));
+    if (shared && type === 'pastel_house' && group.length > 1 && !moonRow) {
+      const highest = Math.max(...tops);
+      const neighbour = (b: PlacedBuilding, dx: number, dz: number) => byCell.get(key(b.gridX + dx, b.gridZ + dz));
+      // Sides where a taller module of the building rises beside this roof.
+      const tallerSides = (b: PlacedBuilding) => sides.flatMap(([dx, dz], i) => {
+        const n = neighbour(b, dx, dz);
+        return n && top(n) > top(b) && levelOf(n.gridX, n.gridZ) < top(b) ? [i] : [];
+      });
+      const seen = new Set<string>();
+      for (const first of [...group].sort((a, b) => a.gridZ - b.gridZ || a.gridX - b.gridX)) {
+        if (seen.has(first.id) || gardenUsed.has(first.id)) continue;
+        seen.add(first.id);
+        const level = [first];
+        for (let i = 0; i < level.length; i++) {
+          for (const [dx, dz] of sides) {
+            const n = neighbour(level[i], dx, dz);
+            if (!n || seen.has(n.id) || gardenUsed.has(n.id) || top(n) !== top(first)) continue;
+            seen.add(n.id);
+            level.push(n);
+          }
+        }
+        // The focal point sits nearest the middle of the level roof; ties keep reading order.
+        const mx = level.reduce((sum, b) => sum + b.gridX, 0) / level.length;
+        const mz = level.reduce((sum, b) => sum + b.gridZ, 0) / level.length;
+        const lead = [...level].sort((a, b) => a.gridZ - b.gridZ || a.gridX - b.gridX)
+          .filter(b => !tallerSides(b).length)
+          .reduce<PlacedBuilding | undefined>((best, b) => !best ||
+            Math.hypot(b.gridX - mx, b.gridZ - mz) < Math.hypot(best.gridX - mx, best.gridZ - mz) - 1e-6 ? b : best, undefined);
+        for (const b of level) {
+          this.contexts.get(b.id)!.stepRoof = {
+            overlooked: top(b) < highest, bench: tallerSides(b)[0] ?? -1, lead: b === lead
+          };
+        }
+      }
     }
 
     const cornerUsed = new Set<string>();

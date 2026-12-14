@@ -12,6 +12,26 @@ Die Stadt soll an einen mediterranen Ferienort erinnern, den man aus einem Traum
 - **Farben.** Als Ausgangspunkt für die Materialfarben dienen Kalkweiß `#F6E6D1`, Aprikose `#F3C6AB`, Altrosa `#CF9FA3` und Salbei `#BFCAB2`. Pro Baukörper einen Hauptton und einen Akzent wählen. Für Glas blasses Aquamarin, für wenige Metallkanten warmes Roségold verwenden. Die Goldene Stunde liefert die zusätzliche Wärme.
 - **Licht.** Tiefe Öffnungen tagsüber durch Schatten lesbar machen. Abends Licht aus einzelnen Innenräumen, Laternen und Glasfugen treten lassen. Die Dachkonturen bleiben auch bei aktivem Bloom erkennbar. Riesenrad, Pyramide, Bogen, Tür ins Nichts, Brücken, Wassersäulen und Glasgalerien behalten ihre Rolle als Orientierungspunkte.
 
+## Saturnrad · Eine Runde durch den Traum
+
+„Von ganz oben glaubte ich, mein Zuhause zu sehen. Doch als ich wieder unten war, hatte ich vergessen, wo es lag.“
+
+Über den Arkaden halten zwei geschwungene Stützen einen Ring ohne Speichen. Die Gondeln kreisen um eine schwebende Perle. Bei jeder vollen Umdrehung des Rades wandert ein kleiner Lichtpunkt zweimal um die Perle. So greift das Rad das Motiv der [Wiederkehr](../Lore.md#offener-vorschlag--saturn-und-die-wiederkehr) auf.
+
+Im Vergnügungspark ist das Rad unter „Riesenrad“ (3 × 2, zehn Gondeln) und „Großes Riesenrad“ (4 × 3, sechzehn Gondeln) als eigene Bauform `return` wählbar. Erneutes Anklicken im Auswahlmodus wechselt zwischen Perlmutt, Seeglas, Morgenrot, Mondstein und Dämmerblau. [returnWheel.ts](../../src/engine/builders/surreal/returnWheel.ts) baut beide Größen. Die lokale Vorschau öffnet sich über `riesenrad-vorschau.html#saturnrad`.
+
+## Traumkapelle · Die lautlose Glocke
+
+Im Vergleich [bei Tag](kapellen-tag.jpg) und [in der Dämmerung](kapellen-daemmerung.jpg) steht links die Kapelle der Stille und rechts die Opalkapelle. Ihre Glocken schwingen ohne Klöppel. Bei der Opalkapelle bleibt das Buntglas auf die kleinere Fensterrose über dem Eingang beschränkt. Seitlich und [zur Gartenseite](opalkapelle-rueckseite.jpg) fällt das Licht durch Opalglas. Die Kapelle der Stille hat zwei Fensterrosen, farbige Bogenfenster und ein Glasband über dem Gewölbe.
+
+Beide Bauformen von `dream_chapel` belegen 2 × 3 Landfelder und haben acht Sitzplätze. Ein weiterer Klick auf die ausgewählte Kapelle wechselt zwischen Perlmutt, Mondflieder, Aprikose, Seeopal, Rosenquarz und Abendblau. [silentChapel.ts](../../src/engine/builders/silentChapel.ts) nutzt für beide Bauformen die gemeinsame [Glastextur](../../src/engine/textures/chapelGlass.ts). Die Opalscheiben geben 40 % weniger Eigenlicht ab. Das globale filmische Leuchten bleibt unverändert.
+
+## Tür der Erinnerung · Zusätzliche Bauform der Tür ins Nichts
+
+„An das Geräusch von Regen an einem unbekannten Fenster.“ Dieses Bild aus der [Lore](../Lore.md) steckt in der [Tür der Erinnerung](erinnerung-vorn.jpg). Im Zimmer bleibt es später Nachmittag, auch wenn es draußen Nacht wird. Die Vorhänge bewegen sich leise, Regen zieht am Fenster herunter. [Von der Rückseite](erinnerung-hinten.jpg) sieht man wieder die Wiese.
+
+Der Typ `dream_door` bietet die Bauformen `memory` und `classic`. [memoryDoor.ts](../../src/engine/builders/memoryDoor.ts) baut Rahmen, Türblatt und Stufen. [memoryRoom.ts](../../src/engine/shaders/memoryRoom.ts) projiziert den Blick der orthografischen Kamera in den lokalen Raum der Tür. Zimmer, Fenster, Vorhänge und Nachttisch liegen auf unterschiedlichen virtuellen Tiefen. Das Zimmer benötigt eine einseitige Fläche und einen gemeinsamen Shader. Es gibt keine zweite Kamera und keinen eigenen Renderdurchlauf.
+
 ## Sonnenhof · In beiden Ansichten verfügbar
 
 Im [Viertel](sonnenhof-viertel.jpg) folgen die vier Bögen den Straßenachsen. Die runden Ecken, Fenster und Farben greifen das Mondhaus auf. Über der Dachöffnung schwebt eine [goldene Sonnenkugel](sonnenhof-nacht.jpg). Ihre Oberfläche bewegt sich langsam. Am Dachrand liegt eine kleine roségoldene Sichel. Die anderen Tempel bleiben unter „Dekorationen → Tempel“ wählbar.

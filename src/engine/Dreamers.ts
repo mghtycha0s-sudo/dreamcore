@@ -18,6 +18,7 @@ import { isCoasterTrack } from './coasterNetwork';
 import { RAIL_STATION, RAIL_TRACK, isRailCrossing } from './railNetwork';
 import { POOL_TILE, isSlideTrack } from './slideNetwork';
 import type { StationPaths } from './stationPaths';
+import { seatKind, seatView } from './rides/rideProfiles';
 
 // ---------------------------------------------------------------------------
 // Träumer: faceless pastel figures who live in some of the houses and now and
@@ -86,6 +87,23 @@ interface Home extends Spot {
   /** Trampled way across the meadow: from the front door to the tile before the path. */
   approach?: { x: number; z: number }[];
   label: string;
+}
+
+/** What the camera needs to look through a Träumer's eyes; one reused object. */
+export interface EyeView {
+  /** Eye point in world space, where the hidden head would be. */
+  position: THREE.Vector3;
+  /** Facing as a Träumer heading: atan2 of the forward x and z. */
+  heading: number;
+  /** On a ride: the share of the seat's pitch and bank the camera follows (radians). */
+  pitch: number;
+  roll: number;
+  /** On foot: smooth stair steps; on a seat the eye rides exactly with it. */
+  grounded: boolean;
+  /** Walking along a route: the view may drift back to the way ahead. */
+  moving: boolean;
+  /** Gone indoors or home: the camera has to let go. */
+  gone: boolean;
 }
 
 type State = 'home' | 'walking' | 'visiting' | 'entering' | 'leaving'
@@ -194,6 +212,16 @@ export class DreamerSystem {
   private clock = 0;
   private seatPos = new THREE.Vector3();
   private selected: Dreamer | null = null;
+  /** The Träumer the player looks through; its own figure is not drawn. */
+  private eye: Dreamer | null = null;
+  /** Draw the watched Träumer after all: the camera looks on from behind. */
+  private eyeShown = false;
+  /** The player's own figure, for the third-person walk camera. */
+  private player: THREE.Group;
+  /** The seat the player rides in, if any. */
+  private playerSeat: SeatAnchor | null = null;
+  private eyeView: EyeView = { position: new THREE.Vector3(), heading: 0, pitch: 0, roll: 0, grounded: true, moving: false, gone: true };
+  private static readonly EYE_LOCAL = new THREE.Vector3(0, 0.172, 0.022);
   private hovered: Dreamer | null = null;
   private hoverMarker: THREE.Mesh;
   private following = false;
@@ -253,6 +281,16 @@ export class DreamerSystem {
     this.hoverMarker.visible = false;
     this.hoverMarker.renderOrder = 3;
     this.root.add(this.hoverMarker);
+
+    // The player: a Träumer like the others, in pale lavender, only seen in third person
+    this.player = new THREE.Group();
+    const playerBody = new THREE.Mesh(body, new THREE.MeshStandardMaterial({ color: 0xe4dcff, roughness: 0.85 }));
+    const playerHead = new THREE.Mesh(head, this.headMaterial);
+    playerHead.position.y = 0.17;
+    playerBody.castShadow = playerHead.castShadow = true;
+    this.player.add(playerBody, playerHead);
+    this.player.visible = false;
+    this.root.add(this.player);
 
     for (const mesh of [this.bodies, this.heads]) {
       mesh.count = 0;
@@ -522,6 +560,10 @@ export class DreamerSystem {
     }
     this.dreamers = kept;
     if (this.selected && !kept.includes(this.selected)) this.select(null);
+    if (this.eye && !kept.includes(this.eye)) {
+      this.eye = null;
+      this.eyeView.gone = true;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -545,6 +587,7 @@ export class DreamerSystem {
   }
 
   setSeats(seats: Map<string, SeatAnchor[]>): void {
+    this.playerSeat = null;
     this.seatsById = seats;
     this.taken.clear();
     this.queues.clear();
@@ -1155,7 +1198,41 @@ export class DreamerSystem {
 
   /** Station rides only take riders while the train waits at the platform. */
   private canBoard(seat: SeatAnchor): boolean {
-    return !seat.gate || seat.gate.boarding();
+    return seat !== this.playerSeat && (!seat.gate || seat.gate.boarding());
+  }
+
+  /** Occupied by a Träumer or by the player. */
+  isSeatTaken(seat: SeatAnchor): boolean {
+    return this.taken.has(seat) || seat === this.playerSeat;
+  }
+
+  /** Third person: draws the watched Träumer although the camera follows its eyes. */
+  showWatched(on: boolean): void {
+    this.eyeShown = on;
+  }
+
+  /**
+   * Places the player's own figure (feet position, Träumer heading), or hides it
+   * with null. Walking adds the same soft gait the Träumer have.
+   */
+  placePlayer(feet: THREE.Vector3 | null, heading = 0, scale = 1, walkPhase = -1): void {
+    const fig = this.player;
+    fig.visible = feet !== null;
+    if (!feet) return;
+    const walking = walkPhase >= 0;
+    fig.position.set(feet.x, feet.y + (walking ? Math.abs(Math.sin(walkPhase)) * 0.012 * scale : 0), feet.z);
+    fig.rotation.set(0, heading, walking ? Math.sin(walkPhase) * 0.07 : 0);
+    fig.scale.setScalar(scale);
+  }
+
+  /** Keeps Träumer out of the seat the player rides in; not saved anywhere. */
+  reserveSeat(seat: SeatAnchor | null): void {
+    this.playerSeat = seat;
+  }
+
+  /** Seats per building id, as the builders reported them. */
+  seatsOf(buildingId: string): readonly SeatAnchor[] {
+    return this.seatsById.get(buildingId) ?? [];
   }
 
   /** Frees the seat and the place in a queue. */
@@ -1207,8 +1284,18 @@ export class DreamerSystem {
     return null;
   }
 
+  /** Shared with the walk camera so paths, stairs and station openings agree. */
+  isWalkableCell(index: number): boolean {
+    return this.walkable[index] === 1;
+  }
+
+  hasPathEdge(from: number, to: number): boolean {
+    const side = to === from - GRID_SIZE ? 0 : to === from + 1 ? 1 : to === from + GRID_SIZE ? 2 : 3;
+    return (this.stationPaths.edges[from] & (1 << side)) !== 0;
+  }
+
   /** Height of the walking surface: paving, stair flights and bridge arches. */
-  private heightAt(x: number, z: number): number {
+  heightAt(x: number, z: number): number {
     const i = this.nodeAt(x, z);
     if (i < 0 || !this.walkable[i]) return terraceTopY(i >= 0 ? this.levels[i] ?? 0 : 0) + PAVING_HEIGHT;
     const gx = i % GRID_SIZE, gz = Math.floor(i / GRID_SIZE);
@@ -1285,9 +1372,47 @@ export class DreamerSystem {
 
   /** Where the camera should drift to while following, or null. */
   followTarget(out: THREE.Vector3): THREE.Vector3 | null {
+    return this.following ? this.selectedPosition(out) : null;
+  }
+
+  selectedPosition(out: THREE.Vector3): THREE.Vector3 | null {
     const d = this.selected;
-    if (!this.following || !d || d.state === 'home') return null;
+    if (!d || d.state === 'home') return null;
     return out.set(d.px, d.py, d.pz);
+  }
+
+  /** Looks through the selected Träumer's eyes from the next frame on. */
+  watchSelected(): boolean {
+    const d = this.selected;
+    if (!d || this.eyeGone(d)) return false;
+    this.eye = d;
+    this.eyeView.gone = true; // until draw() has placed the eye
+    return true;
+  }
+
+  /** Stops looking through its eyes; may select it again for the info card. */
+  stopWatching(reselect: boolean): void {
+    const d = this.eye;
+    this.eye = null;
+    if (reselect && d && this.dreamers.includes(d) && !this.eyeGone(d)) this.select(d);
+  }
+
+  /** The current eye pose, or null when nobody is watched. Valid after update(). */
+  getEyeView(): EyeView | null {
+    return this.eye ? this.eyeView : null;
+  }
+
+  /** Name and activity of the watched Träumer, for the walk overlay. */
+  getWatchedInfo(): { name: string; activity: string } | null {
+    const d = this.eye;
+    return d ? { name: d.name, activity: this.describe(d) } : null;
+  }
+
+  /** Inside a building, at home, or shrinking into a doorway. */
+  private eyeGone(d: Dreamer): boolean {
+    if (d.state === 'home') return true;
+    if (d.state === 'entering' || d.state === 'visiting' || d.state === 'leaving') return d.fade < 0.55;
+    return d.fade <= 0.02;
   }
 
   getSelectedInfo(): DreamerInfo | null {
@@ -1392,14 +1517,35 @@ export class DreamerSystem {
         this.dummy.scale.setScalar(s);
       }
       this.dummy.updateMatrix();
+      d.px = this.dummy.position.x;
+      d.py = this.dummy.position.y;
+      d.pz = this.dummy.position.z;
+      if (d === this.eye) {
+        // Looking out of these eyes: place the camera, and draw no body or head around it
+        // unless the camera looks on from behind
+        const view = this.eyeView;
+        const e = this.dummy.matrix.elements;
+        if (seated && d.seat) {
+          // Any ride: the same orientation rules as the player's own ride camera
+          seatView(d.seat, seatKind(d.seat), view);
+        } else {
+          view.heading = Math.atan2(e[8], e[10]);
+          view.pitch = view.roll = 0;
+        }
+        view.grounded = !seated && d.state !== 'sliding';
+        view.moving = d.state === 'walking';
+        if (view.grounded) {
+          // Leave out the walking bob: steady eyes, no head-bobbing
+          view.position.set(d.x, this.dummy.position.y - bob + DreamerSystem.EYE_LOCAL.y * s, d.z);
+        } else {
+          view.position.copy(DreamerSystem.EYE_LOCAL).applyMatrix4(this.dummy.matrix);
+        }
+        if (!this.eyeShown) continue;
+      }
       this.bodies.setMatrixAt(n, this.dummy.matrix);
       this.tmpColor.copy(d.color);
       if (d.sleepwalker) this.tmpColor.lerp(new THREE.Color(0xd8d0ff), 0.6);
       this.bodies.setColorAt(n, this.tmpColor);
-
-      d.px = this.dummy.position.x;
-      d.py = this.dummy.position.y;
-      d.pz = this.dummy.position.z;
       this.headDummy.position.set(0, 0.17, 0);
       this.headDummy.rotation.set(0, 0, 0);
       this.headDummy.scale.setScalar(1);
@@ -1414,6 +1560,7 @@ export class DreamerSystem {
       mesh.visible = n > 0;
     }
     if (this.bodies.instanceColor) this.bodies.instanceColor.needsUpdate = true;
+    if (this.eye) this.eyeView.gone = this.eyeGone(this.eye);
     const sel = this.selected;
     this.marker.visible = Boolean(sel && sel.state !== 'home' && sel.fade > 0.02);
     if (sel && this.marker.visible) {
@@ -1426,6 +1573,7 @@ export class DreamerSystem {
   }
 
   dispose(): void {
+    ((this.player.children[0] as THREE.Mesh).material as THREE.Material).dispose();
     this.bodies.geometry.dispose();
     this.heads.geometry.dispose();
     (this.bodies.material as THREE.Material).dispose();

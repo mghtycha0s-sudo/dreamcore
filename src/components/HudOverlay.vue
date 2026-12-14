@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import type { DreamerInfo } from '../engine/Dreamers';
+import type { MusicStyle } from '../engine/AudioManager';
+import type { WakingMode } from '../audio/wakingScore';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   BuildingCategory,
@@ -49,6 +51,8 @@ const props = defineProps<{
   canRedo: boolean;
   isMuted: boolean;
   musicVolume: number;
+  musicStyle: MusicStyle;
+  wakingMode: WakingMode;
   sfxVolume: number;
   drawCalls?: number;
   dreamers?: { residents: number; outside: number } | null;
@@ -71,6 +75,8 @@ const emit = defineEmits<{
   (e: 'screenshot'): void;
   (e: 'toggle-mute'): void;
   (e: 'update-music-volume', value: number): void;
+  (e: 'update-music-style', value: MusicStyle): void;
+  (e: 'update-waking-mode', value: WakingMode): void;
   (e: 'update-sfx-volume', value: number): void;
   (e: 'update-time', val: number): void;
   (e: 'update-wind', val: number): void;
@@ -81,9 +87,13 @@ const emit = defineEmits<{
   (e: 'update-mood-cycle', val: boolean): void;
   (e: 'dreamer-follow', on: boolean): void;
   (e: 'dreamer-close'): void;
+  (e: 'walk'): void;
+  (e: 'dreamer-eyes'): void;
 }>();
 
 const gridModes = { auto: 'Auto', on: 'An', off: 'Aus' } as const;
+const musicStyles = { waking: 'Somewhere Before Waking', fold: 'The Fold', original: 'Klassisch' } as const;
+const wakingModes = { still: 'Still', beat: 'Mit Beat', auto: 'Auto' } as const;
 type GraphicsControl = { id: GraphicsOption; label: string; hint: string };
 const lightControls = [
   { id: 'filmGlow', label: 'Filmisches Leuchten', hint: 'Breiter Lichtschein um Fenster, Laternen, Kugeln und Portale. Funktioniert auch ohne Traum-Bloom.' },
@@ -514,6 +524,22 @@ function pickBuilding(item: BuildingUiMeta) {
               <input type="range" min="0" max="1" step="0.01" :value="musicVolume"
                 @input="emit('update-music-volume', ($event.target as HTMLInputElement).valueAsNumber)" />
             </label>
+            <label class="toggle-row">
+              <span>Stück</span>
+              <select :value="musicStyle"
+                @change="emit('update-music-style', ($event.target as HTMLSelectElement).value as MusicStyle)">
+                <option v-for="(label, style) in musicStyles" :key="style" :value="style">{{ label }}</option>
+              </select>
+            </label>
+            <template v-if="musicStyle === 'waking'">
+              <div class="grid-options" role="group" aria-label="Fassung">
+                <button v-for="(label, mode) in wakingModes" :key="mode" type="button"
+                  class="pill-toggle" :class="{ on: wakingMode === mode }" :aria-pressed="wakingMode === mode"
+                  :title="mode === 'auto' ? 'Blendet den Beat zur goldenen Stunde ein' : label"
+                  @click="emit('update-waking-mode', mode)">{{ label }}</button>
+              </div>
+              <small v-if="wakingMode === 'auto'">Der Beat setzt zur goldenen Stunde ein.</small>
+            </template>
             <label class="slider-row">
               <span>Effekte</span>
               <input type="range" min="0" max="1" step="0.01" :value="sfxVolume"
@@ -521,6 +547,14 @@ function pickBuilding(item: BuildingUiMeta) {
             </label>
           </div>
         </div>
+        <button type="button" class="icon-btn walk-button" title="Spaziermodus · Hier losgehen"
+          aria-label="Spaziermodus" @click="emit('walk')">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"
+            fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="13.8" cy="3.6" r="1.8" />
+            <path d="M5 12.5 7 8.7l5.2-1.6 3.5 4 3.7.8M12.2 7.1 10.6 14l4.6 2.7 1.4 5M10.6 14 8.7 18 5 21.3" />
+          </svg>
+        </button>
         <button class="icon-btn" title="Postkarten-Screenshot speichern" @click="emit('screenshot')">
           <svg viewBox="0 0 24 24" width="17" height="17">
             <path
@@ -557,12 +591,19 @@ function pickBuilding(item: BuildingUiMeta) {
           </div>
           <p class="dreamer-activity">{{ dreamerInfo.activity }}</p>
           <p class="dreamer-home">Wohnt in: {{ dreamerInfo.home }}</p>
+          <div class="dreamer-actions">
           <button type="button" class="pill-toggle dreamer-follow" :class="{ on: dreamerInfo.following }"
             :disabled="dreamerInfo.atHome"
             :title="dreamerInfo.atHome ? 'Ist gerade zu Hause' : 'Die Kamera folgt diesem Träumer (WASD beendet)'"
             @click="emit('dreamer-follow', !dreamerInfo.following)">
             {{ dreamerInfo.following ? 'Kamera folgt' : 'Folgen' }}
           </button>
+          <button v-if="!dreamerInfo.atHome" type="button" class="pill-toggle dreamer-eyes"
+            title="Mit diesem Träumer durch Haven gehen, aus seiner Sicht"
+            @click="emit('dreamer-eyes')">Durch seine Augen</button>
+          <button v-if="!dreamerInfo.atHome" type="button" class="pill-toggle dreamer-walk"
+            @click="emit('walk')">Hier spazieren</button>
+          </div>
         </div>
       </transition>
     </div>
@@ -649,14 +690,6 @@ function pickBuilding(item: BuildingUiMeta) {
                         class="pill-toggle" :class="{ on: gridMode === mode }" :aria-pressed="gridMode === mode"
                         @click="emit('update-grid-mode', mode)">{{ label }}</button>
                     </div>
-                  </div>
-                  <div class="toggle-row">
-                    <span>Gebäude-Redesign</span>
-                    <button type="button" class="pill-toggle" :class="{ on: graphicsOptions.surrealRedesign }"
-                      aria-label="Gebäude-Redesign" :aria-pressed="graphicsOptions.surrealRedesign"
-                      @click="emit('update-graphics', 'surrealRedesign', !graphicsOptions.surrealRedesign)">
-                      {{ graphicsOptions.surrealRedesign ? 'Surreal-Test' : 'Original' }}
-                    </button>
                   </div>
                   <button type="button" class="atmo-effect" :aria-pressed="showPerformance"
                     title="FPS und Draw-Calls anzeigen" @click="showPerformance = !showPerformance">
@@ -800,6 +833,10 @@ function pickBuilding(item: BuildingUiMeta) {
   position: relative;
 }
 
+.dreamer-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.dreamer-actions .dreamer-follow { margin-top: 0; }
+.walk-button { color: #ffceae; }
+
 .audio-controls {
   display: flex;
 }
@@ -808,7 +845,22 @@ function pickBuilding(item: BuildingUiMeta) {
   top: calc(100% + 8px);
   right: auto;
   left: 0;
-  width: 220px;
+  width: min(260px, calc(100vw - 24px));
   z-index: 1;
 }
+
+.audio-popover select {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 5px;
+  font: inherit;
+  color: #ffe6ee;
+  background: #392e54;
+  border: 1px solid var(--hud-glass-edge);
+  border-radius: 7px;
+}
+
+.audio-popover .pill-toggle { flex: 1; padding: 4px 3px; }
+.audio-popover small { font-size: 0.7rem; color: #d7cbea; }
+.audio-popover input[type='range'] { width: 68%; }
 </style>

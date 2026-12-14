@@ -360,16 +360,12 @@ function glassMaterial(): THREE.MeshStandardMaterial {
   });
 }
 
-export function buildWaterColumnMesh(seed: number): THREE.Group {
-  return waterColumn(seed, true);
-}
-
 /** The water column without the cloud on top: the tube ends in a trim collar. */
 export function buildPlainWaterColumn(seed: number): THREE.Group {
   return waterColumn(seed, false);
 }
 
-function waterColumn(seed: number, withCloud: boolean): THREE.Group {
+export function waterColumn(seed: number, withCloud: boolean): THREE.Group {
   const rng = createRng(seed);
   const group = new THREE.Group();
   const batch = new StaticGeometryBatcher();

@@ -14,7 +14,7 @@ import {
   houseWallMaterial
 } from './buildingBuilders';
 import { surrealMode } from '../surrealFlag';
-import { addPortico, addSharedRoof } from './districtArchitecture';
+import { addPortico, addSharedRoof, addStepTerrace } from './districtArchitecture';
 import { addMoonArcade, addMoonArcadeLip, addMoonRoom, addMoonSkylight, moonPalette, moonSlab } from './moonHouse';
 
 // ---------------------------------------------------------------------------
@@ -457,10 +457,18 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
   if (!adjacency?.coveredSection) {
     const top = [0, 1, 2, 3].map(i => extent(i, floors - 1));
     const tallerNeighbour = ms.some((n, i) => n && n[1] > floors && mergedAt(i, floors - 1));
-    for (let i = 0; i < 4; i++) {
+    // A moon roof in a building of several heights: one focal point per level roof,
+    // and a terrace with a plaster rim where a taller part looks onto it.
+    const stepRoof = isMoon(floors - 1) && !adjacency?.sharedRoof && !adjacency?.roofGarden && !moonArcade
+      ? adjacency?.stepRoof : undefined;
+    const squareTerrace = adjacency?.sharedRoof?.width === 2 && adjacency.sharedRoof.depth === 2;
+    const open = [0, 1, 2, 3].map(i => {
       const n = ms[i];
-      const continues = n && mergedAt(i, floors - 1) && n[1] >= floors;
-      if (continues) continue;
+      return !(n && mergedAt(i, floors - 1) && n[1] >= floors);
+    });
+    for (let i = 0; i < 4; i++) {
+      // Terraces bring their own plaster rim instead of a railing.
+      if (!open[i] || stepRoof?.overlooked || squareTerrace) continue;
       const { dx, dz } = SIDES[i];
       const len = dx ? top[0] + top[2] : top[1] + top[3];
       const mid = dx ? (top[2] - top[0]) / 2 : (top[1] - top[3]) / 2;
@@ -486,6 +494,9 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
       topBatch.add(roofTone, moonSlab(top, 0.012), { pos: [0, roofY + 0.008, 0] });
     }
     if (adjacency?.sharedRoof) addSharedRoof(topBatch, floating ? floater : group, adjacency.sharedRoof, roofY, false);
+    else if (stepRoof?.overlooked) {
+      addStepTerrace(topBatch, floating ? floater : group, roofY, top, open, stepRoof.bench, stepRoof.lead);
+    }
     else if (adjacency?.roofGarden) (calm ? calmRoofGarden : originalRoofGarden)(topBatch, trim, roofY);
 
     // Rooftop life (the same rng calls in both looks, so the outside stairs stay put)
@@ -493,7 +504,8 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
     if (!adjacency?.roofGarden && !adjacency?.sharedRoof) {
       if (isMoon(floors - 1)) {
         // In the Mondarkaden only the centre keeps its skylight, so the row reads as one building.
-        if (!moonArcade || moonArcade.centre) addMoonSkylight(topBatch, roofY);
+        // On a building of several heights each level roof keeps one (a terrace has its own).
+        if (stepRoof ? stepRoof.lead && !stepRoof.overlooked : !moonArcade || moonArcade.centre) addMoonSkylight(topBatch, roofY);
       }
       else if (calm) calmRoofLife(topBatch, rng, roofRoll, tallerNeighbour, trim, roofTone, roofY);
       else originalRoofLife(topBatch, rng, roofRoll, tallerNeighbour, trim, accent, roofY);
