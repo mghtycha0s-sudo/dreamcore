@@ -93,7 +93,7 @@ import { DreamerSystem, type DreamerInfo, type DreamerStats } from './Dreamers';
 import { EYE_HEIGHT, WalkCamera } from './WalkCamera';
 import { RIDE_PROFILES, RideSession, boardingSeat } from './rides/rideProfiles';
 import type { RailLine, SeatAnchor } from './seats';
-import { moodLook } from './dreamMoods';
+import { moodLook, moodProgress } from './dreamMoods';
 import { cloudFx } from './shaders/cloudShadow';
 import type { ActionSound, ActionSoundDetails, RailSound } from './AudioManager';
 
@@ -242,6 +242,12 @@ const ISO_FRUSTUM_HALF_H = 18.0;
 const KEYBOARD_PAN_SPEED = 12;
 const KEYBOARD_PAN_KEYS = new Set(['w', 'a', 's', 'd']);
 const SHADOW_FRUSTUM_HALF = 33.0;
+/** On foot the sun shadow covers a smaller window around the player, three times sharper. */
+const WALK_SHADOW_HALF = 10.0;
+/** The walk window moves in steps of whole texel blocks, so it is redrawn about once a step. */
+const WALK_SHADOW_STEP_TEXELS = 128;
+/** The light direction follows the moving sun in steps of about a quarter degree. */
+const LIGHT_DIR_STEP = 0.0045;
 const SHADOW_MAP_RES = 2048;
 /**
  * The sun shadow map is not redrawn every frame. Changes to the static scene, the light
@@ -377,6 +383,9 @@ export class SceneManager {
   private shadowStale = true;
   private lastShadowUpdate = -Infinity;
   private shadowWindowX = NaN;
+  private lightIsMoon = false;
+  /** Half size of the sun shadow window: the whole island, or the player's surroundings. */
+  private shadowHalf = SHADOW_FRUSTUM_HALF;
   private shadowWindowY = NaN;
   private shadowLightDir = new THREE.Vector3(NaN, NaN, NaN);
   private shadowMoversWere = false;
@@ -2928,13 +2937,21 @@ export class SceneManager {
   }
 
   private applyAtmosphere(): void {
-    const { timeOfDay, windStrength } = this.world.getData().atmosphere;
-    const look = moodLook(timeOfDay, this.graphicsOptions.lightBalance);
+    const { timeOfDay, windStrength, lunarDay } = this.world.getData().atmosphere;
+    const look = moodLook(timeOfDay, this.graphicsOptions.lightBalance, lunarDay);
+    this.skyUniforms.uSunDir.value.copy(look.sunPosition);
+    this.skyUniforms.uMoonDir.value.copy(look.moonPosition);
+    this.skyUniforms.uSunColor.value.copy(look.sunColor);
+    this.skyUniforms.uNight.value = look.night;
     indirectFx.uLightBalance.value = this.graphicsOptions.lightBalance;
 
     this.currentGlow = look.glow;
     filmGlowFx.uFilmNight.value = look.night;
-    this.activeLightDir.copy(look.sunDir);
+    // A moving sun redraws the shadow map only when it has turned a little further
+    if (look.moonLit !== this.lightIsMoon || this.activeLightDir.angleTo(look.sunDir) > LIGHT_DIR_STEP) {
+      this.activeLightDir.copy(look.sunDir);
+      this.lightIsMoon = look.moonLit;
+    }
 
     this.sunLight.color.copy(look.sunColor);
     this.sunLight.intensity = look.sunIntensity;
@@ -2956,7 +2973,7 @@ export class SceneManager {
         * (ORIGINAL_ORB_GLOW.base + look.glow * ORIGINAL_ORB_GLOW.perGlow);
     }
     dreamFxUniforms.uGlow.value = look.glow;
-    dreamFxUniforms.uMood.value = timeOfDay;
+    dreamFxUniforms.uMood.value = moodProgress(timeOfDay);
     // Cloud shadows only read where there is a sun to cast them
     cloudFx.uCloudShadow.value = 0.5 * (1 - look.night) * Math.min(1, look.sunIntensity / 2.2);
     indirectFx.uBounceNight.value = look.night;
@@ -2985,7 +3002,7 @@ export class SceneManager {
     this.waterUniforms.uMirrorHorizon.value.copy(look.skyBottom).lerp(look.skyGlow, 0.35);
     this.waterUniforms.uMirrorStars.value = look.stars;
     this.waterUniforms.uMirrorMoon.value.copy(look.skyGlow).lerp(new THREE.Color(1, 1, 1), 0.5)
-      .multiplyScalar(0.45 + 0.55 * look.night);
+      .multiplyScalar((0.45 + 0.55 * look.night) * (0.3 + 0.7 * look.moonIllumination));
     this.terrainUniforms.uNightTint.value = look.night;
     this.terrainUniforms.uWindStrength.value = windStrength;
 
@@ -2998,7 +3015,7 @@ export class SceneManager {
       dustOpacity: look.dustOpacity
     });
     this.ambient.setLook({ night: Math.min(1, look.night * 1.25), wind: windStrength });
-    this.dreamers.setLook(timeOfDay, Math.min(1, look.night * 1.25));
+    this.dreamers.setLook(moodProgress(timeOfDay), Math.min(1, look.night * 1.25));
 
     this.bloomStrength = look.bloomStrength;
     this.updateBloomActivation();
@@ -3006,13 +3023,22 @@ export class SceneManager {
   }
 
   private applyCameraAndShadowTexelSnapping(): void {
-    const shadowTexel = (SHADOW_FRUSTUM_HALF * 2.0) / SHADOW_MAP_RES;
+    const half = this.walk ? WALK_SHADOW_HALF : SHADOW_FRUSTUM_HALF;
+    if (half !== this.shadowHalf) {
+      const cam = this.sunLight.shadow.camera;
+      cam.left = cam.bottom = -half;
+      cam.right = cam.top = half;
+      cam.updateProjectionMatrix();
+      this.shadowHalf = half;
+      this.shadowStale = true;
+    }
+    const shadowTexel = (half * 2.0) / SHADOW_MAP_RES * (this.walk ? WALK_SHADOW_STEP_TEXELS : 1);
     const lightUp = new THREE.Vector3(0, 1, 0);
     const lightForward = this.activeLightDir.clone().negate().normalize();
     const lightRight = new THREE.Vector3().crossVectors(lightForward, lightUp).normalize();
     const lightOrthoUp = new THREE.Vector3().crossVectors(lightRight, lightForward).normalize();
 
-    const targetCenter = this.walk?.camera.position ?? this.logicalTarget;
+    const targetCenter = this.walk?.head ?? this.logicalTarget;
     const lx = Math.round(targetCenter.dot(lightRight) / shadowTexel) * shadowTexel;
     const ly = Math.round(targetCenter.dot(lightOrthoUp) / shadowTexel) * shadowTexel;
     const lz = targetCenter.dot(lightForward);
@@ -3263,7 +3289,14 @@ export class SceneManager {
       if (this.walk.followEyes(dt)) this.walk.camera.updateMatrixWorld();
       else this.releaseEyes(`${this.dreamers.getWatchedInfo()?.name ?? 'Der Träumer'} ist hineingegangen. Du gehst allein weiter.`);
     }
+    this.skyUniforms.uWalk.value = this.walk ? 1 : 0;
     if (this.walk) {
+      // The backdrop turns into the sky dome around the walk camera: sun and moon in place
+      const cam = this.walk.camera;
+      cam.updateMatrixWorld();
+      this.skyUniforms.uCamRot.value.setFromMatrix4(cam.matrixWorld);
+      const tan = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
+      this.skyUniforms.uTanFov.value.set(tan * cam.aspect, tan);
       this.placePlayerFigure(dt);
       // The walk's close haze thins out high up, so the wheel's top shows the whole island
       const high = this.ride ? THREE.MathUtils.smoothstep(this.walk.head.y, 0.8, 3.4) : 0;

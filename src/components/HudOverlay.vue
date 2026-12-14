@@ -10,7 +10,7 @@ import {
 } from '../engine/buildingRegistry';
 import type { GraphicsOption, GridMode, HoverInfo } from '../engine/SceneManager';
 import { reflectionLabels, type ReflectionQuality } from '../engine/WaterReflection';
-import type { ToolId } from '../state/worldState';
+import { MOOD_CYCLE_END, type ToolId } from '../state/worldState';
 import { MOOD_PRESETS, describeMood } from '../engine/dreamMoods';
 import { SHOP_TYPE, SHOP_VARIANTS, type ShopVariant } from '../engine/shopVariants';
 import { designThumbnail } from '../engine/designThumbnails';
@@ -625,12 +625,13 @@ function pickBuilding(item: BuildingUiMeta) {
           <path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2" />
         </svg>
         <div class="atmo-time-scale">
-          <input type="range" min="0" max="1" step="0.005" :value="timeOfDay"
+          <input type="range" min="0" :max="MOOD_CYCLE_END" step="0.005" :value="timeOfDay"
             aria-label="Tageszeit" :aria-valuetext="moodLabel"
             @input="emit('update-time', ($event.target as HTMLInputElement).valueAsNumber)"
             @keydown.left.stop @keydown.right.stop @keydown.up.stop @keydown.down.stop />
           <div class="atmo-time-ticks" aria-hidden="true">
             <span v-for="preset in MOOD_PRESETS" :key="preset.value"></span>
+            <span></span>
           </div>
         </div>
         <svg class="atmo-time-icon" viewBox="0 0 24 24" aria-hidden="true">

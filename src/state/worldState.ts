@@ -16,6 +16,8 @@ import { DEFAULT_WORLD_PRESET, generateWorldMasks, isNaturalWaterAt, isUneditedL
   normalizeGeneratorSettings, presetTerraceAt, type WorldGeneratorSettings, type WorldPresetId } from './worldPresets';
 
 export const GRID_SIZE = 40;
+/** Mood time runs 0..1 morning to night, then dawn up to here, which equals morning (0). */
+export const MOOD_CYCLE_END = 1.25;
 export const HALF_GRID = GRID_SIZE / 2; // 20 -> playable world spans [-20, +20]
 export const STORAGE_KEY = 'dreamcore_haven_state_v1';
 const ACTIVE_PRESET_KEY = 'dreamcore_active_preset_v1';
@@ -103,9 +105,14 @@ export function topShopFloor(building: PlacedBuilding): number {
 }
 
 export interface AtmosphereState {
-  timeOfDay: number; // Mood 0..1: 0 = Pastell-Morgen, 0.5 = Dämmerung, 1 = Tiefe Nacht
+  timeOfDay: number; // Mood 0..MOOD_CYCLE_END: 0 = Pastell-Morgen, 1 = Tiefe Nacht, then dawn back to morning
   windStrength: number; // 0..1 dream drift of fog & orbs
+  /** Days the moon has travelled through its phases (0..LUNAR_DAYS, full moon at 0). */
+  lunarDay: number;
 }
+
+/** A lunar month in dream days: one full round of the moon's phases. */
+export const LUNAR_DAYS = 8;
 
 export interface WorldSnapshot {
   waterMask: WaterCellType[];
@@ -287,7 +294,8 @@ export class WorldStateManager {
       buildings: [],
       atmosphere: {
         timeOfDay: 0.5,
-        windStrength: 0.4
+        windStrength: 0.4,
+        lunarDay: 0
       }
     };
     return world;
@@ -561,10 +569,13 @@ export class WorldStateManager {
   /** persist = false for continuous animation (the mood cycle); save once when it stops. */
   public setAtmosphere(partial: Partial<AtmosphereState>, persist = true): void {
     if (partial.timeOfDay !== undefined) {
-      this.state.atmosphere.timeOfDay = Math.max(0, Math.min(1, partial.timeOfDay));
+      this.state.atmosphere.timeOfDay = Math.max(0, Math.min(MOOD_CYCLE_END, partial.timeOfDay));
     }
     if (partial.windStrength !== undefined) {
       this.state.atmosphere.windStrength = Math.max(0, Math.min(1, partial.windStrength));
+    }
+    if (partial.lunarDay !== undefined && Number.isFinite(partial.lunarDay)) {
+      this.state.atmosphere.lunarDay = ((partial.lunarDay % LUNAR_DAYS) + LUNAR_DAYS) % LUNAR_DAYS;
     }
     if (persist) this.saveToStorage();
     this.emit({
@@ -1247,12 +1258,16 @@ export class WorldStateManager {
       const atmosphere: AtmosphereState = {
         timeOfDay:
           typeof parsed.atmosphere?.timeOfDay === 'number'
-            ? Math.max(0, Math.min(1, parsed.atmosphere.timeOfDay))
+            ? Math.max(0, Math.min(MOOD_CYCLE_END, parsed.atmosphere.timeOfDay))
             : 0.5,
         windStrength:
           typeof parsed.atmosphere?.windStrength === 'number'
             ? Math.max(0, Math.min(1, parsed.atmosphere.windStrength))
-            : 0.4
+            : 0.4,
+        lunarDay:
+          typeof parsed.atmosphere?.lunarDay === 'number' && Number.isFinite(parsed.atmosphere.lunarDay)
+            ? ((parsed.atmosphere.lunarDay % LUNAR_DAYS) + LUNAR_DAYS) % LUNAR_DAYS
+            : 0
       };
 
       const levelMask = Array.isArray(parsed.levelMask) && parsed.levelMask.length === GRID_SIZE * GRID_SIZE

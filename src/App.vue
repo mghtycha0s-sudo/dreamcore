@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref, watch } from 'vue';
-import { ToolId, WorldStateManager } from './state/worldState';
+import { MOOD_CYCLE_END, ToolId, WorldStateManager } from './state/worldState';
+import { moodProgress } from './engine/dreamMoods';
 import { DEFAULT_GENERATOR_SETTINGS, DEFAULT_WORLD_PRESET, WORLD_PRESETS, type WorldPresetId } from './state/worldPresets';
 import { DEFAULT_GRAPHICS_OPTIONS, type GraphicsOption, type GridMode, HoverInfo, SceneManager } from './engine/SceneManager';
 import { reflectionLabels, type ReflectionQuality } from './engine/WaterReflection';
@@ -359,19 +360,22 @@ function handleGridMode(mode: GridMode) {
   sceneManager?.setGridMode(mode);
 }
 
-// "Traumzeit läuft": the mood drifts morning → night and back by itself.
+// "Traumzeit läuft": the day turns like the earth's, morning → night → dawn → morning.
 const MOOD_SWEEP_SECONDS = 360;
 let cycleFrame: number | null = null;
-let cycleDir = 1;
 let cycleLast = 0;
 let cyclePushed = 0;
 
 function cycleStep(now: number) {
   const dt = Math.min(0.1, (now - cycleLast) / 1000);
   cycleLast = now;
-  let t = timeOfDay.value + cycleDir * dt / MOOD_SWEEP_SECONDS;
-  if (t >= 1) { t = 1; cycleDir = -1; }
-  if (t <= 0) { t = 0; cycleDir = 1; }
+  let t = timeOfDay.value + dt / MOOD_SWEEP_SECONDS;
+  if (t >= MOOD_CYCLE_END) {
+    // A new day: the moon moves on to its next phase
+    t -= MOOD_CYCLE_END;
+    const day = worldState?.getData().atmosphere.lunarDay ?? 0;
+    worldState?.setAtmosphere({ lunarDay: Math.floor(day) + 1 }, false);
+  }
   timeOfDay.value = t;
   if (now - cyclePushed > 66) {
     cyclePushed = now;
@@ -436,7 +440,7 @@ onMounted(() => {
   if (worldState.getData().generator) generatorSettings.value = { ...worldState.getData().generator! };
   timeOfDay.value = atmo.timeOfDay;
   windStrength.value = atmo.windStrength;
-  audioManager.setMood(atmo.timeOfDay);
+  audioManager.setMood(moodProgress(atmo.timeOfDay));
   syncAudioEnvironment();
   syncHistoryFlags();
 
@@ -497,7 +501,7 @@ onMounted(() => {
     if (event.atmosphereChanged && worldState) {
       timeOfDay.value = worldState.getData().atmosphere.timeOfDay;
       windStrength.value = worldState.getData().atmosphere.windStrength;
-      audioManager?.setMood(timeOfDay.value);
+      audioManager?.setMood(moodProgress(timeOfDay.value));
     }
     if (event.worldChanged && worldState) {
       activePreset.value = worldState.getPreset();

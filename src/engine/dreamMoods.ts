@@ -1,18 +1,34 @@
 import * as THREE from 'three';
+import { LUNAR_DAYS, MOOD_CYCLE_END } from '../state/worldState';
 
 /**
  * The five dream moods the HUD slider runs through. Each holds steady over a
  * band around its key, so the slider has real stops instead of one long blend:
  *   0.0 Pastell-Morgen · 0.25 Heller Traumtag · 0.5 Goldene Stunde
- *   0.75 Dämmerung · 1.0 Tiefe Nacht
+ *   0.75 Dämmerung · 1.0 Tiefe Nacht · then Morgengrauen back into the morning
+ * The day is a circle: past 1.0 the night turns into dawn and at MOOD_CYCLE_END
+ * (1.25) it is morning again, like 0.
  */
 export interface MoodLook {
   night: number;
   glow: number;
   exposure: number;
+  /** Direction towards the light that casts shadows: the sun, or the moon after sunset. */
   sunDir: THREE.Vector3;
   sunColor: THREE.Color;
   sunIntensity: number;
+  /** Direction towards the sun itself, also below the horizon. */
+  sunPosition: THREE.Vector3;
+  /** Sun height above the horizon in radians (negative at night). */
+  sunElevation: number;
+  /** The shadow-casting light is the moon. */
+  moonLit: boolean;
+  /** Direction towards the moon, also below the horizon. */
+  moonPosition: THREE.Vector3;
+  /** 0 new moon, 0.5 full moon. */
+  moonPhase: number;
+  /** Lit share of the moon's face, 0..1. */
+  moonIllumination: number;
   fillColor: THREE.Color;
   fillIntensity: number;
   hemiSky: THREE.Color;
@@ -122,6 +138,10 @@ const lerpC = (a: number, b: number, t: number) => c(a).lerp(c(b), t);
 const lerpN = THREE.MathUtils.lerp;
 
 const KEYS = [MORNING, DAY, GOLDEN, DUSK, NIGHT];
+
+/** Moonlight: the night mood's light, from its curated direction (a real moon follows). */
+/** Moonlight: the night mood's colour and strength at full moon. */
+const MOON_LIGHT = { color: NIGHT.sunColor, intensity: NIGHT.sunIntensity };
 // Only change the light falling on the scene. The sky, fog and grade keep
 // their original colours, including when the optional split tone is off.
 const BALANCED_KEYS = [MORNING, DAY, {
@@ -134,20 +154,101 @@ const BALANCED_KEYS = [MORNING, DAY, {
 /** Fraction of each segment, at either end, where the mood holds still. */
 const HOLD = 0.22;
 
-export function moodLook(t: number, lightBalance: boolean): MoodLook {
+/**
+ * The sun's day arc. It peaks in the Heller Traumtag's curated direction (NOON),
+ * rises from the back right of the starting view and sets warm towards the front
+ * left. Angle 0 is sunrise, PI sunset; between the moods it moves steadily.
+ */
+const NOON = new THREE.Vector3(-0.45, 0.86, -0.25).normalize();
+const RISE = new THREE.Vector3(-NOON.z, 0, NOON.x).normalize();
+/** Arc angle at each mood key, morning to the next morning. */
+const ARC: readonly [number, number][] = [
+  [0, 0.3], [0.25, Math.PI / 2], [0.5, Math.PI - 0.38], [0.75, Math.PI + 0.15],
+  [1, Math.PI + 1.3], [MOOD_CYCLE_END, Math.PI * 2 + 0.3]
+];
+/** Light fades in and out over this many radians of sun height at the horizon. */
+const SUN_FADE = 0.14;
+const MOON_FADE = 0.22;
+
+/** Where the sun stands at mood time t, as a unit direction towards it. */
+export function sunDirection(t: number, out = new THREE.Vector3()): THREE.Vector3 {
+  return arcPoint(sunArcAngle(t), out);
+}
+
+function sunArcAngle(t: number): number {
+  const u = THREE.MathUtils.clamp(t, 0, MOOD_CYCLE_END);
+  let i = 0;
+  while (i < ARC.length - 2 && u > ARC[i + 1][0]) i++;
+  const [t0, a0] = ARC[i], [t1, a1] = ARC[i + 1];
+  return a0 + (a1 - a0) * (u - t0) / (t1 - t0);
+}
+
+function arcPoint(angle: number, out: THREE.Vector3): THREE.Vector3 {
+  return out.copy(RISE).multiplyScalar(Math.cos(angle)).addScaledVector(NOON, Math.sin(angle));
+}
+
+/**
+ * The moon's phase: it falls behind the sun by a full turn every LUNAR_DAYS days.
+ * Day 0 begins at full moon, so a new Haven keeps its familiar moonlit night.
+ */
+export function moonPhase(t: number, lunarDay: number): number {
+  const p = 0.5 + (lunarDay + THREE.MathUtils.clamp(t, 0, MOOD_CYCLE_END) / MOOD_CYCLE_END) / LUNAR_DAYS;
+  return p - Math.floor(p);
+}
+
+/**
+ * The moon runs the sun's arc, lagging by its phase: new moon stands with the sun,
+ * full moon opposite it. Its lit side always faces the sun, so the phase shows by itself.
+ */
+export function moonDirection(t: number, lunarDay: number, out = new THREE.Vector3()): THREE.Vector3 {
+  return arcPoint(sunArcAngle(t) - moonPhase(t, lunarDay) * Math.PI * 2, out);
+}
+
+/**
+ * Mood time folded onto 0..1 for everything that only knows morning → night
+ * (music, Träumer activity, building shaders): the dawn holds the night and
+ * turns to morning just as the sun comes up.
+ */
+export function moodProgress(t: number): number {
+  if (t <= 1) return Math.max(0, t);
+  const k = THREE.MathUtils.smoothstep((t - 1) / (MOOD_CYCLE_END - 1), 0.7, 1);
+  return 1 - k;
+}
+
+export function moodLook(t: number, lightBalance: boolean, lunarDay = 0): MoodLook {
   const keys = lightBalance ? BALANCED_KEYS : KEYS;
-  const m = THREE.MathUtils.clamp(t, 0, 1) * (keys.length - 1);
-  const i = Math.min(keys.length - 2, Math.floor(m));
-  const a = keys[i], b = keys[i + 1];
+  // Five segments around the circle; the last one turns the night back into morning
+  const m = THREE.MathUtils.clamp(t, 0, MOOD_CYCLE_END) * (keys.length - 1);
+  const i = Math.min(keys.length - 1, Math.floor(m));
+  const a = keys[i], b = keys[(i + 1) % keys.length];
   const k = THREE.MathUtils.clamp((m - i - HOLD) / (1 - 2 * HOLD), 0, 1);
   const f = k * k * (3 - 2 * k);
+  // Day: the sun, faded in and out at the horizon. Night: the moon in the night mood's light.
+  const sunPosition = sunDirection(t);
+  const sunElevation = Math.asin(THREE.MathUtils.clamp(sunPosition.y, -1, 1));
+  const moonLit = sunElevation <= 0;
+  const moonPosition = moonDirection(t, lunarDay);
+  const phase = moonPhase(t, lunarDay);
+  const moonIllumination = (1 - Math.cos(phase * Math.PI * 2)) / 2;
+  const moonElevation = Math.asin(THREE.MathUtils.clamp(moonPosition.y, -1, 1));
+  // After sunset the moon lights Haven as far as it is up and lit; a new moon leaves the night dark
+  const sunIntensity = moonLit
+    ? MOON_LIGHT.intensity * (0.2 + 0.8 * moonIllumination)
+      * THREE.MathUtils.smoothstep(-sunElevation, 0, MOON_FADE) * THREE.MathUtils.smoothstep(moonElevation, 0, MOON_FADE)
+    : lerpN(a.sunIntensity, b.sunIntensity, f) * THREE.MathUtils.smoothstep(sunElevation, 0, SUN_FADE);
   return {
     night: lerpN(a.night, b.night, f),
     glow: lerpN(a.glow, b.glow, f),
     exposure: lerpN(a.exposure, b.exposure, f),
-    sunDir: new THREE.Vector3(...a.sunDir).lerp(new THREE.Vector3(...b.sunDir), f).normalize(),
-    sunColor: lerpC(a.sunColor, b.sunColor, f),
-    sunIntensity: lerpN(a.sunIntensity, b.sunIntensity, f),
+    sunDir: moonLit ? moonPosition.clone() : sunPosition.clone(),
+    sunColor: moonLit ? c(MOON_LIGHT.color) : lerpC(a.sunColor, b.sunColor, f),
+    sunIntensity,
+    sunPosition,
+    sunElevation,
+    moonLit,
+    moonPosition,
+    moonPhase: phase,
+    moonIllumination,
     fillColor: lerpC(a.fillColor, b.fillColor, f),
     fillIntensity: lerpN(a.fillIntensity, b.fillIntensity, f),
     hemiSky: lerpC(a.hemiSky, b.hemiSky, f),
@@ -179,6 +280,10 @@ export const MOOD_PRESETS = [
 
 /** Name of the mood closest to t. */
 export function describeMood(t: number): string {
-  return MOOD_PRESETS[Math.round(THREE.MathUtils.clamp(t, 0, 1) * (MOOD_PRESETS.length - 1))].label;
+  const last = MOOD_PRESETS.length - 1;
+  const m = THREE.MathUtils.clamp(t, 0, MOOD_CYCLE_END) * last;
+  if (m > last + 0.6) return MOOD_PRESETS[0].label;
+  if (m > last + 0.25) return 'Morgengrauen';
+  return MOOD_PRESETS[Math.min(last, Math.round(m))].label;
 }
 
