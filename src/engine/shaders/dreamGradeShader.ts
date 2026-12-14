@@ -3,6 +3,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { filmGlowFx } from './filmGlow';
 import type { Prisma } from '../Prisma';
 import { PRISMA_GRADE } from './prismaGrade';
+import { PRISMA_TRAILS } from './prismaTrails';
 
 export interface DreamGradeUniforms {
   [uniform: string]: THREE.IUniform;
@@ -63,6 +64,7 @@ const GRADE_FRAG = /* glsl */ `
   varying vec2 vUv;
 
   ${PRISMA_GRADE}
+  ${PRISMA_TRAILS}
 
   float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 
@@ -141,6 +143,7 @@ const GRADE_FRAG = /* glsl */ `
 
     col *= uTint;
     if (uPrisma > 0.0) col = prismaGrade(col, src.rgb, sceneUv);
+    if (uPrismaTrails > 0.0) col = prismaAfterimages(col, sceneUv);
     if (uFilmGlow) col = filmLight(col);
 
     vec2 v = c * vec2(uAspect, 1.0);

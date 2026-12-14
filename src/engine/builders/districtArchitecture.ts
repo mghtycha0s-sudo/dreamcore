@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { AdjacencyContext } from '../AdjacencyResolver';
+import type { PrismaJoint } from '../shaders/prismaFusion';
 import { pastelMaterial, sharedLampMaterial, sharedWindowMaterial, type StaticGeometryBatcher } from './buildingBuilders';
 import { moonBrass, moonStone, stationGlazing, stationRose } from './stationArchitecture';
 
@@ -13,7 +14,7 @@ const YAW = [Math.PI, Math.PI / 2, 0, -Math.PI / 2];
 /** Place a portico in grid coordinates. Full half-fields meet without an
  * end wall. A free end returns to the recessed shop or apartment wall. */
 export function addPortico(batch: Batch, edges: number[], side: number, base: number,
-  recess: number, kind: 'home' | 'shop' | 'loggia'): void {
+  recess: number, kind: 'home' | 'shop' | 'loggia', prismaJoint: PrismaJoint): void {
   const yaw = YAW[side], rot: Point = [0, yaw, 0];
   const face = edges[side];
   const left = edges[(side + 1) % 4], right = edges[(side + 3) % 4];
@@ -34,17 +35,17 @@ export function addPortico(batch: Batch, edges: number[], side: number, base: nu
   curve.lineTo(-left, 0.471);
   curve.closePath();
   batch.add(stone, new THREE.ExtrudeGeometry(curve, { depth: 0.052, bevelEnabled: false, curveSegments: 10 }),
-    { pos: at(0, 0, face - 0.052), rot });
+    { pos: at(0, 0, face - 0.052), rot, prismaJoint });
   for (const [extent, sign] of [[left, -1], [right, 1]]) {
     if (extent >= 0.5) continue;
     const w = extent - span;
     batch.add(stone, new THREE.BoxGeometry(w, 0.47, recess - 0.046),
-      { pos: at(sign * (extent - w / 2), 0.235, face - (recess + 0.055) / 2), rot });
+      { pos: at(sign * (extent - w / 2), 0.235, face - (recess + 0.055) / 2), rot, prismaJoint });
   }
   const line = (material: THREE.Material, w: number, h: number, d: number, y: number, z: number) =>
     batch.add(material, new THREE.BoxGeometry(w, h, d), { pos: at(0, y, z), rot });
   batch.add(gold, new THREE.BoxGeometry(left + right, 0.012, 0.01),
-    { pos: at((right - left) / 2, 0.462, face + 0.003), rot });
+    { pos: at((right - left) / 2, 0.462, face + 0.003), rot, prismaJoint });
   if (shop) return;
   // The door is in the shade of the vault, at the rear of a real recess.
   const rear = face - recess;

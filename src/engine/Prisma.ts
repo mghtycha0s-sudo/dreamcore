@@ -16,13 +16,17 @@ export interface PrismaState {
   colour: boolean;
   breathing: boolean;
   patterns: boolean;
+  fusion: boolean;
+  trails: boolean;
+  cosmos: boolean;
   reducedMotion: boolean;
 }
 
-export type PrismaAction = 'toggle' | 'colour' | 'breathing' | 'patterns' | 'increase' | 'decrease';
+export type PrismaAction = 'toggle' | 'colour' | 'breathing' | 'patterns' | 'fusion' | 'trails' | 'cosmos' | 'increase' | 'decrease';
 
 const shortcuts = new Map<string, PrismaAction>([
   ['p', 'toggle'], ['f', 'colour'], ['b', 'breathing'], ['k', 'patterns'],
+  ['m', 'fusion'], ['l', 'trails'], ['h', 'cosmos'],
   ['+', 'increase'], ['=', 'increase'], ['-', 'decrease']
 ]);
 
@@ -33,20 +37,30 @@ export class Prisma {
     uPrismaPhase: { value: 0 },
     uPrismaBreath: { value: 0 },
     uPrismaPattern: { value: 0 },
+    uPrismaFusion: { value: 0 },
+    uPrismaTrails: { value: 0 },
+    uPrismaTrailAge: { value: 0 },
+    uPrismaCosmos: { value: 0 },
     uPrismaShade: { value: new Color() },
     uPrismaPearl: { value: new Color() },
     uPrismaLight: { value: new Color() }
   };
   private readonly reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  private reducedMotion = this.reduceMotion.matches;
   private active = false;
   private colour = true;
   private breathing = true;
   private patterns = true;
+  private fusion = true;
+  private trails = true;
+  private cosmos = true;
   private strength = 80;
   private envelope = 0;
   private colourMix = 1;
   private breathMix = 0;
   private patternMix = 0;
+  private fusionMix = 0;
+  private cosmosMix = 0;
 
   constructor(private readonly onChange?: (state: PrismaState | null) => void) {
     this.reduceMotion.addEventListener('change', this.publish);
@@ -57,14 +71,24 @@ export class Prisma {
   }
 
   private publish = (): void => {
+    this.reducedMotion = this.reduceMotion.matches;
+    if (this.reducedMotion) this.resetTrails();
     this.onChange?.(this.active ? {
       strength: this.strength,
       colour: this.colour,
-      breathing: this.breathing && !this.reduceMotion.matches,
+      breathing: this.breathing && !this.reducedMotion,
       patterns: this.patterns,
-      reducedMotion: this.reduceMotion.matches
+      fusion: this.fusion,
+      trails: this.trails && !this.reducedMotion,
+      cosmos: this.cosmos,
+      reducedMotion: this.reducedMotion
     } : null);
   };
+
+  resetTrails(): void {
+    this.uniforms.uPrismaTrails.value = 0;
+    this.uniforms.uPrismaTrailAge.value = 0;
+  }
 
   setMood(position: number): void {
     const index = Math.floor(position);
@@ -95,15 +119,28 @@ export class Prisma {
       this.uniforms.uPrismaPhase.value = 0;
       this.uniforms.uPrismaBreath.value = 0;
       this.uniforms.uPrismaPattern.value = 0;
+      this.uniforms.uPrismaFusion.value = 0;
+      this.uniforms.uPrismaCosmos.value = 0;
+      this.resetTrails();
       this.colourMix = Number(this.colour);
       this.breathMix = 0;
       this.patternMix = 0;
+      this.fusionMix = 0;
+      this.cosmosMix = 0;
     } else if (!this.active) {
       return;
     } else if (action === 'colour') {
       this.colour = !this.colour;
     } else if (action === 'patterns') {
       this.patterns = !this.patterns;
+    } else if (action === 'fusion') {
+      this.fusion = !this.fusion;
+    } else if (action === 'cosmos') {
+      this.cosmos = !this.cosmos;
+    } else if (action === 'trails') {
+      if (this.reduceMotion.matches) return;
+      this.trails = !this.trails;
+      this.resetTrails();
     } else if (action === 'breathing') {
       if (this.reduceMotion.matches) return;
       this.breathing = !this.breathing;
@@ -114,22 +151,33 @@ export class Prisma {
     this.publish();
   }
 
-  update(dt: number): void {
+  update(dt: number, frameSeconds = dt): void {
     if (!this.active) return;
+    // A resumed tab can see the new preference before its change event.
+    if (this.reducedMotion !== this.reduceMotion.matches) this.publish();
     this.envelope = Math.min(1, this.envelope + dt / 1.5);
     const strength = MathUtils.smoothstep(this.envelope, 0, 1) * this.strength / 100;
-    // The grade and bloom share uPrisma. The two material effects keep their own mix.
+    // The grade and bloom share uPrisma. Material effects keep their own mix.
     this.colourMix = MathUtils.clamp(this.colourMix + (this.colour ? dt : -dt) / 0.45, 0, 1);
     this.uniforms.uPrisma.value = strength * MathUtils.smoothstep(this.colourMix, 0, 1);
-    if (this.reduceMotion.matches) {
+    if (this.reducedMotion) {
       this.breathMix = 0;
     } else {
       this.uniforms.uPrismaPhase.value += dt * 0.26;
       this.breathMix = MathUtils.clamp(this.breathMix + (this.breathing ? dt : -dt) / 0.75, 0, 1);
+      if (this.trails) {
+        const age = this.uniforms.uPrismaTrailAge.value + frameSeconds;
+        this.uniforms.uPrismaTrailAge.value = age;
+        this.uniforms.uPrismaTrails.value = strength * MathUtils.smoothstep(age, 0, 0.35);
+      }
     }
     this.uniforms.uPrismaBreath.value = strength * MathUtils.smoothstep(this.breathMix, 0, 1);
-    // The rosettes remain visible and still when motion is reduced.
+    // Both surface effects stay visible with a frozen phase under reduced motion.
     this.patternMix = MathUtils.clamp(this.patternMix + (this.patterns ? dt : -dt) / 0.65, 0, 1);
     this.uniforms.uPrismaPattern.value = strength * MathUtils.smoothstep(this.patternMix, 0, 1);
+    this.fusionMix = MathUtils.clamp(this.fusionMix + (this.fusion ? dt : -dt) / 0.65, 0, 1);
+    this.uniforms.uPrismaFusion.value = strength * MathUtils.smoothstep(this.fusionMix, 0, 1);
+    this.cosmosMix = MathUtils.clamp(this.cosmosMix + (this.cosmos ? dt : -dt) / 0.85, 0, 1);
+    this.uniforms.uPrismaCosmos.value = strength * MathUtils.smoothstep(this.cosmosMix, 0, 1);
   }
 }

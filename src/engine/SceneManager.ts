@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { PrismaRenderPass } from './shaders/prismaTrails';
 import { DreamBloomPass } from './shaders/dreamBloomPass';
 import { Prisma, type PrismaAction, type PrismaState } from './Prisma';
 import { bindPrismaMotion, preparePrismaBuilding } from './shaders/prismaArchitecture';
@@ -294,7 +294,7 @@ export class SceneManager {
   private controls: OrbitControls;
 
   private composer: EffectComposer;
-  private renderPass: RenderPass;
+  private renderPass: PrismaRenderPass;
   private bloomPass: DreamBloomPass;
   private mistPass: GroundMistPass;
   private mistSurfaceDirty = true;
@@ -567,6 +567,7 @@ export class SceneManager {
     const sky = createDreamBackdrop();
     this.skyMesh = sky.mesh;
     this.skyUniforms = sky.uniforms;
+    Object.assign(this.skyUniforms, this.prisma.uniforms);
     this.scene.add(this.skyMesh);
 
     // 6. Lighting: violet hemisphere shadows, warm peach key light from the upper left,
@@ -745,7 +746,7 @@ export class SceneManager {
     this.composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.composer.setSize(width, height);
 
-    this.renderPass = new RenderPass(this.scene, this.camera);
+    this.renderPass = new PrismaRenderPass(this.scene, this.camera, this.prisma.uniforms);
     this.mistPass = new GroundMistPass(this.camera, this.moistureTexture, TERRAIN_SPAN);
 
     // Soft ambient occlusion grounds the miniature buildings.
@@ -773,6 +774,7 @@ export class SceneManager {
 
     const gradeObj = createDreamGradePass(this.prisma.uniforms);
     this.gradePass = gradeObj.pass;
+    Object.assign(this.gradePass.uniforms, this.renderPass.trailUniforms);
     this.gradeUniforms = gradeObj.uniforms;
 
     this.composer.addPass(this.renderPass);
@@ -936,6 +938,7 @@ export class SceneManager {
 
   /** V in the walk: first person, or looking on from just behind. */
   public toggleThirdPerson(): void {
+    this.prisma.resetTrails();
     this.thirdPerson = !this.thirdPerson;
     this.walk?.setThirdPerson(this.thirdPerson);
     this.dreamers.showWatched(this.thirdPerson);
@@ -1061,6 +1064,7 @@ export class SceneManager {
   }
 
   private setWalkCamera(walk: WalkCamera | null): void {
+    this.prisma.resetTrails();
     this.walk = walk;
     this.panKeys.clear();
     this.controls.enabled = !walk;
@@ -1269,6 +1273,7 @@ export class SceneManager {
 
   private renderComposedScene(): void {
     filmGlowFx.uFilmGlow.value = this.graphicsOptions.filmGlow;
+    this.renderPass.followPoint = this.walk && this.walk.boomLength >= 0.2 ? this.walk.head : null;
     try {
       this.composer.render();
     } finally {
@@ -1673,6 +1678,7 @@ export class SceneManager {
 
   private onVisibilityChange = (): void => {
     this.clearPanKeys();
+    this.prisma.resetTrails();
     this.perfSampleStart = null;
     this.perfFrameCount = 0;
   };
@@ -2773,6 +2779,7 @@ export class SceneManager {
   }
 
   private collectAnimatedSceneNodes(): void {
+    this.prisma.resetTrails();
     this.mistDetailsDirty = true;
     this.indirectLight.dirty = true;
     this.waterLight.dirty = true;
@@ -3243,7 +3250,7 @@ export class SceneManager {
 
     const wind = this.world.getData().atmosphere.windStrength;
     this.gradeUniforms.uTime.value = elapsed;
-    this.prisma.update(dt);
+    this.prisma.update(dt, frameSeconds);
     if (this.graphicsOptions.dreamWaves) this.updateWaveStrength(wind);
     const waveMoved = this.refreshWavePointer();
     if (this.hasPointer && (panned || (waveMoved && (this.activeTool !== null || this.draggingBuilding)))) {
@@ -3393,7 +3400,11 @@ export class SceneManager {
     }
   };
 
-  private onContextRestored = (): void => this.lawnPatterns.bake();
+  private onContextRestored = (): void => {
+    this.renderPass.dispose();
+    this.prisma.resetTrails();
+    this.lawnPatterns.bake();
+  };
 
   private handleResize = (): void => {
     const w = Math.max(1, this.container.clientWidth);
@@ -3462,6 +3473,7 @@ export class SceneManager {
     this.indirectLight.dispose();
     this.waterUniforms.uFlowMap.value.dispose();
     this.mistPass.dispose();
+    this.renderPass.dispose();
     this.bloomPass.dispose();
     this.gradePass.dispose();
     this.composer.dispose();

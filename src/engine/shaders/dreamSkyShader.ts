@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PRISMA_COSMOS } from './prismaCosmos';
 
 export interface DreamSkyUniforms {
   [uniform: string]: THREE.IUniform;
@@ -56,6 +57,8 @@ const SKY_FRAG = /* glsl */ `
   uniform float uHalo;
   uniform float uShower;
   varying vec2 vUv;
+
+  ${PRISMA_COSMOS}
 
   float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
   float hash3(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
@@ -243,6 +246,8 @@ const SKY_FRAG = /* glsl */ `
     float veil = noise3(sky * 4.0 + vec3(uTime * 0.004, 0.0, 0.0)) * 0.6 + noise3(sky * 9.0 - vec3(0.0, uTime * 0.006, 0.0)) * 0.4;
     col += mix(uTop, uGlow, 0.35) * smoothstep(0.55, 0.95, veil) * 0.12;
     vec3 base = col;
+
+    if (uPrismaCosmos > 0.0) col = prismaCosmos(col, ray, sky, px);
 
     // Starlight thins towards the horizon and under a bright moon; a new moon shows the most
     float clear = smoothstep(0.0, 0.2, e) * (1.0 - 0.55 * uMoonGlow);

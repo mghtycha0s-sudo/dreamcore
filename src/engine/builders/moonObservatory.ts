@@ -11,6 +11,7 @@ const RADIUS = 0.72;
 const DOME_Y = 0.815;
 const DOME_RADIUS = 0.768;
 const SQUASH = 0.81;
+const CORNICE = { height: 0.731, radius: RADIUS };
 
 /** Recessed port lights and entrance in a continuous cylindrical wall. */
 function addDrum(batch: StaticGeometryBatcher, wall: THREE.Material, accent: THREE.Material): void {
@@ -58,7 +59,7 @@ function addDrum(batch: StaticGeometryBatcher, wall: THREE.Material, accent: THR
       pos.setXYZ(j, Math.sin(angle) * radius, pos.getY(j), Math.cos(angle) * radius);
     }
     shell.computeVertexNormals();
-    batch.add(wall, shell, { rot });
+    batch.add(wall, shell, { rot, prismaJoint: CORNICE });
   }
 }
 
@@ -86,15 +87,15 @@ export function buildCrescentObservatory(seed: number): THREE.Group {
   const accent = pastelMaterial(palette.accent);
   const gold = moonBrass();
   const cream = moonStone();
-  const drum = (mat: THREE.Material, r: number, h: number, y: number) =>
-    batch.add(mat, new THREE.CylinderGeometry(r, r, h, 64), { pos: [0, y, 0] });
+  const drum = (mat: THREE.Material, r: number, h: number, y: number, prismaJoint?: typeof CORNICE) =>
+    batch.add(mat, new THREE.CylinderGeometry(r, r, h, 64), { pos: [0, y, 0], prismaJoint });
   drum(cream, 0.847, 0.066, 0.032);
   drum(cap, 0.783, 0.083, 0.102);
   drum(gold, 0.743, 0.018, 0.143);
   drum(accent, 0.625, 0.601, 0.431);
   addDrum(batch, wall, accent);
-  drum(gold, 0.748, 0.021, 0.741);
-  drum(cap, 0.801, 0.049, 0.774);
+  drum(gold, 0.748, 0.021, 0.741, CORNICE);
+  drum(cap, 0.801, 0.049, 0.774, CORNICE);
   drum(accent, 0.77, 0.019, 0.805);
   for (let i = 0; i < 3; i++) {
     const h = (i + 1) * 0.05;

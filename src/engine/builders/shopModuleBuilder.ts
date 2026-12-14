@@ -397,26 +397,29 @@ export function buildShopModule(seed: number, level = 1, ctx?: ShopContext): THR
     } else {
       box(flooring, width, PAVING_HEIGHT, depth, x, base + PAVING_HEIGHT / 2, z);
     }
-    if (district) {
-      batch.add(trim, moonSlab(edges.map(v => v < 0.5 ? v + 0.018 : v), BAND_H), { pos: [0, base + TERRACE_STEP - 0.032, 0] });
-    } else box(wall, width, 0.037, depth, x, base + TERRACE_STEP - 0.019, z);
-
     const ground = floor === 0 && !ctx?.upperSection;
     const paved = ground ? (ctx?.pavedNeighborMask ?? 0) : 0;
     const exposed = ~(joined | mixed | (district ? fused : 0)) & 15;
     const preferred = (paved & exposed) || (exposed & (1 << titledFront));
     const openFronts = preferred || (exposed & -exposed);
     if (floor === 0 && openFronts) roofFront = Math.log2(openFronts & -openFronts);
+    const counters = ground ? ctx?.stationCounterSides ?? 0 : 0;
+    const galleries = district ? openFronts & ~passage & ~counters : 0;
+    const bandY = base + TERRACE_STEP - 0.032;
+    const prismaJoint = { height: bandY, radius: HOUSE_EDGE, sides: galleries };
+    if (district) {
+      batch.add(trim, moonSlab(edges.map(v => v < 0.5 ? v + 0.018 : v), BAND_H),
+        { pos: [0, bandY, 0], prismaJoint: galleries ? prismaJoint : undefined });
+    } else box(wall, width, 0.037, depth, x, base + TERRACE_STEP - 0.019, z);
 
     SIDES.forEach(([dx, dz], side) => {
       const flag = 1 << side;
       if (joined & flag) return;
       // The house next door closes this side: one building, no wall in between
       if (fused & flag) return;
-      const gallery = district && !!(openFronts & flag) && !(passage & flag) &&
-        !(ground && ((ctx?.stationCounterSides ?? 0) & flag));
+      const gallery = galleries & flag;
       const recess = gallery ? 0.12 : 0;
-      if (gallery) addPortico(batch, edges, side, base, recess, 'shop');
+      if (gallery) addPortico(batch, edges, side, base, recess, 'shop', prismaJoint);
       const place: PlaceOnWall = (material, span, height, thickness, along, y, outward = 0) => {
         const distance = edges[side] - recess + outward;
         if (dx) box(material, thickness, height, span, dx * distance, base + y, z + along);

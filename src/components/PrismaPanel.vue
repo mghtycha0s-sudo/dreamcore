@@ -17,8 +17,22 @@ const effects = [
   {
     id: 'patterns', key: 'K', label: 'Kaleidoskop', detail: 'Rosetten aus Sonne und Mond',
     hint: 'Zeigt verschachtelte Muster auf Wänden und Dächern. Am besten aus der Nähe sichtbar.'
+  },
+  {
+    id: 'fusion', key: 'M', label: 'Verschmelzung', detail: 'Perlmuttlicht an Fugen',
+    hint: 'Lässt Bögen und Gesimse im selben Licht schimmern. Besonders gut an den Ladenarkaden zu sehen.'
+  },
+  {
+    id: 'trails', key: 'L', label: 'Nachbilder', detail: 'Farbige Spuren bei Bewegung',
+    hint: 'Bewegte Figuren hinterlassen mehrere farbige Abbilder. Beim Spazieren mit V hinter die Figur wechseln und mit A und D hin und her laufen.'
+  },
+  {
+    id: 'cosmos', key: 'H', label: 'Himmelsgeometrie', detail: 'Leuchtende Ringe zwischen den Sternen',
+    hint: 'Licht wandert über Bögen und Fünfecke am Himmel. In der Dämmerung beim Spazieren nach oben schauen oder im Diorama herauszoomen.'
   }
 ] as const;
+
+const needsMotion = (id: PrismaAction) => id === 'breathing' || id === 'trails';
 </script>
 
 <template>
@@ -50,11 +64,11 @@ const effects = [
     <div v-show="open" id="prisma-effects">
       <button v-for="effect in effects" :key="effect.id" class="effect" type="button"
         :aria-label="effect.label" :aria-pressed="state[effect.id]" :aria-keyshortcuts="effect.key"
-        :aria-describedby="'prisma-' + effect.id" :disabled="effect.id === 'breathing' && state.reducedMotion"
-        :title="effect.id === 'breathing' && state.reducedMotion ? 'Bewegung ist im System reduziert.' : effect.hint"
+        :aria-describedby="'prisma-' + effect.id" :disabled="needsMotion(effect.id) && state.reducedMotion"
+        :title="needsMotion(effect.id) && state.reducedMotion ? 'Bewegung ist im System reduziert.' : effect.hint"
         @click="emit('control', effect.id)">
         <span>{{ effect.label }}
-          <small :id="'prisma-' + effect.id">{{ effect.id === 'breathing' && state.reducedMotion
+          <small :id="'prisma-' + effect.id">{{ needsMotion(effect.id) && state.reducedMotion
             ? 'Bewegung im System reduziert' : effect.detail }}</small>
         </span>
         <kbd>{{ effect.key }}</kbd>

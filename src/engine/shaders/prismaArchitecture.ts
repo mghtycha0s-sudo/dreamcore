@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Prisma } from '../Prisma';
 import { colourFreeShaderHooks, WORLD_POS_VERTEX } from './cloudShadow';
 import { PRISMA_KALEIDOSCOPE } from './prismaKaleidoscope';
+import { ensurePrismaJoint, PRISMA_FUSION } from './prismaFusion';
 
 // Keep walkable routes, vehicles, rides and trees completely still. Each marked
 // owner includes its glazing, lights and roof details, even across storeys.
@@ -52,6 +53,9 @@ const glaze = /* glsl */ `
     vec3 rest = vCloudWorld - vec3(0.0, vPrismaBase, 0.0);
     prismaKaleidoscope(rest, diffuseColor.rgb, totalDiffuse, totalSpecular);
   }
+  if (uPrismaFusion > 0.0 && vPrismaBase > 0.0 && vPrismaProfile.x > 0.0) {
+    prismaFusion(vCloudWorld, totalDiffuse, totalSpecular);
+  }
 `;
 
 // Builders cache materials across map loads. Chain the existing light and
@@ -69,7 +73,7 @@ export function bindPrismaMotion(material: THREE.Material, uniforms: Uniforms): 
   const previous = material.onBeforeCompile;
   const cacheKey = material.customProgramCacheKey();
   if (previous === THREE.Material.prototype.onBeforeCompile) colourFreeShaderHooks.add(material);
-  material.customProgramCacheKey = () => `${cacheKey}|prisma-motion-v2`;
+  material.customProgramCacheKey = () => `${cacheKey}|prisma-motion-v3`;
   material.onBeforeCompile = (shader, renderer) => {
     previous.call(material, shader, renderer);
     const fx = linked.get(material)!;
@@ -88,10 +92,19 @@ export function bindPrismaMotion(material: THREE.Material, uniforms: Uniforms): 
     }
 
     const glazed = shader.fragmentShader.includes('varying vec3 vCloudWorld;');
-    const skin = glazed ? 'varying float vPrismaBase;\n' : '';
-    shader.vertexShader = breath + skin + shader.vertexShader.replace(project, /* glsl */ `
+    const skin = glazed ? /* glsl */ `
+      varying float vPrismaBase;
+      varying vec3 vPrismaLocal;
+      varying vec2 vPrismaProfile;
+    ` : '';
+    const joint = glazed ? 'attribute vec3 aPrismaJoint;\n' : '';
+    shader.vertexShader = breath + skin + joint + shader.vertexShader.replace(project, /* glsl */ `
       ${project}
-      ${glazed ? 'vPrismaBase = aPrismaBase > 1.0 ? 0.01 * aPrismaBase : 0.0;' : ''}
+      ${glazed ? `
+        vPrismaBase = aPrismaBase > 1.0 ? 0.01 * aPrismaBase : 0.0;
+        vPrismaLocal = position - vec3(0.0, 0.01 * aPrismaJoint.x, 0.0);
+        vPrismaProfile = vec2(0.01 * aPrismaJoint.y, aPrismaJoint.z);
+      ` : ''}
       if (uPrismaBreath > 0.0 && aPrismaBase > 1.0) {
         ${WORLD_POS_VERTEX}
         mvPosition.xyz += prismaOffset(csWorld.xyz);
@@ -100,6 +113,7 @@ export function bindPrismaMotion(material: THREE.Material, uniforms: Uniforms): 
     `);
     if (!glazed) return;
     shader.uniforms.uPrismaPattern = fx.uPrismaPattern;
+    shader.uniforms.uPrismaFusion = fx.uPrismaFusion;
     shader.uniforms.uPrismaShade = fx.uPrismaShade;
     shader.uniforms.uPrismaPearl = fx.uPrismaPearl;
     shader.uniforms.uPrismaLight = fx.uPrismaLight;
@@ -107,6 +121,7 @@ export function bindPrismaMotion(material: THREE.Material, uniforms: Uniforms): 
       uniform float uPrismaBreath, uPrismaPhase;
       uniform vec3 uPrismaPearl, uPrismaLight;
       ${PRISMA_KALEIDOSCOPE}
+      ${PRISMA_FUSION}
     ` + shader.fragmentShader.replace('#include <transmission_fragment>', `${glaze}\n#include <transmission_fragment>`);
   };
 }
@@ -126,6 +141,8 @@ export function preparePrismaBuilding(group: THREE.Group, type: string, uniforms
       part.geometry.setAttribute('aPrismaBase', new THREE.BufferAttribute(data, 1));
     }
     if (!base && !part.userData.batchStatic && !part.userData.instanceKind) return;
+    // Keep a single main batch layout across owners. Depth and AO proxies omit the joint.
+    ensurePrismaJoint(part.geometry);
     const materials = Array.isArray(part.material) ? part.material : [part.material];
     for (const material of materials) bindPrismaMotion(material, uniforms);
   });

@@ -8,6 +8,7 @@ import { withCloudShadow } from '../shaders/cloudShadow';
 import { filmGlowFx, markFilmEmitter } from '../shaders/filmGlow';
 import { shimmerFx, withMaterialShimmer } from '../shaders/materialShimmer';
 import { addPaneCoordinates, WINDOW_INTERIOR } from '../shaders/architectureGlass';
+import { ensurePrismaJoint, type PrismaJoint } from '../shaders/prismaFusion';
 
 const STUCCO_UV_SCALE = 1.1;
 // Land structures stand on the meadow plateau (DRY_LAND_HEIGHT); hovering water
@@ -393,6 +394,7 @@ export class StaticGeometryBatcher {
       rot?: [number, number, number];
       scale?: [number, number, number];
       uvScale?: number;
+      prismaJoint?: PrismaJoint;
     } = {}
   ): void {
     const pos = opts.pos ?? [0, 0, 0];
@@ -412,6 +414,7 @@ export class StaticGeometryBatcher {
     for (const key of Object.keys(baked.attributes)) {
       if (key !== 'position' && key !== 'normal' && key !== 'uv') baked.deleteAttribute(key);
     }
+    if (opts.prismaJoint) ensurePrismaJoint(baked, opts.prismaJoint);
     // Window panes: one constant id per pane so the living-window shader can
     // switch each room on its own (windows have no texture map)
     if (material === sharedWindowMaterial) {
@@ -449,6 +452,10 @@ export class StaticGeometryBatcher {
     this.repeated.length = 0;
     for (const [mat, geos] of this.buckets.entries()) {
       if (geos.length === 0) continue;
+      // Pieces sharing the same paint must have matching attributes to merge.
+      if (geos.length > 1 && geos.some(g => g.hasAttribute('aPrismaJoint'))) {
+        for (const g of geos) ensurePrismaJoint(g);
+      }
       const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
       if (geos.length > 1) for (const g of geos) g.dispose();
       if (merged) {

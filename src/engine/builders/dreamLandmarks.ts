@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { withMaterialShimmer } from '../shaders/materialShimmer';
+import type { PrismaJoint } from '../shaders/prismaFusion';
 import { surrealMode } from '../surrealFlag';
 import { addSeat } from '../seats';
 import { createRng } from '../../utils/prng';
@@ -33,8 +34,8 @@ function box(batch: StaticGeometryBatcher, material: THREE.Material, size: Point
 }
 
 function drum(batch: StaticGeometryBatcher, material: THREE.Material, top: number, bottom: number,
-  height: number, pos: Point, sides = 24): void {
-  batch.add(material, new THREE.CylinderGeometry(top, bottom, height, sides), { pos });
+  height: number, pos: Point, sides = 24, prismaJoint?: PrismaJoint): void {
+  batch.add(material, new THREE.CylinderGeometry(top, bottom, height, sides), { pos, prismaJoint });
 }
 
 function hoop(batch: StaticGeometryBatcher, material: THREE.Material, radius: number, thickness: number,
@@ -115,11 +116,12 @@ export function buildMoonObservatory(seed: number): THREE.Group {
   const accent = glaze(pick(rng, [0x588d8e, 0x7f739f, 0x6889a0]));
   const lit = orbMaterial(0xf2bb91);
   const panels = 12;
+  const cornice = { height: 0.875, radius: 0.73 };
 
   drum(batch, pavingMaterial(2), 0.84, 0.94, 0.12, [0, 0.06, 0], panels);
-  drum(batch, cream, 0.73, 0.78, 0.82, [0, 0.52, 0], panels);
+  drum(batch, cream, 0.73, 0.78, 0.82, [0, 0.52, 0], panels, cornice);
   drum(batch, accent, 0.76, 0.77, 0.10, [0, 0.25, 0], panels);
-  drum(batch, slate, 0.75, 0.77, 0.09, [0, 0.92, 0], panels);
+  drum(batch, slate, 0.75, 0.77, 0.09, [0, 0.92, 0], panels, cornice);
   hoop(batch, brass, 0.744, 0.018, [0, 0.972, 0]);
   box(batch, pavingMaterial(2), [0.47, 0.05, 0.44], [0, 0.023, 0.77]);
   box(batch, slate, [0.30, 0.44, 0.06], [0, 0.36, 0.73]);

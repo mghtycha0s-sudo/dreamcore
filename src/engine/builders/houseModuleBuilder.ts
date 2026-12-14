@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { AdjacencyContext } from '../AdjacencyResolver';
+import type { PrismaJoint } from '../shaders/prismaFusion';
 import { createRng } from '../../utils/prng';
 import { TERRACE_STEP } from '../../state/worldState';
 import {
@@ -309,6 +310,8 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
     if (k === 0) group.userData.bounceColor = wall.color;
     const cx = (e[1] - e[3]) / 2, cz = (e[2] - e[0]) / 2;
     const sx = e[1] + e[3], sz = e[0] + e[2];
+    const bandY = y0 + STOREY - 0.032;
+    let prismaJoint: PrismaJoint | undefined;
 
     // Keep the eye on the chosen front, moving it around a corner when
     // neighbouring modules join that wall or need a glazed passage.
@@ -328,7 +331,8 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
     } else if (gallery) {
       B.add(wall, moonSlab(e, STOREY), { pos: [0, y0, 0] });
       if (portico !== undefined) {
-        addPortico(B, full, portico, y0, full[portico] - e[portico], upper ? 'loggia' : 'home');
+        prismaJoint = { height: bandY, radius: full[portico], sides: 1 << portico };
+        addPortico(B, full, portico, y0, full[portico] - e[portico], upper ? 'loggia' : 'home', prismaJoint);
         if (!upper) {
           const { dx, dz } = SIDES[portico];
           lightOffset.set(dx * 0.49, 0.3, dz * 0.49);
@@ -346,7 +350,7 @@ export function buildHouseModuleMesh(seed: number, level = 1, adjacency?: Adjace
     // The band rises a few millimetres above the wall top so the two never share a plane
     // (coplanar faces flicker against each other on every roof).
     if (moon || district) B.add(moon ? pastelMaterial(moon.roof) : trim,
-      moonSlab(full.map((v, i) => v + o[i]), 0.04), { pos: [0, y0 + STOREY - 0.032, 0] });
+      moonSlab(full.map((v, i) => v + o[i]), 0.04), { pos: [0, bandY, 0], prismaJoint });
     else B.add(trim, new THREE.BoxGeometry(bx + o[1] + o[3], 0.04, bz + o[0] + o[2]), {
       pos: [bcx + (o[1] - o[3]) / 2, y0 + STOREY - 0.012, bcz + (o[2] - o[0]) / 2]
     });
